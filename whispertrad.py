@@ -30,6 +30,10 @@ VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
 VK_LWIN = 0x5B
 VK_RWIN = 0x5C
+VK_MENU = 0x12
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
+VK_SHIFT = 0x10
 
 USER32 = ctypes.WinDLL("user32", use_last_error=True)
 KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -130,14 +134,25 @@ USER32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 USER32.GetWindowRect.restype = wt.BOOL
 USER32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 USER32.GetCursorPos.restype = wt.BOOL
+USER32.GetSystemMetrics.argtypes = [ctypes.c_int]
+USER32.GetSystemMetrics.restype = ctypes.c_int
 USER32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 USER32.DefWindowProcW.restype = ctypes.c_ssize_t
 
 MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 WAV_SCRATCH = os.path.join(MODULE_DIR, "_tmp.wav")
 LOG_PATH = os.path.join(MODULE_DIR, "app.log")
-PY310 = r"C:\Users\kevin\AppData\Local\Programs\Python\Python310\python.exe"
+SETTINGS_PATH = os.path.join(MODULE_DIR, "settings.json")
 CONVERTER_SCRIPT = os.path.join(MODULE_DIR, "converter.py")
+
+import settings as settings_mod
+
+_hotkey_state = {"ctrl": False, "alt": False, "shift": False, "win": False}
+
+
+def current_settings():
+    """Cold-read the settings file each call (no shared in-memory state)."""
+    return settings_mod.get_settings(SETTINGS_PATH)
 
 
 def log(msg):
@@ -150,8 +165,9 @@ def log(msg):
 
 # ---------------- Recorder ----------------
 class Recorder:
-    def __init__(self, sample_rate=16000):
+    def __init__(self, sample_rate=16000, device="default"):
         self.sample_rate = sample_rate
+        self.device = device
         self._chunks = []
         self._stream = None
         self._lock = threading.Lock()
@@ -164,7 +180,9 @@ class Recorder:
             with self._lock:
                 self._chunks.append(indata.copy())
 
+        device = None if self.device == "default" else self.device
         self._stream = sd.InputStream(
+            device=device,
             samplerate=self.sample_rate, channels=1, dtype="float32", callback=cb)
         self._stream.start()
 
@@ -208,7 +226,8 @@ def get_model():
             if os.path.isdir(_d):
                 os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
         from faster_whisper import WhisperModel
-        _model = WhisperModel("small", device="cuda", compute_type="float16")
+        size, device, compute_type = settings_mod.model_params(current_settings())
+        _model = WhisperModel(size, device=device, compute_type=compute_type)
     return _model
 
 
@@ -303,27 +322,38 @@ def send_paste():
     INPUT_KEYBOARD = 1
     KEYEVENTF_KEYUP = 0x0002
 
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                    ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t)]
+
     class KEYBDINPUT(ctypes.Structure):
         _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
                     ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+    class INPUTU(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
     class INPUT(ctypes.Structure):
-        _anonymous_ = ("u",)
-        _fields_ = [("type", wt.DWORD), ("u", KEYBDINPUT)]
+        _fields_ = [("type", wt.DWORD), ("u", INPUTU)]
 
     def mk(vk, up=False):
         i = INPUT()
         i.type = INPUT_KEYBOARD
-        i.wVk = vk
-        i.wScan = 0
-        i.dwFlags = KEYEVENTF_KEYUP if up else 0
-        i.dwExtraInfo = 0x57544144  # 'WTAD'
+        i.u.ki.wVk = vk
+        i.u.ki.wScan = 0
+        i.u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
+        i.u.ki.dwExtraInfo = 0x57544144  # 'WTAD'
         return i
 
     USER32.SendInput.restype = wt.DWORD
     USER32.SendInput.argtypes = [wt.DWORD, ctypes.POINTER(INPUT), ctypes.c_int]
     arr = (INPUT * 4)(mk(VK_CONTROL), mk(VK_V), mk(VK_V, True), mk(VK_CONTROL, True))
-    USER32.SendInput(4, arr, ctypes.sizeof(INPUT))
+    r = USER32.SendInput(4, arr, ctypes.sizeof(INPUT))
+    log("paste SendInput -> " + str(r) + "/4")
 
 
 # ---------------- State ----------------
@@ -333,8 +363,6 @@ class AppState:
         self.recorder = None
         self.converter = None
         self.busy = False
-        self.ctrl_down = False
-        self.win_down = False
 
 
 STATE = AppState()
@@ -345,11 +373,38 @@ _hook_cb_ref = None
 
 
 # ---------------- Floating bubble UI ----------------
-class Bubble:
-    """Small always-on-top pill bubble like Wispr Flow's popover.
+# Wispr-Flow style status bubble: hotkey press reveals a rounded bar at the
+# bottom-center of the primary screen showing a circular mic icon. State is
+# conveyed purely by colour + animation (no persistent text except the
+# "已貼入" confirmation). Pure Win32 layered window, per-pixel alpha, no GPU.
 
-    Pure Win32 layered window with per-pixel alpha -> rounded corners, no
-    titlebar, no taskbar entry, and it never steals keyboard focus.
+
+def _lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def _segment_dist(px, py, ax, ay, bx, by):
+    """Distance from point (px,py) to segment (a)-(b)."""
+    vx, vy = bx - ax, by - ay
+    wx, wy = px - ax, py - ay
+    c1 = vx * wx + vy * wy
+    if c1 <= 0:
+        return ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5
+    c2 = vx * vx + vy * vy
+    if c2 <= c1:
+        return ((px - bx) ** 2 + (py - by) ** 2) ** 0.5
+    t = c1 / c2
+    return ((px - (ax + vx * t)) ** 2 + (py - (ay + vy * t)) ** 2) ** 0.5
+
+
+class Bubble:
+    """Always-on-top rounded mic bubble (Wispr Flow style).
+
+    States: recording / processing (pulsing halo), done (green check + text),
+    error (red), generic text pill. Pure Win32 layered window; the whole thing
+    is rasterised into a 32bpp premultiplied DIB with a smooth shadow, then
+    blended with UpdateLayeredWindow. Small canvas so re-rendering per frame
+    for the pulse animation is cheap (target ~30fps during animation only).
     """
 
     WS_EX_TOPMOST = 0x00000008
@@ -357,22 +412,46 @@ class Bubble:
     WS_EX_LAYERED = 0x00080000
     WS_POPUP = 0x80000000
     ULW_ALPHA = 0x00000002
-    AC_SRC_OVER = 0x00
-    AC_SRC_ALPHA = 0x01
 
-    BG = (30, 30, 35, 255)          # (B,G,R,A)
-    FG = (250, 250, 250, 255)
-    ACCENT = (110, 220, 255, 255)   # light cyan
     FONT_NAME = "Segoe UI Semibold"
+    FONT_WEIGHT = 700
     PAD_X = 16
-    PAD_Y = 9
-    R = 16                           # corner radius
+    PAD_Y = 8
+    R = 22                          # corner radius
+    SHADOW = 9                      # px of soft drop shadow around the body
+    BODY = 48                       # icon-box side length
+    ICON = 26                       # icon draw size (px)
+    ICON_GAP = 9                    # gap between icon and label text
 
-    def __init__(self, font_size=12):
+    CYAN = (34, 210, 255)          # (R,G,B)
+    AMBER = (255, 194, 77)
+    GREEN = (52, 224, 138)
+    RED = (255, 93, 93)
+    GREY = (150, 156, 170)
+    FG = (235, 238, 245)
+
+    IDLE_BODY = (34, 38, 46, 24, 27, 34)          # (topR,topG,topB,botR,botG,botB)
+    REC_BODY = (20, 74, 96, 12, 48, 66)
+    PROC_BODY = (96, 74, 24, 64, 44, 16)
+    DONE_BODY = (28, 88, 56, 16, 54, 36)
+    ERR_BODY = (110, 40, 40, 68, 24, 24)
+
+    def __init__(self, font_size=13):
         self.font_size = font_size
         self._hwnd = None
         self._shown = False
         self._hide_timer = None
+        self._anim_thread = None
+        self._anim_stop = threading.Event()
+        self._anim_lock = threading.Lock()
+        self._phase = 0.0
+        self._mode = "text"
+        self._text = ""
+        self._cnv_w = 0
+        self._cnv_h = 0
+        self._x = 0
+        self._y = 0
+        self._cache = {}
         self._make_window()
 
     # ---- window plumbing ----
@@ -419,7 +498,7 @@ class Bubble:
             old = GDI32.SelectObject(hdc, hfont)
             rc = wt.RECT(0, 0, 0, 0)
             USER32.DrawTextW(hdc, text, -1, ctypes.byref(rc),
-                             0x400 | 0x200 | 0x00000004)  # DT_CALCRECT|DT_NOPREFIX|DT_CENTER
+0x400 | 0x200 | 0x00000004)  # DT_CALCRECT|DT_NOPREFIX|DT_CENTER
             w = rc.right - rc.left
             h = rc.bottom - rc.top
             GDI32.SelectObject(hdc, old)
@@ -430,195 +509,331 @@ class Bubble:
 
     def _make_font(self, hdc):
         hfont = GDI32.CreateFontW(
-            -self.font_size, 0, 0, 0, 400, 0, 0, 0,
+            -self.font_size, 0, 0, 0, self.FONT_WEIGHT, 0, 0, 0,
             1, 0, 0, 0, 0, self.FONT_NAME)
         return hfont
 
-# ---- paint ----
-    def _draw(self, text, w, h, accent=False):
-        import struct
+# ---- icon geometry: returns coverage distance in px (positive = inside) ----
+    def _mic_dist(self, x, y, s):
+        # head + neck capsule
+        cap = 0.13 * s - _segment_dist(x, y, 0.0, -0.20 * s, 0.0, 0.16 * s)
+        # round head dome (distance to a point -> circle)
+        dome = 0.14 * s - (x * x + (y + 0.20 * s) ** 2) ** 0.5
+        # two bracket legs
+        left = 0.05 * s - _segment_dist(x, y, -0.12 * s, 0.10 * s, -0.26 * s, 0.34 * s)
+        right = 0.05 * s - _segment_dist(x, y, 0.12 * s, 0.10 * s, 0.26 * s, 0.34 * s)
+        return max(cap, dome, left, right)
+
+    def _check_dist(self, x, y, s):
+        return max(
+            0.08 * s - _segment_dist(x, y, -0.20 * s, 0.06 * s, -0.02 * s, 0.24 * s),
+            0.08 * s - _segment_dist(x, y, -0.02 * s, 0.24 * s, 0.32 * s, -0.22 * s),
+        )
+
+    def _bolt_dist(self, x, y, s):
+        pts = [(-0.16 * s, -0.30 * s), (0.10 * s, -0.30 * s), (0.02 * s, -0.06 * s),
+               (0.20 * s, -0.06 * s), (-0.24 * s, 0.30 * s), (-0.12 * s, 0.04 * s),
+               (-0.22 * s, 0.04 * s)]
+        inside = False
+        n = len(pts)
+        for i in range(n):
+            xi, yi = pts[i][0], pts[i][1]
+            xj, yj = pts[(i + 1) % n][0], pts[(i + 1) % n][1]
+            if (yi > y) != (yj > y):
+                xint = xi + (y - yi) * (xj - xi) / (yj - yi)
+                if xint > x:
+                    inside = not inside
+        return 1.0 if inside else -1.0
+
+    # ---- static SDF helpers ----
+    @staticmethod
+    def _rr_sdf(gx, gy, cx, cy, hx, hy, rad):
         import math
+        qx = abs(gx - cx) - (hx - rad)
+        qy = abs(gy - cy) - (hy - rad)
+        ox, oy = max(qx, 0.0), max(qy, 0.0)
+        return math.hypot(ox, oy) + min(max(qx, qy), 0.0) - rad
+
+    @staticmethod
+    def _cov(d, aa=1.2):
+        # d positive = outside; returns 1 inside, 0 outside, AA in between
+        return min(1.0, max(0.0, 0.5 - d / aa))
+
+    # ---- canvas size (body + shadow around it), per mode ----
+    def _canvas_size(self, mode, text):
+        if mode in ("recording", "processing", "error"):
+            return self.BODY + self.SHADOW * 2, self.BODY + self.SHADOW * 2
+        # text or done: pill whose width grows with label text
+        tw, th = self._text_size(text)
+        h = max(self.BODY, th) + self.PAD_Y * 2 + self.SHADOW * 2
+        if mode == "done":
+            w = self.ICON + self.ICON_GAP + tw + self.PAD_X * 2 + self.SHADOW * 2
+        else:
+            w = tw + self.PAD_X * 2 + self.SHADOW * 2
+        return w, h
+
+    # ---- raster to premultiplied BGRA buffer ----
+    def _static(self, mode):
+        """Build the body + shadow + icon once per mode; cached."""
+        key = (mode, self._cnv_w, self._cnv_h)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        cnv_w, cnv_h = self._cnv_w, self._cnv_h
+        R = self.R
+        cxc, cyc = cnv_w / 2.0, cnv_h / 2.0
+        hw = (cnv_w - self.SHADOW * 2) / 2.0
+        hh = (cnv_h - self.SHADOW * 2) / 2.0
+
+        acol = self.CYAN
+        body = self.IDLE_BODY
+        is_icon = False
+        if mode == "recording":
+            body = self.REC_BODY; acol = self.CYAN; is_icon = True
+        elif mode == "processing":
+            body = self.PROC_BODY; acol = self.AMBER; is_icon = True
+        elif mode == "done":
+            body = self.DONE_BODY; acol = self.GREEN
+        elif mode == "error":
+            body = self.ERR_BODY; acol = self.RED; is_icon = True
+        (r0, g0, b0), (r1, g1, b1) = body[:3], body[3:]
+
+        icon_ccx = cxc
+        if mode == "done":
+            icon_ccx = self.SHADOW + self.PAD_X + self.ICON / 2.0
+        icon_bx = icon_ccx - self.ICON / 2.0
+        icon_by = cyc - self.ICON / 2.0
+
+        buf = bytearray(cnv_w * cnv_h * 4)
+        for y in range(cnv_h):
+            t = y / cnv_h
+            br = _lerp(r0, r1, t)
+            bg = _lerp(g0, g1, t)
+            bb = _lerp(b0, b1, t)
+            for x in range(cnv_w):
+                px = x + 0.5
+                py = y + 0.5
+                d = self._rr_sdf(px, py, cxc, cyc, hw, hh, R)
+                cov = self._cov(d)
+                idx = (y * cnv_w + x) * 4
+                if cov <= 0:
+                    sh = min(1.0, max(0.0, 1.0 - d / self.SHADOW)) * 0.55
+                    if sh > 0:
+                        a = int(sh * 255)
+                        buf[idx] = 0; buf[idx + 1] = 0
+                        buf[idx + 2] = 0; buf[idx + 3] = a
+                    continue
+
+                rp = int(br * cov); gp = int(bg * cov); bp = int(bb * cov)
+                a = int(cov * 255)
+                if (is_icon or mode == "done") and (
+                        icon_bx <= px < icon_bx + self.ICON
+                        and icon_by <= py < icon_by + self.ICON):
+                    ixx = px - icon_ccx
+                    iyy = py - cyc
+                    if mode in ("recording", "processing"):
+                        idist = self._mic_dist(ixx, iyy, self.ICON)
+                    elif mode == "done":
+                        idist = self._check_dist(ixx, iyy, self.ICON)
+                    else:
+                        idist = self._bolt_dist(ixx, iyy, self.ICON)
+                    if idist > 0:
+                        rp, gp, bp = acol
+                        a = 255
+                buf[idx] = bp & 255; buf[idx + 1] = gp & 255
+                buf[idx + 2] = rp & 255; buf[idx + 3] = a & 255
+        self._cache[key] = buf
+        return buf
+
+    def _render(self, mode, text, phase, shake):
+        import math
+        cnv_w, cnv_h = self._cnv_w, self._cnv_h
+        cxc, cyc = cnv_w / 2.0, cnv_h / 2.0
+        R = self.R
+        hw = (cnv_w - self.SHADOW * 2) / 2.0
+        hh = (cnv_h - self.SHADOW * 2) / 2.0
+
+        buf = bytearray(self._static(mode))   # fast copy of cached static layer
+
+        # error shake: nudge pixels horizontally
+        if mode == "error" and shake:
+            sox = int(round(shake * math.sin(2 * math.pi * phase * 6)))
+            if sox:
+                shbuf = bytearray(cnv_w * cnv_h * 4)
+                step = cnv_w * 4
+                for y in range(cnv_h):
+                    base = y * step
+                    for x in range(cnv_w):
+                        srcx = x + sox
+                        if 0 <= srcx < cnv_w:
+                            s = base + srcx * 4
+                            d = base + x * 4
+                            shbuf[d] = buf[s]; shbuf[d + 1] = buf[s + 1]
+                            shbuf[d + 2] = buf[s + 2]; shbuf[d + 3] = buf[s + 3]
+                buf = shbuf
+
+        # pulsing ring (only for recording/processing)
+        if mode in ("recording", "processing"):
+            pulse = 0.5 + 0.5 * math.sin(2 * math.pi * phase)
+            ring_off = 2.0 + 6.0 * pulse
+            ring_alpha = 0.55 + 0.35 * pulse
+            acol = self.CYAN if mode == "recording" else self.AMBER
+            for y in range(cnv_h):
+                for x in range(cnv_w):
+                    px = x + 0.5
+                    py = y + 0.5
+                    d = self._rr_sdf(px, py, cxc, cyc, hw, hh, R)
+                    if not (0.0 < d < ring_off + 10.0):
+                        continue
+                    dout = self._rr_sdf(px, py, cxc, cyc,
+                                        hw + ring_off, hh + ring_off, R + ring_off)
+                    ring_int = self._cov(dout, 2.0)
+                    ring_ext = self._cov(d, 2.0)
+                    ring = min(ring_int, 1.0 - ring_ext) * ring_alpha
+                    if ring > 0:
+                        idx = (y * cnv_w + x) * 4
+                        r, g, b = buf[idx + 2], buf[idx + 1], buf[idx]
+                        rr = int(_lerp(r, acol[0], ring))
+                        gg = int(_lerp(g, acol[1], ring))
+                        bb = int(_lerp(b, acol[2], ring))
+                        a0 = buf[idx + 3]
+                        buf[idx] = bb & 255; buf[idx + 1] = gg & 255
+                        buf[idx + 2] = rr & 255
+                        buf[idx + 3] = min(255, int(a0 + ring * 120)) & 255
+        return buf, cnv_w, cnv_h
+
+    # ---- window paint (draw buf into layered window, optional text) ----
+    def _paint(self):
+        import struct
         try:
-            # DIB section, 32bpp
+            buf, cnv_w, cnv_h = self._render(
+                self._mode, self._text, self._phase, self._shake)
             hdc = USER32.GetDC(self._hwnd)
             mem = GDI32.CreateCompatibleDC(hdc)
-            bi = struct.pack(
-                "<IiiHHIIiiII", 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+            bi = struct.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
             bits = ctypes.c_void_p()
-            hbmp = GDI32.CreateDIBSection(
-                hdc, bi, 0, ctypes.byref(bits), None, 0)
+            hbmp = GDI32.CreateDIBSection(hdc, bi, 0, ctypes.byref(bits), None, 0)
             old = GDI32.SelectObject(mem, hbmp)
             try:
-                # clear to transparent
-                n = w * h
-                KERNEL32.RtlZeroMemory(bits, n * 4)
-                px = ctypes.cast(
-                    bits, ctypes.POINTER(ctypes.c_ubyte * (n * 4))).contents
+                ctypes.memmove(bits, bytes(buf), len(buf))
+                if self._mode in ("done", "text"):
+                    hfont = self._make_font(mem)
+                    oldf = GDI32.SelectObject(mem, hfont)
+                    GDI32.SetBkMode(mem, 1)
+                    col = self.GREEN if self._mode == "done" else self.FG
+                    GDI32.SetTextColor(mem, col[0] | (col[1] << 8) | (col[2] << 16))
+                    tr = wt.RECT(self._text_x if self._mode == "done" else self.SHADOW,
+                                 self.SHADOW + 4, cnv_w - self.SHADOW, cnv_h - self.SHADOW)
+                    USER32.DrawTextW(mem, self._text, -1, ctypes.byref(tr),
+                                     0x40 | 0x04 | 0x00000001)  # VCENTER|CENTER|SINGLELINE
+                    GDI32.SelectObject(mem, oldf)
+                    GDI32.DeleteObject(hfont)
 
-                def inside(x, y):
-                    # rounded-rect test (corner radius R)
-                    x0, y0 = self.R, self.R
-                    x1, y1 = w - 1 - self.R, h - 1 - self.R
-                    if x < x0 or x > x1:
-                        cx = x0 if x < x0 else x1
-                        if y < y0 or y > y1:
-                            cy = y0 if y < y0 else y1
-                            if (x - cx) ** 2 + (y - cy) ** 2 > self.R ** 2:
-                                return False
-                    return True
-
-                # 1) draw the pill body OPAQUE (alpha 255) so subsequent GDI
-                #    text keeps full alpha and renders with correct colors.
-                bg_r, bg_g, bg_b = self.BG[:3]
-                for y in range(h):
-                    for x in range(w):
-                        if inside(x, y):
-                            i = (y * w + x) * 4
-                            px[i] = bg_b
-                            px[i + 1] = bg_g
-                            px[i + 2] = bg_r
-                            px[i + 3] = 255
-
-                # 2) text (drawn onto opaque body so glyphs are solid)
-                hfont = self._make_font(mem)
-                oldf = GDI32.SelectObject(mem, hfont)
-                GDI32.SetBkMode(mem, 1)  # TRANSPARENT
-                color = self.ACCENT if accent else self.FG
-                GDI32.SetTextColor(mem, color[2] | (color[1] << 8) | (color[0] << 16))
-                tr = wt.RECT(self.PAD_X, 7, w - self.PAD_X, h - 3)
-                USER32.DrawTextW(mem, text, -1, ctypes.byref(tr),
-                                 0x00000004 | 0x00000040 | 0x00000001)  # CENTER|VCENTER|SINGLELINE
-                GDI32.SelectObject(mem, oldf)
-                GDI32.DeleteObject(hfont)
-
-                # 3) rounded corners: cut transparent hole w/ AA (premultiplied)
-                for y in range(h):
-                    for x in range(w):
-                        i = (y * w + x) * 4
-                        if px[i + 3] == 0:
-                            continue
-                        if inside(x, y):
-                            continue
-                        corners = []
-                        if x < self.R and y < self.R:
-                            corners.append((self.R, self.R))
-                        if x >= w - self.R and y < self.R:
-                            corners.append((w - 1 - self.R, self.R))
-                        if x < self.R and y >= h - self.R:
-                            corners.append((self.R, h - 1 - self.R))
-                        if x >= w - self.R and y >= h - self.R:
-                            corners.append((w - 1 - self.R, h - 1 - self.R))
-                        if not corners:
-                            continue
-                        cx, cy = corners[0]
-                        d = self.R - math.sqrt((x - cx) ** 2 + (y - cy) ** 2)
-                        if d <= 0:
-                            px[i + 3] = 0
-                            px[i] = px[i + 1] = px[i + 2] = 0
-                            continue
-                        a = int(max(0, min(1, d)) * 255)
-                        px[i] = (bg_b * a) // 255
-                        px[i + 1] = (bg_g * a) // 255
-                        px[i + 2] = (bg_r * a) // 255
-                        px[i + 3] = a
-
-                # per-pixel alpha blend onto window
-                bf = struct.pack("<BBBB", self.AC_SRC_OVER, 0, 255, self.AC_SRC_ALPHA)
+                bf = struct.pack("<BBBB", 0, 0, 255, 1)  # premultiplied
                 pt_src = wt.POINT(0, 0)
-                size = wt.SIZE(w, h)
+                sz = wt.SIZE(cnv_w, cnv_h)
                 pt_dst = wt.POINT(self._x, self._y)
-                ok = USER32.UpdateLayeredWindow(
-                    self._hwnd, hdc, ctypes.byref(pt_dst), ctypes.byref(size),
+                USER32.UpdateLayeredWindow(
+                    self._hwnd, hdc, ctypes.byref(pt_dst), ctypes.byref(sz),
                     mem, ctypes.byref(pt_src), 0, bf, self.ULW_ALPHA)
             finally:
                 GDI32.SelectObject(mem, old)
+            if hbmp:
                 GDI32.DeleteObject(hbmp)
-                GDI32.DeleteDC(mem)
-                USER32.ReleaseDC(self._hwnd, hdc)
+            GDI32.DeleteDC(mem)
+            USER32.ReleaseDC(self._hwnd, hdc)
         except Exception as e:
-            log("bubble draw error: " + repr(e))
+            log("bubble paint error: " + repr(e))
 
-    # ---- public ----
-    def show(self, text, accent=False, hold_s=0):
-        try:
-            if self._hwnd:
-                tw, th = self._text_size(text)
-                w = tw + self.PAD_X * 2
-                h = th + self.PAD_Y * 2
-                x, y = _bubble_position(w, h)
-                self._x, self._y = x, y
-                self._draw(text, w, h, accent)
-                USER32.SetWindowPos(self._hwnd, HWND_TOPMOST,
-                                    x, y, w, h, 0x0002 | 0x0010)  # NOACTIVATE|SHOWWINDOW
-                SW_SHOWNOACTIVATE = 4
-                USER32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
-                self._shown = True
-                self._schedule_hide(hold_s)
-        except Exception as e:
-            log("bubble show error: " + repr(e))
-
-    def hide(self):
-        if self._hwnd and self._shown:
-            USER32.ShowWindow(self._hwnd, 0)
-            self._shown = False
+    # ---- public state API ----
+    def set_mode(self, mode, text="", hold_s=0):
+        self._anim_stop.set()
         if self._hide_timer:
-            self._hide_timer.cancel()
-            self._hide_timer = None
+            self._hide_timer.cancel(); self._hide_timer = None
+        with self._anim_lock:
+            self._mode = mode
+            self._text = text
+            self._phase = 0.0
+            self._shake = 2.0 if mode == "error" else 0.0
+        self._cnv_w, self._cnv_h = self._canvas_size(mode, text)
+        # layout the window
+        x, y = _bubble_position(self._cnv_w, self._cnv_h)
+        self._x, self._y = x, y
+        if mode == "done":
+            self._text_x = self.SHADOW + self.PAD_X + self.ICON + self.ICON_GAP
+        else:
+            self._text_x = 0
+        self._paint()
+        USER32.SetWindowPos(self._hwnd, HWND_TOPMOST,
+                            x, y, self._cnv_w, self._cnv_h,
+                            0x0002 | 0x0010)  # NOACTIVATE|SHOWWINDOW
+        USER32.ShowWindow(self._hwnd, 4)  # SW_SHOWNOACTIVATE
+        self._shown = True
 
-    def _schedule_hide(self, hold_s):
-        if self._hide_timer:
-            self._hide_timer.cancel()
+        anim = mode in ("recording", "processing", "error")
+        if anim:
+            self._anim_stop.clear()
+            self._anim_thread = threading.Thread(target=self._anim_loop, daemon=True)
+            self._anim_thread.start()
+        elif self._anim_thread is not None:
+            self._anim_thread = None
+
         if hold_s and hold_s > 0:
             self._hide_timer = threading.Timer(hold_s, self.hide)
             self._hide_timer.daemon = True
             self._hide_timer.start()
-        else:
-            self._hide_timer = None
+
+    def _anim_loop(self):
+        import time as _t
+        while not self._anim_stop.is_set():
+            _t.sleep(1.0 / 30.0)
+            with self._anim_lock:
+                if self._mode in ("recording", "processing"):
+                    self._phase += 1.0 / 30.0
+                else:  # error -> dampen shake
+                    self._shake = max(0.0, self._shake - 2.0 / 30.0)
+            self._paint()
+
+    def hide(self):
+        self._anim_stop.set()
+        if self._hide_timer:
+            self._hide_timer.cancel(); self._hide_timer = None
+        if self._hwnd and self._shown:
+            USER32.ShowWindow(self._hwnd, 0)
+            self._shown = False
 
     def destroy(self):
-        if self._hide_timer:
-            self._hide_timer.cancel()
+        self._anim_stop.set()
+        self.hide()
         if self._hwnd:
             USER32.DestroyWindow(self._hwnd)
             self._hwnd = None
 
 
 def _bubble_position(w, h):
-    """Place the bubble just above the caret of the focused window, falling
-    back to the top edge of the focused window, then the cursor."""
-    fg = USER32.GetForegroundWindow()
-    if fg:
-        # try caret position first
-        tid = USER32.GetWindowThreadProcessId(fg, None)
-        gui = GUITHREADINFO()
-        gui.cbSize = ctypes.sizeof(GUITHREADINFO)
-        if tid and USER32.GetGUIThreadInfo(tid, ctypes.byref(gui)) and gui.hwndCaret:
-            rc = wt.RECT()
-            USER32.GetClientRect(gui.hwndCaret, ctypes.byref(rc))
-            pt = wt.POINT(0, 0)
-            USER32.ClientToScreen(gui.hwndCaret, ctypes.byref(pt))
-            cx = pt.x
-            cy = pt.y
-            if 0 <= cx < 4000 and 0 <= cy < 4000:
-                return max(0, min(cx - w // 2, 4000 - w)), max(0, cy - h - 8)
-    if fg:
-        rc = wt.RECT()
-        USER32.GetWindowRect(fg, ctypes.byref(rc))
-        cx = (rc.left + rc.right) // 2 - w // 2
-        cy = rc.top + 10
-        return max(0, cx), max(0, cy)
-    pt = wt.POINT()
-    USER32.GetCursorPos(ctypes.byref(pt))
-    return max(0, pt.x - w // 2), max(0, pt.y - h - 10)
+    """Place the bubble at the bottom-center of the primary screen."""
+    cx = (USER32.GetSystemMetrics(0) - w) // 2  # SM_CXSCREEN
+    cy = USER32.GetSystemMetrics(1) - h - 100    # SM_CYSCREEN, ~100px above bottom
+    return max(0, cx), max(0, cy)
 
 
 _bubble = None
 
 
+def bubble_mode(mode, text="", hold_s=0):
+    if _bubble is not None:
+        _bubble.set_mode(mode, text=text, hold_s=hold_s)
+
+
+def bubble_hide():
+    if _bubble is not None:
+        _bubble.hide()
+
+
 def notify(msg, accent=False, hold_s=2.5):
     log(msg)
     if _bubble is not None:
-        _bubble.show(msg, accent=accent, hold_s=hold_s)
+        _bubble.set_mode("text", text=msg, hold_s=hold_s)
     if _balloon_available and _tray_icon is not None:
         try:
             _tray_icon.BalloonTipText = msg
@@ -647,46 +862,39 @@ def on_hotkey():
         return
     if not STATE.recording:
         STATE.recording = True
-        STATE.recorder = Recorder()
+        device, sample_rate = settings_mod.recording_params(current_settings())
+        STATE.recorder = Recorder(sample_rate=sample_rate, device=device)
         STATE.recorder.start()
         log("REC_START")
-        notify("● Recording... 再按 Ctrl+Win 停止", accent=True, hold_s=0)
+        bubble_mode("recording")
     else:
         STATE.recording = False
         STATE.busy = True
         log("REC_STOP, transcribing")
-        notify("Transcribing...")
+        bubble_mode("processing")
         STATE.recorder.stop()
 
         def worker():
             try:
                 if not STATE.recorder.save_wav(WAV_SCRATCH):
                     log("no audio captured")
-                    notify("No audio captured")
+                    bubble_mode("error", hold_s=2.5)
                     return
                 text, lang = transcribe_wav(WAV_SCRATCH)
                 log("transcribed lang=" + str(lang) + " text=[" + text + "]")
                 if not text:
-                    notify("Nothing heard")
+                    bubble_mode("error", hold_s=2.5)
                     return
-                if lang and lang.startswith("zh"):
-                    text = STATE.converter.convert(text)
-                    log("converted=[" + text + "]")
-                text, lang = transcribe_wav(WAV_SCRATCH)
-                log("transcribed lang=" + str(lang) + " text=[" + text + "]")
-                if not text:
-                    notify("Nothing heard")
-                    return
-                if lang and lang.startswith("zh"):
+                if settings_mod.should_convert(current_settings(), lang or ""):
                     text = STATE.converter.convert(text)
                     log("converted=[" + text + "]")
                 clipboard_set_text(text)
                 send_paste()
                 log("pasted")
-                notify("Pasted", accent=True, hold_s=1.6)
+                bubble_mode("done", text="已貼入", hold_s=1.8)
             except Exception as e:
                 log("ERROR: " + repr(e))
-                notify("Error", accent=True, hold_s=3)
+                bubble_mode("error", hold_s=3)
             finally:
                 STATE.busy = False
 
@@ -702,12 +910,16 @@ def hook_proc(nCode, wParam, lParam):
         up = msg in (WM_KEYUP, WM_SYSKEYUP)
 
         if vk in (VK_CONTROL, VK_LCONTROL, VK_RCONTROL):
-            STATE.ctrl_down = bool(down)
+            _hotkey_state["ctrl"] = bool(down)
         elif vk in (VK_LWIN, VK_RWIN):
-            STATE.win_down = bool(down)
+            _hotkey_state["win"] = bool(down)
+        elif vk in (VK_MENU, VK_LMENU, VK_RMENU):
+            _hotkey_state["alt"] = bool(down)
+        elif vk == VK_SHIFT:
+            _hotkey_state["shift"] = bool(down)
 
-        # trigger on the moment BOTH are pressed (ctrl held, win just went down)
-        if down and vk in (VK_LWIN, VK_RWIN) and STATE.ctrl_down:
+        if down and settings_mod.hotkey_match(
+                current_settings()["hotkey"], _hotkey_state, vk):
             on_hotkey()
             return 1  # swallow so it doesn't open Start menu
 
@@ -715,14 +927,50 @@ def hook_proc(nCode, wParam, lParam):
 
 
 # ---------------- Main ----------------
+def open_settings_gui():
+    """Launch the PySide6 settings window as a subprocess (avoids importing it)."""
+    try:
+        import subprocess
+        python_exe = os.path.basename(sys.executable)
+        subprocess.Popen(
+            [sys.executable, os.path.join(MODULE_DIR, "settings_gui.py"), SETTINGS_PATH],
+            creationflags=0x08000000 if os.name == "nt" else 0)
+    except Exception as e:
+        log("open settings gui failed: " + repr(e))
+
+
+def _start_tray():
+    """Optional pystray tray icon with a 'Settings' action; no-op without pystray."""
+    global _tray_icon
+    try:
+        import pystray
+        from PIL import Image, ImageDraw
+    except Exception:
+        return
+    try:
+        img = Image.new("RGB", (64, 64), (34, 210, 255))
+        d = ImageDraw.Draw(img)
+        d.ellipse((16, 16, 48, 48), fill=(255, 255, 255))
+        menu = pystray.Menu(pystray.MenuItem("Settings", lambda: open_settings_gui()))
+        icon = pystray.Icon("WhisperTrad", img, APP_TITLE, menu)
+        threading.Thread(target=icon.run, daemon=True).start()
+        _tray_icon = icon
+    except Exception as e:
+        log("tray init failed: " + repr(e))
+
+
 def main():
     global _balloon_available, _tray_icon
 
-    STATE.converter = TradConverter(PY310, CONVERTER_SCRIPT)
+    cfg = current_settings()
+    converter_cfg = cfg["converter"]
+    STATE.converter = TradConverter(converter_cfg["python_exe"], converter_cfg["script"])
     try:
         STATE.converter.start()
     except Exception as e:
         print("converter failed:", e)
+
+    _start_tray()
 
     # floating status bubble (Wispr Flow style)
     try:
