@@ -21,6 +21,7 @@ DEFAULTS = {
     "language": "auto",        # auto | yue | zh-CN | zh-TW | en ...
     "convert_to_traditional": True,
     "model": {
+        "backend": "whisper",  # whisper (faster-whisper) | funasr (SenseVoiceSmall)
         "size": "small",       # tiny | base | small | medium
         "device": "cuda",      # cuda | cpu
         "compute_type": "float16",
@@ -33,6 +34,7 @@ DEFAULTS = {
 
 VALID_MODEL_SIZES = ("tiny", "base", "small", "medium")
 VALID_MODEL_DEVICES = ("cuda", "cpu")
+VALID_MODEL_BACKENDS = ("whisper", "funasr")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
 
@@ -100,6 +102,8 @@ def _validate_recording(cfg):
 
 def _validate_model(cfg):
     model = cfg.setdefault("model", {})
+    if model.get("backend") not in VALID_MODEL_BACKENDS:
+        model["backend"] = DEFAULTS["model"]["backend"]
     if model.get("size") not in VALID_MODEL_SIZES:
         model["size"] = DEFAULTS["model"]["size"]
     if model.get("device") not in VALID_MODEL_DEVICES:

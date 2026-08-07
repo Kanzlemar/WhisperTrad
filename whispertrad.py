@@ -164,6 +164,41 @@ def log(msg):
 
 
 # ---------------- Recorder ----------------
+def _resolve_input_device(device):
+    """Map a settings device value to a single sounddevice index, or None.
+
+    sounddevice rejects an ambiguous name that matches several host APIs
+    (MME / DirectSound / WASAPI / WDM-KS all share a base name). Resolve it
+    deterministically: accept an index, unique name, otherwise pick the WASAPI
+    variant. ``None``/``"default"`` means the system default input.
+    """
+    import sounddevice as sd
+    if not device or device == "default":
+        return None
+    try:
+        idx = int(device)
+        if 0 <= idx < len(sd.query_devices()):
+            return idx
+    except (TypeError, ValueError):
+        pass
+    norm = str(device).lower()
+    devs = sd.query_devices()
+    cand = [i for i, d in enumerate(devs)
+            if d["max_input_channels"] > 0 and norm in d["name"].lower()]
+    if not cand:
+        return None
+    if len(cand) == 1:
+        return cand[0]
+    try:
+        apis = sd.query_hostapis()
+    except Exception:
+        apis = []
+    for i in cand:
+        if "wasapi" in apis[devs[i]["hostapi"]]["name"].lower():
+            return i
+    return cand[0]
+
+
 class Recorder:
     def __init__(self, sample_rate=16000, device="default"):
         self.sample_rate = sample_rate
@@ -175,15 +210,25 @@ class Recorder:
     def start(self):
         import sounddevice as sd
         self._chunks = []
+        device = _resolve_input_device(self.device)
 
         def cb(indata, frames, t, status):
             with self._lock:
                 self._chunks.append(indata.copy())
 
-        device = None if self.device == "default" else self.device
-        self._stream = sd.InputStream(
-            device=device,
-            samplerate=self.sample_rate, channels=1, dtype="float32", callback=cb)
+        try:
+            self._stream = sd.InputStream(
+                device=device,
+                samplerate=self.sample_rate, channels=1, dtype="float32", callback=cb)
+        except Exception:
+            if device is None:
+                raise
+            log("recorder device %r failed at %dHz, falling back to default"
+                % (device, self.sample_rate))
+            device = None
+            self._stream = sd.InputStream(
+                device=device,
+                samplerate=self.sample_rate, channels=1, dtype="float32", callback=cb)
         self._stream.start()
 
     def stop(self):
@@ -210,7 +255,8 @@ class Recorder:
 
 
 # ---------------- Transcriber ----------------
-_model = None
+_whisper_model = None
+_sensevoice = None
 _NVIDIA_BINS = [
     os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cublas", "bin"),
     os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cudnn", "bin"),
@@ -219,23 +265,91 @@ _NVIDIA_BINS = [
 
 
 def get_model():
-    global _model
-    if _model is None:
+    global _whisper_model
+    if _whisper_model is None:
         import faster_whisper
         for _d in _NVIDIA_BINS:
             if os.path.isdir(_d):
                 os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
         from faster_whisper import WhisperModel
         size, device, compute_type = settings_mod.model_params(current_settings())
-        _model = WhisperModel(size, device=device, compute_type=compute_type)
-    return _model
+        _whisper_model = WhisperModel(size, device=device, compute_type=compute_type)
+    return _whisper_model
 
 
-def transcribe_wav(path):
+def _map_sense_lang(cfg_lang):
+    """Map WhisperTrad language setting -> SenseVoice language token."""
+    if not cfg_lang or cfg_lang in ("auto", "yue", "en"):
+        return cfg_lang or "auto"
+    if cfg_lang.startswith("zh"):
+        return "zh"
+    return "auto"
+
+
+def _strip_sense_tags(raw):
+    """SenseVoice prepends <|lang|><|emotion|><|event|><|itn|> meta tags + a BOM."""
+    import re
+    if not raw:
+        return ""
+    text = re.sub(r"<\|[^|]+\|>", "", raw).replace("\ufeff", "")
+    return text.strip()
+
+
+def _sense_lang(raw):
+    """Recover the detected language tag (e.g. <|yue|>) from SenseVoice output."""
+    if not raw:
+        return ""
+    import re
+    m = re.search(r"<\|([a-z]{2,3})\|>", raw)
+    tag = (m.group(1) if m else "").lower()
+    if tag == "en":
+        return "en"
+    if tag == "yue":
+        return "yue"
+    if tag.startswith("zh") or tag == "zh":
+        return "zh-CN"
+    return ""
+
+
+def _get_sensevoice():
+    global _sensevoice
+    if _sensevoice is None:
+        from funasr import AutoModel
+        _sensevoice = AutoModel(
+            model="iic/SenseVoiceSmall", trust_remote_code=True,
+            device="cuda", dtype="float16")
+    return _sensevoice
+
+
+def _transcribe_whisper(path):
     model = get_model()
     segments, info = model.transcribe(path, vad_filter=True)
     text = "".join(seg.text for seg in segments).strip()
     return text, info.language
+
+
+def _transcribe_funasr(path, cfg):
+    model = _get_sensevoice()
+    lang = _map_sense_lang(cfg["language"])
+    res = model.generate(input=path, language=lang, use_itn=True)
+    raw = res[0]["text"] if res and res[0].get("text") else ""
+    text = _strip_sense_tags(raw)
+    detected = _sense_lang(raw)
+    if not detected:
+        requested = cfg["language"]
+        detected = requested if requested != "auto" else ""
+    return text, detected
+
+
+def transcribe_wav(path):
+    cfg = current_settings()
+    backend = cfg["model"].get("backend", "whisper")
+    if backend == "funasr":
+        try:
+            return _transcribe_funasr(path, cfg)
+        except Exception as e:
+            log("funasr failed, falling back to whisper: " + repr(e))
+    return _transcribe_whisper(path)
 
 
 # ---------------- Simplified -> Traditional ----------------
@@ -864,7 +978,14 @@ def on_hotkey():
         STATE.recording = True
         device, sample_rate = settings_mod.recording_params(current_settings())
         STATE.recorder = Recorder(sample_rate=sample_rate, device=device)
-        STATE.recorder.start()
+        try:
+            STATE.recorder.start()
+        except Exception as e:
+            STATE.recording = False
+            STATE.recorder = None
+            log("RECORD START FAILED: " + repr(e))
+            bubble_mode("error", hold_s=2.5)
+            return
         log("REC_START")
         bubble_mode("recording")
     else:

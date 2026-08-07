@@ -9,6 +9,7 @@ import sys
 from settings import (
     DEFAULTS,
     LANGUAGES,
+    VALID_MODEL_BACKENDS,
     VALID_MODEL_DEVICES,
     VALID_MODEL_SIZES,
     get_settings,
@@ -47,6 +48,8 @@ if _HAS_PYSIDE:
             super().__init__(parent)
             self._capturing = False
             self._combo = dict(DEFAULTS["hotkey"])
+            self._mod_keys = []
+            self._down = set()
             self.setCheckable(True)
             self.clicked.connect(self._start)
             self._render()
@@ -75,28 +78,68 @@ if _HAS_PYSIDE:
 
         def _start(self):
             self._capturing = True
+            self._mod_keys = []     # distinct modifier keys pressed (in order)
+            self._down = set()      # which modifier keys are currently held
             self.setText("Press new combo...")
 
-        def keyPressEvent(self, event):
+        def _modifier_vk(self, key):
             from PySide6.QtCore import Qt
-            if not self._capturing:
-                return super().keyPressEvent(event)
-            key = int(event.key())
-            if key in (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta):
-                return  # bare modifier, keep waiting for a base key
-            mods = event.modifiers()
-            combo = {
-                "ctrl": bool(mods & Qt.ControlModifier),
-                "alt": bool(mods & Qt.AltModifier),
-                "shift": bool(mods & Qt.ShiftModifier),
-                "win": bool(mods & Qt.MetaModifier),
-                "vk": _QT_KEY_TO_VK.get(key, key),
-            }
+            return {
+                int(Qt.Key_Control): (0x11, "ctrl"),
+                int(Qt.Key_Alt): (0x12, "alt"),
+                int(Qt.Key_Shift): (0x10, "shift"),
+                int(Qt.Key_Meta): (0x5B, "win"),   # VK_LWIN
+            }.get(key)
+
+        def _finish(self, combo):
             self._combo = combo
             self._capturing = False
+            self._mod_keys = []
+            self._down = set()
             self.setChecked(False)
             self.setFocus()
             self._render()
+
+        def keyPressEvent(self, event):
+            if not self._capturing:
+                return super().keyPressEvent(event)
+            from PySide6.QtCore import Qt
+            key = int(event.key())
+            if self._modifier_vk(key):
+                if key not in self._mod_keys:
+                    self._mod_keys.append(key)
+                self._down.add(key)
+                return  # mod only; wait for a real key or for the chord to end
+            combo = {
+                "ctrl": bool(event.modifiers() & Qt.ControlModifier),
+                "alt": bool(event.modifiers() & Qt.AltModifier),
+                "shift": bool(event.modifiers() & Qt.ShiftModifier),
+                "win": bool(event.modifiers() & Qt.MetaModifier),
+                "vk": _QT_KEY_TO_VK.get(key, key),
+            }
+            self._finish(combo)
+
+        def keyReleaseEvent(self, event):
+            if not self._capturing:
+                return super().keyReleaseEvent(event)
+            key = int(event.key())
+            if key not in self._down:
+                return
+            self._down.discard(key)
+            if self._down:
+                return
+            # everything released and no real base key was pressed: the chord
+            # IS the modifiers, so the last-pressed one is the base key and
+            # every distinct modifier is a held flag.
+            if len(self._mod_keys) < 2:
+                return  # a lone bare modifier isn't a useful hotkey
+            base_key = self._mod_keys[-1]
+            flags = {"ctrl": False, "alt": False, "shift": False, "win": False}
+            for k in self._mod_keys:
+                flags[self._modifier_vk(k)[1]] = True
+            vk = self._modifier_vk(base_key)[0]
+            flags[self._modifier_vk(base_key)[1]] = True
+            self._finish({"vk": vk, **flags})
 
     class SettingsWindow(QtWidgets.QMainWindow):
         def __init__(self, cfg_path):
@@ -158,10 +201,14 @@ if _HAS_PYSIDE:
             # Model
             group = QGroupBox("Model (restart to apply)")
             form = QFormLayout(group)
+            self.backend = QComboBox()
+            self.backend.addItems(list(VALID_MODEL_BACKENDS))
+            self.backend.setCurrentText(self.cfg["model"].get("backend", "whisper"))
+            form.addRow("Backend", self.backend)
             self.size = QComboBox()
             self.size.addItems(list(VALID_MODEL_SIZES))
             self.size.setCurrentText(self.cfg["model"]["size"])
-            form.addRow("Size", self.size)
+            form.addRow("Size (whisper)", self.size)
             self.compute = QComboBox()
             self.compute.addItems(list(VALID_MODEL_DEVICES))
             self.compute.setCurrentText(self.cfg["model"]["device"])
@@ -190,6 +237,7 @@ if _HAS_PYSIDE:
             cfg["hotkey"] = self.hotkey.combo()
             cfg["language"] = self.language.currentText()
             cfg["convert_to_traditional"] = self.trad.isChecked()
+            cfg["model"]["backend"] = self.backend.currentText()
             cfg["model"]["size"] = self.size.currentText()
             cfg["model"]["device"] = self.compute.currentText()
             cfg["converter"]["python_exe"] = self.python.text()

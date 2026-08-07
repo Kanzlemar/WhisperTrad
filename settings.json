@@ -1,0 +1,25 @@
+{
+  "recording": {
+    "device": "default",
+    "sample_rate": 16000
+  },
+  "hotkey": {
+    "ctrl": true,
+    "alt": false,
+    "shift": false,
+    "win": true,
+    "vk": 91
+  },
+  "language": "auto",
+  "convert_to_traditional": true,
+  "model": {
+    "backend": "funasr",
+    "size": "small",
+    "device": "cuda",
+    "compute_type": "float16"
+  },
+  "converter": {
+    "python_exe": "C:\\Users\\kevin\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+    "script": "converter.py"
+  }
+}

@@ -63,6 +63,21 @@ class SettingsDefaultsTest(unittest.TestCase):
             cfg = load_settings(p)
         self.assertEqual(cfg["model"]["size"], "small")
 
+    def test_invalid_model_backend_falls_back(self):
+        """An unknown model backend must silently fall back to whisper."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"backend": "magic"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["backend"], "whisper")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"backend": "funasr"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["backend"], "funasr")
+
     def test_invalid_sample_rate_falls_back(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "c.json")

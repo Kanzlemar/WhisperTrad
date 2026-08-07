@@ -10,10 +10,30 @@ SAMPLE_RATE = 16000
 
 
 class WhisperTranscriber:
-    def __init__(self, model_size="small", device="cuda", compute_type="float16"):
-        self.model = WhisperModel(model_size, device=device, compute_type=compute_type)
+    def __init__(self, model_size="small", device="cuda", compute_type="float16",
+                 backend="whisper"):
+        if backend == "funasr":
+            self.model = None
+            self.backend = "funasr"
+        else:
+            from faster_whisper import WhisperModel
+            self.model = WhisperModel(model_size, device=device,
+                                      compute_type=compute_type)
+            self.backend = "whisper"
 
     def transcribe_file(self, wav_path, language=None):
+        if self.backend == "funasr":
+            from funasr import AutoModel
+            if self.model is None:
+                self.model = AutoModel(
+                    model="iic/SenseVoiceSmall", trust_remote_code=True,
+                    device="cuda", dtype="float16")
+            lang = language or "auto"
+            res = self.model.generate(input=wav_path, language=lang, use_itn=True)
+            raw = res[0]["text"] if res and res[0].get("text") else ""
+            import re
+            text = re.sub(r"<\|[^|]+\|>", "", raw).replace("\ufeff", "").strip()
+            return text, raw
         segments, info = self.model.transcribe(
             wav_path, language=language, vad_filter=True)
         text = "".join(seg.text for seg in segments).strip()
