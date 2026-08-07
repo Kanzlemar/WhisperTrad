@@ -1,0 +1,89 @@
+# voice_pipe.py - recording + Whisper recognition for the WiseTrad-style dictation app
+import io
+import time
+import threading
+import numpy as np
+import sounddevice as sd
+from faster_whisper import WhisperModel
+
+SAMPLE_RATE = 16000
+
+
+class WhisperTranscriber:
+    def __init__(self, model_size="small", device="cuda", compute_type="float16"):
+        self.model = WhisperModel(model_size, device=device, compute_type=compute_type)
+
+    def transcribe_file(self, wav_path, language=None):
+        segments, info = self.model.transcribe(
+            wav_path, language=language, vad_filter=True)
+        text = "".join(seg.text for seg in segments).strip()
+        return text, info
+
+
+class Recorder:
+    def __init__(self, sample_rate=SAMPLE_RATE):
+        self.sample_rate = sample_rate
+        self._chunks = []
+        self._running = False
+        self._stream = None
+        self._lock = threading.Lock()
+
+    def start(self):
+        self._chunks = []
+        self._running = True
+        def cb(indata, frames, t, status):
+            with self._lock:
+                self._chunks.append(indata.copy())
+        self._stream = sd.InputStream(
+            samplerate=self.sample_rate, channels=1,
+            dtype="float32", callback=cb)
+        self._stream.start()
+
+    def stop(self):
+        if self._stream:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None
+        self._running = False
+
+    def get_audio(self):
+        with self._lock:
+            if not self._chunks:
+                return None
+            data = np.concatenate(self._chunks, axis=0).flatten()
+        return data
+
+    def save_wav(self, path):
+        import wave
+        data = self.get_audio()
+        if data is None:
+            return
+        data16 = (np.clip(data, -1, 1) * 32767).astype(np.int16)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(self.sample_rate)
+            w.writeframes(data16.tobytes())
+
+
+def record_until_external_signal(rec, signal):
+    """Record until signal() returns True."""
+    rec.start()
+    while not signal():
+        time.sleep(0.05)
+    rec.stop()
+
+
+if __name__ == "__main__":
+    # quick test: record 3 seconds, transcribe
+    print("Recording for 3 seconds...")
+    rec = Recorder()
+    rec.start()
+    time.sleep(3)
+    rec.stop()
+    rec.save_wav(r"C:\Users\kevin\AppData\Local\Temp\opencode\test_rec.wav")
+    print("saved, transcribing...")
+    tr = WhisperTranscriber()
+    text, info = tr.transcribe_file(r"C:\Users\kevin\AppData\Local\Temp\opencode\test_rec.wav")
+    print("DETECTED:", info.language)
+    print("TEXT:", text)

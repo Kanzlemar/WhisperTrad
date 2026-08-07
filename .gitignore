@@ -1,0 +1,12 @@
+# generated / runtime
+__pycache__/
+*.pyc
+*.exe
+*.wav
+*.log
+*.out
+*.err
+_tmp.*
+
+# converter subprocess artifact
+shim.log
