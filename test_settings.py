@@ -7,12 +7,16 @@ import tempfile
 import unittest
 
 from settings import (
+    DEFAULT_PRESET,
     DEFAULTS,
+    PRESETS,
     get_settings,
     hotkey_match,
     load_settings,
     model_params,
+    preset_params,
     recording_params,
+    resolve_whisper_source,
     save_settings,
     settings_path,
     should_convert,
@@ -34,6 +38,7 @@ class SettingsDefaultsTest(unittest.TestCase):
         self.assertEqual(cfg["model"]["size"], "small")
         self.assertEqual(cfg["model"]["device"], "cuda")
         self.assertEqual(cfg["model"]["compute_type"], "float16")
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
     def test_empty_file_returns_defaults(self):
         """An empty JSON file must produce the defaults, not crash."""
@@ -63,20 +68,53 @@ class SettingsDefaultsTest(unittest.TestCase):
             cfg = load_settings(p)
         self.assertEqual(cfg["model"]["size"], "small")
 
-    def test_invalid_model_backend_falls_back(self):
-        """An unknown model backend must silently fall back to whisper."""
+    def test_legacy_backend_whisper_migrates_to_preset(self):
+        """A legacy backend=whisper file with no preset must map to whisper-small."""
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "c.json")
             with open(p, "w", encoding="utf-8") as f:
-                json.dump({"model": {"backend": "magic"}}, f)
+                json.dump({"model": {"backend": "whisper"}}, f)
             cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["preset"], "whisper-small")
         self.assertEqual(cfg["model"]["backend"], "whisper")
+
+    def test_legacy_backend_funasr_migrates_to_preset(self):
+        """A legacy backend=funasr file with no preset must map to sensevoice."""
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "c.json")
             with open(p, "w", encoding="utf-8") as f:
                 json.dump({"model": {"backend": "funasr"}}, f)
             cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["preset"], "sensevoice")
         self.assertEqual(cfg["model"]["backend"], "funasr")
+
+    def test_legacy_backend_auto_migrates_to_preset(self):
+        """A legacy backend=auto file with no preset must keep auto semantics."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"backend": "auto"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["preset"], "auto")
+        self.assertEqual(cfg["model"]["backend"], "auto")
+
+    def test_invalid_model_backend_without_preset_falls_back(self):
+        """An unknown backend and no preset must collapse to the default preset."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"backend": "magic"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
+
+    def test_invalid_model_preset_falls_back(self):
+        """An unknown preset must silently fall back to the default preset."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"preset": "magic"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
     def test_invalid_sample_rate_falls_back(self):
         with tempfile.TemporaryDirectory() as d:
@@ -120,6 +158,74 @@ class SettingsRoundTripTest(unittest.TestCase):
         self.assertEqual(cfg["language"], "yue")
         self.assertEqual(cfg["convert_to_traditional"], True)
         self.assertEqual(cfg["model"]["size"], "small")
+
+
+class PresetMappingTest(unittest.TestCase):
+    def test_preset_to_engine_mapping(self):
+        """Each preset must resolve to the correct engine (funasr vs whisper)."""
+        self.assertEqual(PRESETS["sensevoice"]["engine"], "funasr")
+        for name in ("whisper-small", "whisper-turbo",
+                     "whisper-small-cantonese", "whisper-large-v2-cantonese"):
+            self.assertEqual(PRESETS[name]["engine"], "whisper")
+
+    def test_sensevoice_preset_params(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "sensevoice"
+        engine, source, device, compute_type = preset_params(cfg)
+        self.assertEqual((engine, source), ("funasr", None))
+        self.assertEqual((device, compute_type), ("cuda", "float16"))
+
+    def test_whisper_hf_preset_params(self):
+        """HF-backed whisper presets carry the size string as their source."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "whisper-turbo"
+        engine, source, device, compute_type = preset_params(cfg)
+        self.assertEqual((engine, source), ("whisper", "large-v3-turbo"))
+        self.assertEqual((device, compute_type), ("cuda", "float16"))
+
+    def test_ct2_presets_resolve_to_local_models_dir(self):
+        """Cantonese presets must point into the repo-local .models dir."""
+        cfg = copy.deepcopy(DEFAULTS)
+        for preset, leaf in (("whisper-small-cantonese", "whisper-small-cantonese"),
+                             ("whisper-large-v2-cantonese", "whisper-large-v2-cantonese")):
+            cfg["model"]["preset"] = preset
+            engine, source, device, compute_type = preset_params(cfg)
+            self.assertEqual(engine, "whisper")
+            self.assertTrue(source.endswith(os.path.join(".models", leaf)),
+                            source)
+
+    def test_whisper_preset_cpu_derives_int8(self):
+        """preset_params must keep the CPU int8 derivation on whisper presets."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "whisper-small-cantonese"
+        cfg["model"]["device"] = "cpu"
+        cfg["model"]["compute_type"] = "float16"  # stale; should be overridden
+        _, _, device, compute_type = preset_params(cfg)
+        self.assertEqual((device, compute_type), ("cpu", "int8"))
+
+    def test_resolve_whisper_source_keeps_hf_size_and_missing_dir_falls_back(self):
+        """HF size strings pass through; a missing local CT2 dir falls to small."""
+        self.assertEqual(resolve_whisper_source("large-v3-turbo"), "large-v3-turbo")
+        missing = os.path.join("Z:", os.sep, "no", "such", "dir")
+        self.assertEqual(resolve_whisper_source(missing), "small")
+
+    def test_auto_preset_params_works(self):
+        """The json-only `auto` preset must resolve without crashing."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "auto"
+        engine, source, device, compute_type = preset_params(cfg)
+        self.assertEqual((engine, source), ("auto", None))
+        self.assertEqual((device, compute_type), ("cuda", "float16"))
+
+    def test_round_trip_preserves_preset(self):
+        """Saving a chosen preset then reloading must keep it."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            original = copy.deepcopy(DEFAULTS)
+            original["model"]["preset"] = "whisper-small-cantonese"
+            save_settings(p, original)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["preset"], "whisper-small-cantonese")
 
 
 class RoutingHelpersTest(unittest.TestCase):

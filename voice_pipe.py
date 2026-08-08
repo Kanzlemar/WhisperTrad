@@ -1,5 +1,6 @@
 # voice_pipe.py - recording + Whisper recognition for the WiseTrad-style dictation app
 import io
+import os
 import time
 import threading
 import numpy as np
@@ -11,15 +12,31 @@ SAMPLE_RATE = 16000
 
 class WhisperTranscriber:
     def __init__(self, model_size="small", device="cuda", compute_type="float16",
-                 backend="whisper"):
-        if backend in ("funasr", "auto"):
+                 backend="whisper", preset=None):
+        self.backend = backend
+        self.source = model_size
+        self.device = device
+        self.compute_type = compute_type
+        if preset:
+            import settings as _s
+            info = _s.PRESETS.get(preset)
+            if info:
+                self.backend = info["engine"]
+                if info["source"] is not None:
+                    self.source = info["source"]
+        if self.backend in ("funasr", "auto"):
             self.model = None
-            self.backend = backend
         else:
-            from faster_whisper import WhisperModel
-            self.model = WhisperModel(model_size, device=device,
-                                      compute_type=compute_type)
-            self.backend = "whisper"
+            self._load_whisper()
+
+    def _load_whisper(self):
+        from faster_whisper import WhisperModel
+        source = self.source
+        if isinstance(source, str) and os.path.isabs(source) and not os.path.isdir(source):
+            print("CT2 weights missing at %s, falling back to whisper small" % source)
+            source = "small"
+        self.model = WhisperModel(source, device=self.device,
+                                  compute_type=self.compute_type)
 
     def transcribe_file(self, wav_path, language=None):
         if self.backend in ("funasr", "auto"):
@@ -42,7 +59,7 @@ class WhisperTranscriber:
     def transcribe_file_whisper(self, wav_path, language=None):
         from faster_whisper import WhisperModel
         if not isinstance(self.model, WhisperModel):
-            self.model = WhisperModel("small", device="cuda", compute_type="float16")
+            self._load_whisper()
         segments, info = self.model.transcribe(
             wav_path, language=language, vad_filter=True)
         text = "".join(seg.text for seg in segments).strip()

@@ -1,0 +1,31 @@
+# presets: SenseVoiceSmall, Whisper small, Whisper large-v3-turbo, Whisper small (Cantonese), Whisper large-v2 (Cantonese)
+== 錄製 (2).wav (11.4 s) ==
+  SenseVoiceSmall                  rtf=0.046 vram=953MB  个 email 唔使复住，你直接 upload 咗个 attachment 去jia个 ticket ，跟住 take 埋 sarah 先再 set schedule 开会。
+  Whisper small                    rtf=0.132 vram=8MB  電郵不用覆住你直接uploadattachment去Giva的帳戶接著take my Sarah先在set schedule開會
+  Whisper large-v3-turbo           rtf=0.095 vram=8MB  email 不用回覆你直接上載了 attachment 去 Jira 的 ticket接著 tag Sarah現在 set schedule 開會
+  Whisper small (Cantonese) [local whisper-small-cantonese] rtf=0.103 vram=8MB  個email唔使覆住，你直接上傳咗個訊息去GIRA個ticket，跟住tag埋Sarah，先喺Zsched開會
+  Whisper large-v2 (Cantonese) [local whisper-large-v2-cantonese] rtf=0.287 vram=8MB  個email唔使覆住，你直接upload咗個attachment去JIWA個ticket跟住tag埋Sarah，先再set schedule開會
+== 錄製 (3).wav (13.8 s) ==
+  SenseVoiceSmall                  rtf=0.010 vram=960MB  咁，你真系要谂清楚先好咁讲人哋搞咗几个月嘅 project ，你一句话唔要就要拣朋友之间仲点样做落去。
+  Whisper small                    rtf=0.088 vram=8MB  你真係要諗清楚先好咁講人哋搞咗幾個月嘅project你一句話唔要就要撐朋友之間仲點樣做落去
+  Whisper large-v3-turbo           rtf=0.131 vram=8MB  那你真的要想清楚才好別人搞了幾個月的project你一句話不要就要靠朋友之間還怎樣做下去
+  Whisper small (Cantonese) [local whisper-small-cantonese] rtf=0.108 vram=8MB  噉你真係要諗清楚先好噉講，人哋搞咗幾個月嘅project，你一句話唔要就要揀朋友之間仲點樣做落去
+  Whisper large-v2 (Cantonese) [local whisper-large-v2-cantonese] rtf=0.304 vram=8MB  噉你真係要諗清楚先好噉講，人哋搞咗幾個月嘅project 你一句話唔要就要揀 朋友之間仲點樣做落去
+== 錄製 (4).wav (14.4 s) ==
+  SenseVoiceSmall                  rtf=0.028 vram=963MB  个 report 编号系 a p 二四八零佢今日下午三点半之前要交你 download 咗未跟住压个 sip 出嚟传俾我。
+  Whisper small                    rtf=0.138 vram=8MB  這個報告編號是APR 2480他今天下午3點半之前要交你下載了沒有跟著押角蝕出來傳給我
+  Whisper large-v3-turbo           rtf=0.118 vram=8MB  Report編號是APR2480它今天下午3點半之前要交你下載了沒有?接著押個zip出來傳給我
+  Whisper small (Cantonese) [local whisper-small-cantonese] rtf=0.113 vram=8MB  個報告篇號係APR2480，佢今日喊三點半之前要教，你下載咗未？跟住壓個燒，出嚟傳畀我
+  Whisper large-v2 (Cantonese) [local whisper-large-v2-cantonese] rtf=0.289 vram=8MB  個報告編號係APR2480，佢今日喊三點半之前要交，你下載咗未？跟住壓個SIP出嚟傳畀我
+== 錄製 (5).wav (10.7 s) ==
+  SenseVoiceSmall                  rtf=0.017 vram=951MB  唔该，你帮我 check 下个 schedule ，如果听日 morning 开会咁我后日先攞噶，唔好撞正个 deadline奶。
+  Whisper small                    rtf=0.135 vram=8MB  麻煩你幫我檢查下一個 schedule如果明天Morning開會那我後天才下架不要撞借個 deadline
+  Whisper large-v3-turbo           rtf=0.129 vram=8MB  麻煩你幫我檢查一下行程如果明天早上開會那我後天才下架不要撞架的deadline
+  Whisper small (Cantonese) [local whisper-small-cantonese] rtf=0.117 vram=8MB  唔該你幫我check下個schedule如果聽日Moning開會，噉我後日先落假，唔好撞淨個deadline
+  Whisper large-v2 (Cantonese) [local whisper-large-v2-cantonese] rtf=0.292 vram=8MB  唔該你幫我check下個schedule如果聽日morning開會，噉我後日先落架，唔好撞借個deadline
+== 錄製.wav (13.1 s) ==
+  SenseVoiceSmall                  rtf=0.021 vram=959MB  The off tookken expire, so I will dev the new bill image to the staging endpoint and the pipeline passed all the tests.
+  Whisper small                    rtf=0.082 vram=8MB  The off took an expired, so I redeployed the new build image to the staging endpoint, and pipeline passed all the tests.
+  Whisper large-v3-turbo           rtf=0.115 vram=8MB  The off token expired, so I will default the new build image to the staging endpoint and the pipeline passed all the tes
+  Whisper small (Cantonese) [local whisper-small-cantonese] rtf=0.109 vram=8MB  The off took can expand, so while we depoid the new build Image to the stageing end point. And the guideline passed all 
+  Whisper large-v2 (Cantonese) [local whisper-large-v2-cantonese] rtf=0.255 vram=8MB  the auth token expired，所以我會deployed the new build image to the staging endpoint，and the pipeline passed all the tests

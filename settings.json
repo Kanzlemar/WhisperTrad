@@ -13,7 +13,8 @@
   "language": "auto",
   "convert_to_traditional": true,
   "model": {
-    "backend": "funasr",
+    "preset": "whisper-large-v2-cantonese",
+    "backend": "whisper",
     "size": "small",
     "device": "cuda",
     "compute_type": "float16"
