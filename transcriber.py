@@ -1,0 +1,199 @@
+# transcriber.py - the one deep module for turning a wav into text.
+#
+# Everything a caller must know: ``transcribe(wav, cfg) -> Transcript`` and
+# ``warmup(cfg)``. The engine router (funasr | whisper | auto), the model
+# pool, tag/language handling, the zh retry, the missing-CT2 fallback and the
+# "which engine served me" bookkeeping all live behind the seam. Whisper and
+# SenseVoice are two small adapters selected by ``whisper_loader`` /
+# ``sensevoice_loader`` (injectable so the routing is unit-testable).
+import os
+import re
+import sys
+
+
+class Transcript:
+    """Result of a transcription: the text, detected/requested language, and
+    which backend+preset served it (for the bubble / tray / log labels)."""
+
+    __slots__ = ("text", "language", "backend_label", "backend_key", "preset")
+
+    def __init__(self, text, language, backend_label, backend_key="", preset=""):
+        self.text = text
+        self.language = language
+        self.backend_label = backend_label
+        self.backend_key = backend_key
+        self.preset = preset
+
+
+def _map_sense_lang(cfg_lang):
+    """Map WhisperTrad language setting -> SenseVoice language token."""
+    if not cfg_lang or cfg_lang in ("auto", "yue", "en"):
+        return cfg_lang or "auto"
+    if cfg_lang.startswith("zh"):
+        return "zh"
+    return "auto"
+
+
+def _strip_sense_tags(raw):
+    """SenseVoice prepends <|lang|><|emotion|><|event|><|itn|> meta tags + a BOM."""
+    if not raw:
+        return ""
+    return re.sub(r"<\|[^|]+\|>", "", raw).replace("\ufeff", "").strip()
+
+
+def _sense_lang(raw):
+    """Recover the detected language tag (e.g. <|yue|>) from SenseVoice output."""
+    if not raw:
+        return ""
+    m = re.search(r"<\|([a-z]{2,3})\|>", raw)
+    tag = (m.group(1) if m else "").lower()
+    if tag == "en":
+        return "en"
+    if tag == "yue":
+        return "yue"
+    if tag.startswith("zh") or tag == "zh":
+        return "zh-CN"
+    return ""
+
+
+_NVIDIA_BINS = [
+    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cublas", "bin"),
+    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cudnn", "bin"),
+    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cuda_nvrtc", "bin"),
+]
+
+
+class Transcriber:
+    def __init__(self, settings, whisper_loader=None, sensevoice_loader=None,
+                 log=None):
+        self._settings = settings
+        self._log = log or (lambda msg: None)
+        self._whisper_models = {}   # (source, device, compute_type) -> model
+        self._sensevoice = None
+        self._whisper_loader = whisper_loader or self._default_whisper_loader
+        self._sensevoice_loader = sensevoice_loader or self._default_sensevoice_loader
+
+    # ---- default adapters (real models) ----
+    def _default_sensevoice_loader(self):
+        from funasr import AutoModel
+        return AutoModel(
+            model="iic/SenseVoiceSmall", trust_remote_code=True,
+            device="cuda", dtype="float16", disable_update=True)
+
+    def _default_whisper_loader(self, source, device, compute_type):
+        for _d in _NVIDIA_BINS:
+            if os.path.isdir(_d):
+                os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
+        from faster_whisper import WhisperModel
+        model_src = self._settings.resolve_whisper_source(source)
+        if model_src != source:
+            self._log("CT2 weights missing at %s, falling back to faster-whisper small — "
+                      "run tools/convert_whisper_models.py %s to fix"
+                      % (source, os.path.basename(source)))
+        return WhisperModel(model_src, device=device, compute_type=compute_type)
+
+    # ---- model pool ----
+    def _get_whisper(self, source, device, compute_type):
+        key = (source, device, compute_type)
+        model = self._whisper_models.get(key)
+        if model is None:
+            model = self._whisper_loader(source, device, compute_type)
+            self._whisper_models[key] = model
+        return model
+
+    def _get_sensevoice(self):
+        if self._sensevoice is None:
+            self._sensevoice = self._sensevoice_loader()
+        return self._sensevoice
+
+    # ---- labels ----
+    def _whisper_label(self, source):
+        if isinstance(source, str) and os.path.isabs(source):
+            return "Whisper " + os.path.basename(source).replace("-", " ")
+        return "Whisper " + str(source)
+
+    # ---- engines ----
+    def _transcribe_whisper(self, path, cfg, source):
+        _, _, device, compute_type = self._settings.preset_params(cfg)
+        if source is None:
+            source = "small"
+        source = self._settings.resolve_whisper_source(source)
+        model = self._get_whisper(source, device, compute_type)
+        try:
+            segments, info = model.transcribe(path, vad_filter=True)
+        except IndexError:
+            # Some Cantonese fine-tunes carry no standard language tokens, so
+            # auto-detection returns an empty list; force zh to keep dictation up.
+            self._log("whisper language auto-detect failed, retrying with zh")
+            segments, info = model.transcribe(path, vad_filter=True, language="zh")
+        text = "".join(seg.text for seg in segments).strip()
+        return Transcript(text, info.language, self._whisper_label(source),
+                          backend_key="whisper", preset=self._whisper_label(source))
+
+    def _transcribe_funasr(self, path, cfg):
+        model = self._get_sensevoice()
+        lang = _map_sense_lang(cfg["language"])
+        res = model.generate(input=path, language=lang, use_itn=True)
+        raw = res[0]["text"] if res and res[0].get("text") else ""
+        text = _strip_sense_tags(raw)
+        detected = _sense_lang(raw)
+        if not detected:
+            requested = cfg["language"]
+            detected = requested if requested != "auto" else ""
+        return Transcript(text, detected, "SenseVoice",
+                          backend_key="sensevoice", preset="SenseVoice")
+
+    # ---- public interface ----
+    def transcribe(self, wav_path, cfg):
+        """Transcribe one wav through the configured preset -> a Transcript."""
+        engine, source, device, compute_type = self._settings.preset_params(cfg)
+        if engine == "funasr":
+            try:
+                return self._transcribe_funasr(wav_path, cfg)
+            except Exception as e:
+                self._log("funasr failed, falling back to faster-whisper small: "
+                          + repr(e))
+            return self._transcribe_whisper(wav_path, cfg, "small")
+        if engine == "auto":
+            # SenseVoice is fast + good for Cantonese; route English to Whisper.
+            try:
+                transcript = self._transcribe_funasr(wav_path, cfg)
+                if transcript.language.startswith("en") and transcript.text:
+                    self._log("auto: en detected, routing to faster-whisper small")
+                    return self._transcribe_whisper(wav_path, cfg, "small")
+                return transcript
+            except Exception as e:
+                self._log("auto funasr failed: " + repr(e))
+            return self._transcribe_whisper(wav_path, cfg, "small")
+        return self._transcribe_whisper(wav_path, cfg, source)
+
+    def warmup(self, cfg):
+        """Preload the active preset's model(s) so the first dictation skips
+        the cold-load cost. Runs synchronously; callers decide the thread."""
+        engine, source, device, compute_type = self._settings.preset_params(cfg)
+        if engine == "funasr":
+            self._log("warmup: loading SenseVoice ...")
+            self._get_sensevoice()
+            self._log("warmup: SenseVoice ready")
+        elif engine == "auto":
+            self._log("warmup: loading SenseVoice + faster-whisper small ...")
+            self._get_sensevoice()
+            self._get_whisper("small", device, compute_type)
+            self._log("warmup: SenseVoice + faster-whisper ready")
+        else:
+            label = self._settings.preset_label(cfg["model"]["preset"])
+            self._log("warmup: loading %s ..." % label)
+            self._get_whisper(source, device, compute_type)
+            self._log("warmup: %s ready" % label)
+
+    def backend_detail(self, cfg):
+        """Human-readable string describing the currently configured model."""
+        preset = cfg["model"].get("preset", self._settings.DEFAULT_PRESET)
+        engine, source, device, compute_type = self._settings.preset_params(cfg)
+        if engine == "funasr":
+            return "SenseVoiceSmall (%s %s)" % (device, compute_type)
+        if engine == "auto":
+            return "Auto · SenseVoiceSmall + faster-whisper (%s %s)" % (device, compute_type)
+        label = self._settings.preset_label(preset)
+        local = " · local" if os.path.isabs(source) else ""
+        return "%s (%s %s%s)" % (label, device, compute_type, local)

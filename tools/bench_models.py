@@ -5,9 +5,12 @@
 # Run under Python 3.10, e.g.:
 #   <py310> tools/bench_models.py --clips bench --presets whisper-small-cantonese,sensevoice
 #
-# Model weights are never re-downloaded: whisper presets reuse the HF cache or
-# the `.models/` conversions; SenseVoice reuses the ModelScope cache.
+# Each (clip, preset) gets a fresh Transcriber so the model is loaded cold and
+# peak VRAM is attributable to that preset alone. Model weights are never
+# re-downloaded: whisper presets reuse the HF cache or the `.models/`
+# conversions; SenseVoice reuses the ModelScope cache.
 import argparse
+import copy
 import glob
 import os
 import sys
@@ -22,6 +25,7 @@ except Exception:
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import settings  # noqa: E402
+from transcriber import Transcriber  # noqa: E402
 
 _PRESET_ORDER = settings.PRESET_OPTIONS
 
@@ -36,51 +40,10 @@ def _audio_seconds(path):
         return 0.0
 
 
-def _engines(preset):
-    info = settings.PRESETS[preset]
-    if info["engine"] == "funasr":
-        return "funasr", None
-    return "whisper", info["source"]
-
-
-def _new_engine(preset):
-    engine, source = _engines(preset)
-    if engine == "funasr":
-        from funasr import AutoModel
-        return AutoModel(model="iic/SenseVoiceSmall", trust_remote_code=True,
-                         device="cuda", dtype="float16", disable_update=True), source
-    from faster_whisper import WhisperModel
-    if isinstance(source, str) and os.path.isabs(source) and not os.path.isdir(source):
-        print("  CT2 weights missing at %s, falling back to small" % source)
-        source = "small"
-    return WhisperModel(source, device="cuda", compute_type="float16"), source
-
-
-def _run(model, engine, clip, seconds):
-    t0 = time.time()
-    if engine == "funasr":
-        res = model.generate(input=clip, language="auto", use_itn=True)
-        raw = res[0]["text"] if res and res[0].get("text") else ""
-        import re
-        text = re.sub(r"<\|[^|]+\|>", "", raw).replace("\ufeff", "").strip()
-    else:
-        try:
-            segs, _ = model.transcribe(clip, vad_filter=True)
-        except IndexError:
-            # Some Cantonese fine-tunes have no standard language tokens, so
-            # auto-detection yields an empty list; force zh to keep the run going.
-            segs, _ = model.transcribe(clip, vad_filter=True, language="zh")
-        text = "".join(s.text for s in segs).strip()
-    rtf = (time.time() - t0) / seconds if seconds else 0.0
-    return text, rtf
-
-
-def _reset_peak_vram():
-    try:
-        import torch
-        torch.cuda.reset_peak_memory_stats()
-    except Exception:
-        pass
+def _preset_cfg(preset):
+    cfg = copy.deepcopy(settings.DEFAULTS)
+    cfg["model"]["preset"] = preset
+    return cfg
 
 
 def _normalize_audio(src):
@@ -110,6 +73,14 @@ def _normalize_audio(src):
         f.write(struct.pack("<I", len(data)))
         f.write(data)
     return cached
+
+
+def _reset_peak_vram():
+    try:
+        import torch
+        torch.cuda.reset_peak_memory_stats()
+    except Exception:
+        pass
 
 
 def _vram_mb():
@@ -147,21 +118,22 @@ def main():
     out_lines = ["# presets: " + ", ".join(settings.preset_label(p) for p in presets)]
     for clip in clips:
         audio = _normalize_audio(clip)
-        print("\n=== %s (%s s) ===" % (os.path.basename(clip),
-                                       round(_audio_seconds(audio), 1)))
-        out_lines.append("== %s (%s s) ==" % (os.path.basename(clip),
-                                              round(_audio_seconds(audio), 1)))
+        seconds = _audio_seconds(audio)
+        print("\n=== %s (%s s) ===" % (os.path.basename(clip), round(seconds, 1)))
+        out_lines.append("== %s (%s s) ==" % (os.path.basename(clip), round(seconds, 1)))
         for preset in presets:
-            engine, _ = _engines(preset)
-            model, source = _new_engine(preset)
             label = settings.preset_label(preset)
-            if preset.startswith("whisper"):
-                label += (" [local %s]" % os.path.basename(source)
-                          if os.path.isabs(source) else "")
+            source = settings.PRESETS[preset]["source"]
+            if preset.startswith("whisper") and isinstance(source, str) \
+                    and os.path.isabs(source):
+                label += " [local %s]" % os.path.basename(source)
             _reset_peak_vram()
-            text, rtf = _run(model, engine, audio, _audio_seconds(audio))
+            transcriber = Transcriber(settings, log=lambda msg: print("    " + msg))
+            t0 = time.time()
+            transcript = transcriber.transcribe(audio, _preset_cfg(preset))
+            rtf = (time.time() - t0) / seconds if seconds else 0.0
             row = "  %-32s rtf=%.3f vram=%dMB  %s" % \
-                  (label, rtf, _vram_mb(), (text or "<empty>")[:120])
+                  (label, rtf, _vram_mb(), (transcript.text or "<empty>")[:120])
             print(row)
             out_lines.append(row)
     if args.out:

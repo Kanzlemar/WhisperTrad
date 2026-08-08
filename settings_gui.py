@@ -6,6 +6,9 @@
 import os
 import sys
 
+import audio_io
+import paths
+
 from settings import (
     DEFAULT_PRESET,
     DEFAULTS,
@@ -17,7 +20,7 @@ from settings import (
     save_settings,
 )
 
-DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+DEFAULT_PATH = paths.settings_file()
 
 # Qt.Key -> Windows virtual-key code for keys where the numeric values differ.
 _QT_KEY_TO_VK = {
@@ -152,13 +155,8 @@ if _HAS_PYSIDE:
             self._build()
 
         def _device_names(self):
-            try:
-                import sounddevice as sd
-                devs = sd.query_devices()
-                names = [d["name"] for d in devs if d["max_input_channels"] > 0]
-                return ["default"] + names
-            except Exception:
-                return ["default"]
+            names = [d["name"] for d in audio_io.list_input_devices()]
+            return ["default"] + names
 
         def _build(self):
             from PySide6.QtWidgets import (

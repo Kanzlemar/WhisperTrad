@@ -6,6 +6,8 @@ import copy
 import json
 import os
 
+from paths import models_dir as _models_dir
+
 DEFAULTS = {
     "recording": {
         "device": "default",
@@ -41,7 +43,7 @@ _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
 DEFAULT_PRESET = "whisper-large-v2-cantonese"
 
 # Repo-local CTranslate2 conversion directory for whisper fine-tunes.
-CT2_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".models")
+CT2_DIR = _models_dir()
 
 # Named model presets. `source` is either a faster-whisper size string (HF) or
 # an absolute path to a local CTranslate2 checkpoint under CT2_DIR.

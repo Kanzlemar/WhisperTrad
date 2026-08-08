@@ -11,8 +11,6 @@ import struct
 import threading
 import ctypes
 import ctypes.wintypes as wt
-import wave
-import numpy as np
 
 APP_TITLE = "WhisperTrad"
 
@@ -139,295 +137,53 @@ USER32.GetSystemMetrics.restype = ctypes.c_int
 USER32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 USER32.DefWindowProcW.restype = ctypes.c_ssize_t
 
-MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
-WAV_SCRATCH = os.path.join(MODULE_DIR, "_tmp.wav")
-LOG_PATH = os.path.join(MODULE_DIR, "app.log")
-SETTINGS_PATH = os.path.join(MODULE_DIR, "settings.json")
-CONVERTER_SCRIPT = os.path.join(MODULE_DIR, "converter.py")
-
-import settings as settings_mod
-from gestures import GestureDetector
 
 _hotkey_state = {"ctrl": False, "alt": False, "shift": False, "win": False}
 
 
 def current_settings():
     """Cold-read the settings file each call (no shared in-memory state)."""
-    return settings_mod.get_settings(SETTINGS_PATH)
+    return settings_mod.get_settings(paths.settings_file())
 
 
 def log(msg):
     try:
-        with open(LOG_PATH, "a", encoding="utf-8") as f:
+        with open(paths.log_path(), "a", encoding="utf-8") as f:
             f.write(time.strftime("%H:%M:%S") + " " + msg + "\n")
     except Exception:
         pass
 
 
-# ---------------- Recorder ----------------
-def _resolve_input_device(device):
-    """Map a settings device value to a single sounddevice index, or None.
+import audio_io
+import paths
+import settings as settings_mod
+from gestures import GestureDetector
+from session import Session
+from transcriber import Transcriber
 
-    sounddevice rejects an ambiguous name that matches several host APIs
-    (MME / DirectSound / WASAPI / WDM-KS all share a base name). Resolve it
-    deterministically: accept an index, unique name, otherwise pick the WASAPI
-    variant. ``None``/``"default"`` means the system default input.
-    """
-    import sounddevice as sd
-    if not device or device == "default":
-        return None
-    try:
-        idx = int(device)
-        if 0 <= idx < len(sd.query_devices()):
-            return idx
-    except (TypeError, ValueError):
-        pass
-    norm = str(device).lower()
-    devs = sd.query_devices()
-    cand = [i for i, d in enumerate(devs)
-            if d["max_input_channels"] > 0 and norm in d["name"].lower()]
-    if not cand:
-        return None
-    if len(cand) == 1:
-        return cand[0]
-    try:
-        apis = sd.query_hostapis()
-    except Exception:
-        apis = []
-    for i in cand:
-        if "wasapi" in apis[devs[i]["hostapi"]]["name"].lower():
-            return i
-    return cand[0]
+# ---------------- AppState -> session state ----------------
+_balloon_available = False
+_tray_icon = None
+_hook_cb_ref = None
+_gesture = None
+_transcriber = None
+_session = None
+_bubble = None
 
 
-class Recorder:
-    def __init__(self, sample_rate=16000, device="default"):
-        self.sample_rate = sample_rate
-        self.device = device
-        self._chunks = []
-        self._stream = None
-        self._lock = threading.Lock()
+def _timer_schedule(delay, fn):
+    t = threading.Timer(delay, fn)
+    t.daemon = True
+    t.start()
+    return t
 
-    def start(self):
-        import sounddevice as sd
-        self._chunks = []
-        device = _resolve_input_device(self.device)
 
-        def cb(indata, frames, t, status):
-            with self._lock:
-                self._chunks.append(indata.copy())
-
+def _timer_cancel(handle):
+    if handle is not None:
         try:
-            self._stream = sd.InputStream(
-                device=device,
-                samplerate=self.sample_rate, channels=1, dtype="float32", callback=cb)
+            handle.cancel()
         except Exception:
-            if device is None:
-                raise
-            log("recorder device %r failed at %dHz, falling back to default"
-                % (device, self.sample_rate))
-            device = None
-            self._stream = sd.InputStream(
-                device=device,
-                samplerate=self.sample_rate, channels=1, dtype="float32", callback=cb)
-        self._stream.start()
-
-    def stop(self):
-        if self._stream:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
-
-    def save_wav(self, path):
-        with self._lock:
-            if not self._chunks:
-                return False
-            data = np.concatenate(self._chunks, axis=0).flatten()
-        data16 = (np.clip(data, -1, 1) * 32767).astype(np.int16)
-        with wave.open(path, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(self.sample_rate)
-            w.writeframes(data16.tobytes())
-        return True
-
-
-# ---------------- Transcriber ----------------
-_whisper_models = {}  # (source, device, compute_type) -> faster-whisper model
-_sensevoice = None
-_LAST_BACKEND = None  # which engine actually served the last transcription
-_LAST_PRESET = None   # display label of the preset that served the last one
-
-_BACKEND_LABELS = {
-    "whisper": "faster-whisper",
-    "sensevoice": "SenseVoice",
-}
-
-
-def _backend_detail():
-    """Human-readable string describing the currently configured model."""
-    cfg = current_settings()
-    preset = cfg["model"].get("preset", settings_mod.DEFAULT_PRESET)
-    engine, source, device, compute_type = settings_mod.preset_params(cfg)
-    if engine == "funasr":
-        return "SenseVoiceSmall (%s %s)" % (device, compute_type)
-    if engine == "auto":
-        return "Auto · SenseVoiceSmall + faster-whisper (%s %s)" % (device, compute_type)
-    label = settings_mod.preset_label(preset)
-    local = " · local" if os.path.isabs(source) else ""
-    return "%s (%s %s%s)" % (label, device, compute_type, local)
-
-
-_NVIDIA_BINS = [
-    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cublas", "bin"),
-    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cudnn", "bin"),
-    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cuda_nvrtc", "bin"),
-]
-
-
-def _load_whisper(source, device, compute_type):
-    """Build or fetch the cached faster-whisper model for (source, device, ct).
-
-    `source` is an HF size string or an absolute CTranslate2 checkpoint dir.
-    A missing local dir falls back to `small` so dictation never bricks.
-    """
-    model = _whisper_models.get((source, device, compute_type))
-    if model is not None:
-        return model
-    import faster_whisper
-    for _d in _NVIDIA_BINS:
-        if os.path.isdir(_d):
-            os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
-    from faster_whisper import WhisperModel
-    model_src = settings_mod.resolve_whisper_source(source)
-    if model_src != source:
-        log("CT2 weights missing at %s, falling back to faster-whisper small — "
-            "run tools/convert_whisper_models.py %s to fix" % (source, os.path.basename(source)))
-    model = WhisperModel(model_src, device=device, compute_type=compute_type)
-    _whisper_models[(source, device, compute_type)] = model
-    return model
-
-
-def get_model():
-    """Legacy single-handle accessor: the whisper model for current preset."""
-    _, source, device, compute_type = settings_mod.preset_params(current_settings())
-    return _load_whisper(source, device, compute_type)
-
-
-def _whisper_label(source):
-    """Display label for a whisper preset's source (size string or CT2 dir)."""
-    if isinstance(source, str) and os.path.isabs(source):
-        return "Whisper " + os.path.basename(source).replace("-", " ")
-    return "Whisper " + str(source)
-
-
-def _map_sense_lang(cfg_lang):
-    """Map WhisperTrad language setting -> SenseVoice language token."""
-    if not cfg_lang or cfg_lang in ("auto", "yue", "en"):
-        return cfg_lang or "auto"
-    if cfg_lang.startswith("zh"):
-        return "zh"
-    return "auto"
-
-
-def _strip_sense_tags(raw):
-    """SenseVoice prepends <|lang|><|emotion|><|event|><|itn|> meta tags + a BOM."""
-    import re
-    if not raw:
-        return ""
-    text = re.sub(r"<\|[^|]+\|>", "", raw).replace("\ufeff", "")
-    return text.strip()
-
-
-def _sense_lang(raw):
-    """Recover the detected language tag (e.g. <|yue|>) from SenseVoice output."""
-    if not raw:
-        return ""
-    import re
-    m = re.search(r"<\|([a-z]{2,3})\|>", raw)
-    tag = (m.group(1) if m else "").lower()
-    if tag == "en":
-        return "en"
-    if tag == "yue":
-        return "yue"
-    if tag.startswith("zh") or tag == "zh":
-        return "zh-CN"
-    return ""
-
-
-def _get_sensevoice():
-    global _sensevoice
-    if _sensevoice is None:
-        from funasr import AutoModel
-        _sensevoice = AutoModel(
-            model="iic/SenseVoiceSmall", trust_remote_code=True,
-            device="cuda", dtype="float16", disable_update=True)
-    return _sensevoice
-
-
-def _transcribe_whisper(path, source=None):
-    """Transcribe with faster-whisper. `source` is a size string or CT2 dir."""
-    global _LAST_BACKEND, _LAST_PRESET
-    cfg = current_settings()
-    _, _, device, compute_type = settings_mod.preset_params(cfg)
-    if source is None:
-        source = "small"
-    source = settings_mod.resolve_whisper_source(source)
-    model = _load_whisper(source, device, compute_type)
-    try:
-        segments, info = model.transcribe(path, vad_filter=True)
-    except IndexError:
-        # Some Cantonese fine-tunes carry no standard language tokens, so
-        # auto-detection returns an empty list; force zh to keep dictation up.
-        log("whisper language auto-detect failed, retrying with zh")
-        segments, info = model.transcribe(path, vad_filter=True, language="zh")
-    text = "".join(seg.text for seg in segments).strip()
-    _LAST_BACKEND = "whisper"
-    _LAST_PRESET = _whisper_label(source)
-    return text, info.language
-
-
-def _transcribe_funasr(path, cfg):
-    global _LAST_BACKEND, _LAST_PRESET
-    model = _get_sensevoice()
-    lang = _map_sense_lang(cfg["language"])
-    res = model.generate(input=path, language=lang, use_itn=True)
-    raw = res[0]["text"] if res and res[0].get("text") else ""
-    text = _strip_sense_tags(raw)
-    detected = _sense_lang(raw)
-    if not detected:
-        requested = cfg["language"]
-        detected = requested if requested != "auto" else ""
-    _LAST_BACKEND = "sensevoice"
-    _LAST_PRESET = "SenseVoice"
-    return text, detected
-
-
-def transcribe_wav(path):
-    """Transcribe one wav through the currently configured preset."""
-    cfg = current_settings()
-    engine, source, device, compute_type = settings_mod.preset_params(cfg)
-    if engine == "funasr":
-        try:
-            return _transcribe_funasr(path, cfg)
-        except Exception as e:
-            log("funasr failed, falling back to faster-whisper small: " + repr(e))
-        return _transcribe_whisper(path, "small")
-    if engine == "auto":
-        # SenseVoice is fast + good for Cantonese; route English to Whisper.
-        try:
-            text, lang = _transcribe_funasr(path, cfg)
-            if lang.startswith("en") and text:
-                log("auto: en detected, routing to faster-whisper small")
-                return _transcribe_whisper(path, "small")
-            return text, lang
-        except Exception as e:
-            log("auto funasr failed: " + repr(e))
-        return _transcribe_whisper(path, "small")
-    return _transcribe_whisper(path, source)
+            pass
 
 
 # ---------------- Simplified -> Traditional ----------------
@@ -548,39 +304,14 @@ def send_paste():
     log("paste SendInput -> " + str(r) + "/4")
 
 
-# ---------------- AppState ----------------
-class AppState:
-    def __init__(self):
-        self.recording = False
-        self.recorder = None
-        self.converter = None
-        self.busy = False
+def paste_text(text):
+    """Clipboard + SendInput paste, the two-step the old pipeline ran inline."""
+    if not clipboard_set_text(text):
+        log("clipboard set failed")
+    send_paste()
 
 
-STATE = AppState()
-
-_balloon_available = False
-_tray_icon = None
-_hook_cb_ref = None
-_gesture = None
-
-
-def _timer_schedule(delay, fn):
-    t = threading.Timer(delay, fn)
-    t.daemon = True
-    t.start()
-    return t
-
-
-def _timer_cancel(handle):
-    if handle is not None:
-        try:
-            handle.cancel()
-        except Exception:
-            pass
-
-
-# ---------------- Floating bubble UI ----------------
+# ---------------- Floating bubble UI -----------------------------
 # Wispr-Flow style status bubble: hotkey press reveals a rounded bar at the
 # bottom-center of the primary screen showing a circular mic icon. State is
 # conveyed purely by colour + animation (no persistent text except the
@@ -1029,9 +760,6 @@ def _bubble_position(w, h):
     return max(0, cx), max(0, cy)
 
 
-_bubble = None
-
-
 def bubble_mode(mode, text="", hold_s=0):
     if _bubble is not None:
         _bubble.set_mode(mode, text=text, hold_s=hold_s)
@@ -1060,104 +788,18 @@ def tray_status():
     try:
         import threading as _t
         if _balloon_available and _tray_icon is not None:
-            _tray_icon.BalloonTipText = "Recording" if STATE.recording else "Idle"
+            _tray_icon.BalloonTipText = "Recording" if _session is not None and _session.recording else "Idle"
             _tray_icon.ShowBalloonTip(500)
     except Exception:
         pass
 
 
 # ---------------- Hotkey handling ----------------
-def _run_full_pipeline():
-    """Stop recording and run stop -> transcribe -> convert -> paste."""
-    if STATE.recorder is None:
-        STATE.busy = False
-        return
-    STATE.recording = False
-    STATE.busy = True
-    log("REC_STOP, transcribing")
-    bubble_mode("processing")
-    STATE.recorder.stop()
-
-    def worker():
-        try:
-            if not STATE.recorder.save_wav(WAV_SCRATCH):
-                log("no audio captured")
-                bubble_mode("error", hold_s=2.5)
-                return
-            text, lang = transcribe_wav(WAV_SCRATCH)
-            used = _LAST_PRESET or _BACKEND_LABELS.get(_LAST_BACKEND, _LAST_BACKEND or "?")
-            log("transcribed backend=" + used + " lang=" + str(lang) + " text=[" + text + "]")
-            if not text:
-                bubble_mode("error", hold_s=2.5)
-                return
-            if settings_mod.should_convert(current_settings(), lang or ""):
-                text = STATE.converter.convert(text)
-                log("converted=[" + text + "]")
-            clipboard_set_text(text)
-            send_paste()
-            log("pasted")
-            bubble_mode("done", text="已貼入 · " + used, hold_s=1.8)
-        except Exception as e:
-            log("ERROR: " + repr(e))
-            bubble_mode("error", hold_s=3)
-        finally:
-            STATE.busy = False
-
-    threading.Thread(target=worker, daemon=True).start()
-
-
-def _start_recording():
-    device, sample_rate = settings_mod.recording_params(current_settings())
-    STATE.recorder = Recorder(sample_rate=sample_rate, device=device)
-    try:
-        STATE.recorder.start()
-    except Exception as e:
-        STATE.recorder = None
-        log("RECORD START FAILED: " + repr(e))
-        bubble_mode("error", hold_s=2.5)
-        return False
-    STATE.recording = True
-    log("REC_START")
-    return True
-
-
-def _discard_recording():
-    """Stop and drop any recorder without transcribing (a stray tap)."""
-    STATE.recording = False
-    if STATE.recorder is not None:
-        try:
-            STATE.recorder.stop()
-        except Exception:
-            pass
-        STATE.recorder = None
-    bubble_hide()
-
-
 def _enter_locked():
     """Double-tap: drop the trial tap's audio and run a fresh locked stream."""
-    _discard_recording()
-    if not _start_recording():
-        return
-    bubble_mode("locked")
-
-
-def _gesture_on_press():
-    """Press goes down: capture starts immediately (bubble appears only once
-    the press passes the tap threshold)."""
-    _start_recording()
-
-
-def _gesture_on_hold_press():
-    if STATE.recording:
-        bubble_mode("recording")
-
-
-def _gesture_on_tap_alone():
-    _discard_recording()
-
-
-def _gesture_on_double_tap():
-    _enter_locked()
+    _session.discard()
+    if _session.start():
+        bubble_mode("locked")
 
 
 def hook_proc(nCode, wParam, lParam):
@@ -1180,7 +822,7 @@ def hook_proc(nCode, wParam, lParam):
         hk = current_settings()["hotkey"]
         if down and _gesture is not None:
             if settings_mod.hotkey_match(hk, _hotkey_state, vk):
-                if STATE.busy:
+                if _session is not None and _session.busy:
                     notify("Still processing, please wait...")
                     return 1  # swallow so it doesn't open Start menu
                 _gesture.press_down()
@@ -1193,12 +835,12 @@ def hook_proc(nCode, wParam, lParam):
 
 # ---------------- Main ----------------
 def open_settings_gui():
-    """Launch the PySide6 settings window as a subprocess (avoids importing it)."""
+    """Open the PySide6 settings window as a subprocess (avoids importing it)."""
     try:
         import subprocess
-        python_exe = os.path.basename(sys.executable)
         subprocess.Popen(
-            [sys.executable, os.path.join(MODULE_DIR, "settings_gui.py"), SETTINGS_PATH],
+            [sys.executable, os.path.join(paths.root(), "settings_gui.py"),
+             paths.settings_file()],
             creationflags=0x08000000 if os.name == "nt" else 0)
     except Exception as e:
         log("open settings gui failed: " + repr(e))
@@ -1217,7 +859,8 @@ def _start_tray():
         d = ImageDraw.Draw(img)
         d.ellipse((16, 16, 48, 48), fill=(255, 255, 255))
         menu = pystray.Menu(pystray.MenuItem("Settings", lambda: open_settings_gui()))
-        icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · " + _backend_detail(), menu)
+        icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "
+                            + _transcriber.backend_detail(current_settings()), menu)
         threading.Thread(target=icon.run, daemon=True).start()
         _tray_icon = icon
     except Exception as e:
@@ -1225,61 +868,66 @@ def _start_tray():
 
 
 def _warmup_models():
-    """Preload the active preset's model(s) in the background so the first
-    dictation doesn't pay the full cold-load cost."""
+    """Preload the current model so the first dictation skips the cold-load
+    cost. Runs synchronously and prints progress to the console, so the
+    launcher window shows exactly what is loading and how long it took."""
+    label = _transcriber.backend_detail(current_settings())
+    print("Preloading model: %s ..." % label, flush=True)
+    t0 = time.time()
     try:
-        cfg = current_settings()
-        engine, source, device, compute_type = settings_mod.preset_params(cfg)
-        if engine == "funasr":
-            log("warmup: loading SenseVoice ...")
-            _get_sensevoice()
-            log("warmup: SenseVoice ready")
-        elif engine == "auto":
-            log("warmup: loading SenseVoice + faster-whisper small ...")
-            _get_sensevoice()
-            _load_whisper("small", device, compute_type)
-            log("warmup: SenseVoice + faster-whisper ready")
-        else:
-            label = settings_mod.preset_label(cfg["model"]["preset"])
-            log("warmup: loading %s ..." % label)
-            _load_whisper(source, device, compute_type)
-            log("warmup: %s ready" % label)
+        _transcriber.warmup(current_settings())
+        print("Model ready in %.1fs — first dictation will be fast."
+              % (time.time() - t0), flush=True)
     except Exception as e:
+        print("Model preload FAILED: %r (first dictation will load on demand)"
+              % (e,), flush=True)
         log("warmup failed: " + repr(e))
 
 
 def main():
-    global _balloon_available, _tray_icon
+    global _balloon_available, _tray_icon, _gesture
+    global _transcriber, _session, _bubble
 
-    cfg = current_settings()
-    converter_cfg = cfg["converter"]
-    STATE.converter = TradConverter(converter_cfg["python_exe"], converter_cfg["script"])
+    converter_cfg = current_settings()["converter"]
+    converter = TradConverter(converter_cfg["python_exe"], converter_cfg["script"])
     try:
-        STATE.converter.start()
+        converter.start()
     except Exception as e:
         print("converter failed:", e)
 
-    threading.Thread(target=_warmup_models, daemon=True).start()
+    _transcriber = Transcriber(settings_mod, log=log)
+    _warmup_models()
     _start_tray()
 
-    global _gesture
+    _session = Session(
+        recorder=audio_io.Recorder(log=log),
+        transcriber=_transcriber,
+        converter=converter,
+        paste=paste_text,
+        settings_getter=current_settings,
+        log=log,
+        bubble=bubble_mode,
+        hide_bubble=bubble_hide,
+        wav_scratch=paths.wav_scratch(),
+    )
+
     _gesture = GestureDetector(
         schedule=_timer_schedule,
         cancel=_timer_cancel,
         now=time.monotonic,
-        on_press=_gesture_on_press,
-        on_hold=_gesture_on_hold_press,
-        on_release_stop=_run_full_pipeline,
-        on_tap_alone=_gesture_on_tap_alone,
-        on_double_tap=_gesture_on_double_tap,
-        on_locked_stop=_run_full_pipeline,
+        on_press=lambda: _session.start(),
+        on_hold=lambda: bubble_mode("recording") if _session.recording else None,
+        on_release_stop=lambda: _session.stop_and_paste(),
+        on_tap_alone=lambda: _session.discard(),
+        on_double_tap=_enter_locked,
+        on_locked_stop=lambda: _session.stop_and_paste(),
     )
 
     # floating status bubble (Wispr Flow style)
     try:
-        global _bubble
         _bubble = Bubble(font_size=13)
-        notify("WhisperTrad ready · " + _backend_detail(), accent=True, hold_s=4)
+        notify("WhisperTrad ready · " + _transcriber.backend_detail(current_settings()),
+               accent=True, hold_s=4)
     except Exception as e:
         log("bubble init failed: " + repr(e))
         _bubble = None
@@ -1292,7 +940,7 @@ def main():
         print("SetWindowsHookEx failed:", ctypes.get_last_error())
         return
     print("WhisperTrad running. Press Ctrl+Win to talk.")
-    print("Model:", _backend_detail())
+    print("Model:", _transcriber.backend_detail(current_settings()))
     print("Hook:", hex(hook))
 
     msg = wt.MSG()
@@ -1305,5 +953,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-

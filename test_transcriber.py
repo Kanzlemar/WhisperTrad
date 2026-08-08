@@ -1,0 +1,194 @@
+# Tests for the transcriber module. Routing/fallback/label logic is exercised
+# through the module's public interface with fake engine adapters — no GPU,
+# no mic, no faster-whisper/funasr import.
+import copy
+import unittest
+from types import SimpleNamespace
+
+import settings as settings_mod
+from transcriber import Transcriber
+
+
+def make_cfg(preset, language="auto"):
+    cfg = copy.deepcopy(settings_mod.DEFAULTS)
+    cfg["model"]["preset"] = preset
+    cfg["language"] = language
+    return cfg
+
+
+class FakeWhisper:
+    """Stand-in for a faster-whisper model."""
+    def __init__(self, text="whisper text", language="en", raise_once=None):
+        self.text = text
+        self.language = language
+        self.calls = []
+        self.raise_once = raise_once
+
+    def transcribe(self, path, vad_filter=True, language=None):
+        self.calls.append({"path": path, "language": language})
+        if self.raise_once is not None and len(self.calls) <= self.raise_once:
+            raise IndexError("no language tokens")
+        segs = [SimpleNamespace(text=self.text)]
+        return segs, SimpleNamespace(language=self.language)
+
+
+class FakeSense:
+    """Stand-in for a funasr SenseVoice model."""
+    def __init__(self, raw):
+        self.raw = raw
+        self.calls = []
+
+    def generate(self, input=None, language="auto", use_itn=True):
+        self.calls.append({"input": input, "language": language})
+        if isinstance(self.raw, Exception):
+            raise self.raw
+        return [{"text": self.raw}]
+
+
+def make_transcriber(sense=None, whisper=None):
+    loaded = []
+    if whisper is None:
+        whisper = FakeWhisper()
+
+    def whisper_loader(source, device, compute_type):
+        loaded.append((source, device, compute_type))
+        return whisper
+
+    sense_loader = (lambda: sense) if sense is not None else (lambda: FakeSense(""))
+    tr = Transcriber(settings_mod,
+                     whisper_loader=whisper_loader,
+                     sensevoice_loader=sense_loader)
+    return tr, loaded, whisper
+
+
+class WhisperEngineTest(unittest.TestCase):
+    def test_whisper_preset_returns_text_language_and_label(self):
+        tr, loaded, whisper = make_transcriber()
+        t = tr.transcribe("x.wav", make_cfg("whisper-small"))
+        self.assertEqual(t.text, "whisper text")
+        self.assertEqual(t.language, "en")
+        self.assertEqual(t.backend_label, "Whisper small")
+        self.assertEqual(t.backend_key, "whisper")
+        self.assertEqual(loaded, [("small", "cuda", "float16")])
+
+    def test_whisper_turbo_label_carries_size(self):
+        tr, _, _ = make_transcriber()
+        t = tr.transcribe("x.wav", make_cfg("whisper-turbo"))
+        self.assertEqual(t.backend_label, "Whisper large-v3-turbo")
+
+    def test_whisper_index_error_retries_with_zh(self):
+        whisper = FakeWhisper(text="文", language="zh", raise_once=1)
+        tr, _, _ = make_transcriber(whisper=whisper)
+        t = tr.transcribe("x.wav", make_cfg("whisper-small"))
+        self.assertEqual(t.text, "文")
+        self.assertIsNone(whisper.calls[0]["language"])
+        self.assertEqual(whisper.calls[1]["language"], "zh")
+
+    def test_model_pool_caches_the_whisper_model(self):
+        tr, loaded, _ = make_transcriber()
+        tr.transcribe("a.wav", make_cfg("whisper-small"))
+        tr.transcribe("b.wav", make_cfg("whisper-small"))
+        self.assertEqual(loaded, [("small", "cuda", "float16")])
+
+
+class SenseVoiceEngineTest(unittest.TestCase):
+    def test_sensevoice_strips_tags_and_bom(self):
+        sense = FakeSense("<|zh|><|NEUTRAL|><|Speech|><|woitn|>\uFEFF佢好 好")
+        tr, _, _ = make_transcriber(sense=sense)
+        t = tr.transcribe("x.wav", make_cfg("sensevoice"))
+        self.assertEqual(t.text, "佢好 好")
+        self.assertEqual(t.language, "zh-CN")
+        self.assertEqual(t.backend_label, "SenseVoice")
+        self.assertEqual(t.backend_key, "sensevoice")
+
+    def test_sensevoice_without_tag_uses_requested_language(self):
+        sense = FakeSense("你好")
+        tr, _, _ = make_transcriber(sense=sense)
+        t = tr.transcribe("x.wav", make_cfg("sensevoice", language="yue"))
+        self.assertEqual(t.language, "yue")
+
+    def test_sensevoice_empty_output_yields_empty_text(self):
+        sense = FakeSense("")
+        tr, _, _ = make_transcriber(sense=sense)
+        t = tr.transcribe("x.wav", make_cfg("sensevoice"))
+        self.assertEqual(t.text, "")
+        self.assertEqual(t.language, "")
+
+
+class AutoRoutingTest(unittest.TestCase):
+    def test_auto_english_routes_to_whisper(self):
+        sense = FakeSense("<|en|>good morning")
+        whisper = FakeWhisper(text="good morning", language="en")
+        tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
+        t = tr.transcribe("x.wav", make_cfg("auto"))
+        self.assertEqual(t.text, "good morning")
+        self.assertEqual(t.backend_label, "Whisper small")
+        self.assertEqual(loaded, [("small", "cuda", "float16")])
+
+    def test_auto_non_english_stays_on_sensevoice(self):
+        sense = FakeSense("<|yue|>佢好")
+        tr, loaded, _ = make_transcriber(sense=sense)
+        t = tr.transcribe("x.wav", make_cfg("auto"))
+        self.assertEqual(t.text, "佢好")
+        self.assertEqual(t.backend_label, "SenseVoice")
+        self.assertEqual(loaded, [])
+
+
+class FallbackTest(unittest.TestCase):
+    def test_funasr_failure_falls_back_to_whisper_small(self):
+        sense = FakeSense(OSError("boom"))
+        whisper = FakeWhisper(text="fallback", language="en")
+        tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
+        t = tr.transcribe("x.wav", make_cfg("sensevoice"))
+        self.assertEqual(t.text, "fallback")
+        self.assertEqual(t.backend_label, "Whisper small")
+        self.assertEqual(loaded, [("small", "cuda", "float16")])
+
+    def test_auto_failure_falls_back_to_whisper_small(self):
+        sense = FakeSense(OSError("boom"))
+        whisper = FakeWhisper(text="fallback", language="en")
+        tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
+        t = tr.transcribe("x.wav", make_cfg("auto"))
+        self.assertEqual(t.text, "fallback")
+        self.assertEqual(loaded, [("small", "cuda", "float16")])
+
+
+class WarmupTest(unittest.TestCase):
+    def test_warmup_funasr_loads_sensevoice_only(self):
+        sense = FakeSense("")
+        tr, loaded, _ = make_transcriber(sense=sense)
+        tr.warmup(make_cfg("sensevoice"))
+        self.assertEqual(len(sense.calls), 0)  # model built, not yet generated
+        self.assertEqual(loaded, [])
+
+    def test_warmup_whisper_loads_the_preset_source(self):
+        tr, loaded, _ = make_transcriber()
+        tr.warmup(make_cfg("whisper-turbo"))
+        self.assertEqual(loaded, [("large-v3-turbo", "cuda", "float16")])
+
+    def test_warmup_auto_loads_both(self):
+        sense = FakeSense("")
+        tr, loaded, _ = make_transcriber(sense=sense)
+        tr.warmup(make_cfg("auto"))
+        self.assertEqual(loaded, [("small", "cuda", "float16")])
+
+
+class BackendDetailTest(unittest.TestCase):
+    def test_funasr_detail(self):
+        tr, _, _ = make_transcriber()
+        self.assertEqual(tr.backend_detail(make_cfg("sensevoice")),
+                         "SenseVoiceSmall (cuda float16)")
+
+    def test_auto_detail(self):
+        tr, _, _ = make_transcriber()
+        self.assertEqual(tr.backend_detail(make_cfg("auto")),
+                         "Auto · SenseVoiceSmall + faster-whisper (cuda float16)")
+
+    def test_whisper_detail_carries_preset_label(self):
+        tr, _, _ = make_transcriber()
+        self.assertEqual(tr.backend_detail(make_cfg("whisper-turbo")),
+                         "Whisper large-v3-turbo (cuda float16)")
+
+
+if __name__ == "__main__":
+    unittest.main()
