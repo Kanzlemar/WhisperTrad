@@ -256,9 +256,10 @@ class Recorder:
 
 
 # ---------------- Transcriber ----------------
-_whisper_model = None
+_whisper_models = {}  # (source, device, compute_type) -> faster-whisper model
 _sensevoice = None
 _LAST_BACKEND = None  # which engine actually served the last transcription
+_LAST_PRESET = None   # display label of the preset that served the last one
 
 _BACKEND_LABELS = {
     "whisper": "faster-whisper",
@@ -268,13 +269,18 @@ _BACKEND_LABELS = {
 
 def _backend_detail():
     """Human-readable string describing the currently configured model."""
-    backend = current_settings()["model"].get("backend", "whisper")
-    size, device, compute_type = settings_mod.model_params(current_settings())
-    if backend == "funasr":
+    cfg = current_settings()
+    preset = cfg["model"].get("preset", settings_mod.DEFAULT_PRESET)
+    engine, source, device, compute_type = settings_mod.preset_params(cfg)
+    if engine == "funasr":
         return "SenseVoiceSmall (%s %s)" % (device, compute_type)
-    if backend == "auto":
-        return "Auto · SenseVoiceSmall + faster-whisper %s (%s %s)" % (size, device, compute_type)
-    return "faster-whisper %s (%s %s)" % (size, device, compute_type)
+    if engine == "auto":
+        return "Auto · SenseVoiceSmall + faster-whisper (%s %s)" % (device, compute_type)
+    label = settings_mod.preset_label(preset)
+    local = " · local" if os.path.isabs(source) else ""
+    return "%s (%s %s%s)" % (label, device, compute_type, local)
+
+
 _NVIDIA_BINS = [
     os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cublas", "bin"),
     os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cudnn", "bin"),
@@ -282,17 +288,40 @@ _NVIDIA_BINS = [
 ]
 
 
+def _load_whisper(source, device, compute_type):
+    """Build or fetch the cached faster-whisper model for (source, device, ct).
+
+    `source` is an HF size string or an absolute CTranslate2 checkpoint dir.
+    A missing local dir falls back to `small` so dictation never bricks.
+    """
+    model = _whisper_models.get((source, device, compute_type))
+    if model is not None:
+        return model
+    import faster_whisper
+    for _d in _NVIDIA_BINS:
+        if os.path.isdir(_d):
+            os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
+    from faster_whisper import WhisperModel
+    model_src = settings_mod.resolve_whisper_source(source)
+    if model_src != source:
+        log("CT2 weights missing at %s, falling back to faster-whisper small — "
+            "run tools/convert_whisper_models.py %s to fix" % (source, os.path.basename(source)))
+    model = WhisperModel(model_src, device=device, compute_type=compute_type)
+    _whisper_models[(source, device, compute_type)] = model
+    return model
+
+
 def get_model():
-    global _whisper_model
-    if _whisper_model is None:
-        import faster_whisper
-        for _d in _NVIDIA_BINS:
-            if os.path.isdir(_d):
-                os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
-        from faster_whisper import WhisperModel
-        size, device, compute_type = settings_mod.model_params(current_settings())
-        _whisper_model = WhisperModel(size, device=device, compute_type=compute_type)
-    return _whisper_model
+    """Legacy single-handle accessor: the whisper model for current preset."""
+    _, source, device, compute_type = settings_mod.preset_params(current_settings())
+    return _load_whisper(source, device, compute_type)
+
+
+def _whisper_label(source):
+    """Display label for a whisper preset's source (size string or CT2 dir)."""
+    if isinstance(source, str) and os.path.isabs(source):
+        return "Whisper " + os.path.basename(source).replace("-", " ")
+    return "Whisper " + str(source)
 
 
 def _map_sense_lang(cfg_lang):
@@ -339,17 +368,24 @@ def _get_sensevoice():
     return _sensevoice
 
 
-def _transcribe_whisper(path):
-    global _LAST_BACKEND
-    model = get_model()
+def _transcribe_whisper(path, source=None):
+    """Transcribe with faster-whisper. `source` is a size string or CT2 dir."""
+    global _LAST_BACKEND, _LAST_PRESET
+    cfg = current_settings()
+    _, _, device, compute_type = settings_mod.preset_params(cfg)
+    if source is None:
+        source = "small"
+    source = settings_mod.resolve_whisper_source(source)
+    model = _load_whisper(source, device, compute_type)
     segments, info = model.transcribe(path, vad_filter=True)
     text = "".join(seg.text for seg in segments).strip()
     _LAST_BACKEND = "whisper"
+    _LAST_PRESET = _whisper_label(source)
     return text, info.language
 
 
 def _transcribe_funasr(path, cfg):
-    global _LAST_BACKEND
+    global _LAST_BACKEND, _LAST_PRESET
     model = _get_sensevoice()
     lang = _map_sense_lang(cfg["language"])
     res = model.generate(input=path, language=lang, use_itn=True)
@@ -360,30 +396,32 @@ def _transcribe_funasr(path, cfg):
         requested = cfg["language"]
         detected = requested if requested != "auto" else ""
     _LAST_BACKEND = "sensevoice"
+    _LAST_PRESET = "SenseVoice"
     return text, detected
 
 
 def transcribe_wav(path):
+    """Transcribe one wav through the currently configured preset."""
     cfg = current_settings()
-    backend = cfg["model"].get("backend", "whisper")
-    if backend == "funasr":
+    engine, source, device, compute_type = settings_mod.preset_params(cfg)
+    if engine == "funasr":
         try:
             return _transcribe_funasr(path, cfg)
         except Exception as e:
-            log("funasr failed, falling back to whisper: " + repr(e))
-        return _transcribe_whisper(path)
-    if backend == "auto":
+            log("funasr failed, falling back to faster-whisper small: " + repr(e))
+        return _transcribe_whisper(path, "small")
+    if engine == "auto":
         # SenseVoice is fast + good for Cantonese; route English to Whisper.
         try:
             text, lang = _transcribe_funasr(path, cfg)
             if lang.startswith("en") and text:
-                log("auto: en detected, routing to whisper")
-                wtext, wlang = _transcribe_whisper(path)
-                return wtext, wlang
+                log("auto: en detected, routing to faster-whisper small")
+                return _transcribe_whisper(path, "small")
             return text, lang
         except Exception as e:
             log("auto funasr failed: " + repr(e))
-    return _transcribe_whisper(path)
+        return _transcribe_whisper(path, "small")
+    return _transcribe_whisper(path, source)
 
 
 # ---------------- Simplified -> Traditional ----------------
@@ -1041,7 +1079,7 @@ def _run_full_pipeline():
                 bubble_mode("error", hold_s=2.5)
                 return
             text, lang = transcribe_wav(WAV_SCRATCH)
-            used = _BACKEND_LABELS.get(_LAST_BACKEND, _LAST_BACKEND or "?")
+            used = _LAST_PRESET or _BACKEND_LABELS.get(_LAST_BACKEND, _LAST_BACKEND or "?")
             log("transcribed backend=" + used + " lang=" + str(lang) + " text=[" + text + "]")
             if not text:
                 bubble_mode("error", hold_s=2.5)
@@ -1181,19 +1219,25 @@ def _start_tray():
 
 
 def _warmup_models():
-    """Preload the transcription model(s) in the background so the first
+    """Preload the active preset's model(s) in the background so the first
     dictation doesn't pay the full cold-load cost."""
     try:
         cfg = current_settings()
-        backend = cfg["model"].get("backend", "whisper")
-        if backend in ("funasr", "auto"):
+        engine, source, device, compute_type = settings_mod.preset_params(cfg)
+        if engine == "funasr":
             log("warmup: loading SenseVoice ...")
             _get_sensevoice()
             log("warmup: SenseVoice ready")
-        if backend in ("whisper", "auto"):
-            log("warmup: loading faster-whisper ...")
-            get_model()
-            log("warmup: faster-whisper ready")
+        elif engine == "auto":
+            log("warmup: loading SenseVoice + faster-whisper small ...")
+            _get_sensevoice()
+            _load_whisper("small", device, compute_type)
+            log("warmup: SenseVoice + faster-whisper ready")
+        else:
+            label = settings_mod.preset_label(cfg["model"]["preset"])
+            log("warmup: loading %s ..." % label)
+            _load_whisper(source, device, compute_type)
+            log("warmup: %s ready" % label)
     except Exception as e:
         log("warmup failed: " + repr(e))
 

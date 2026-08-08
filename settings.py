@@ -21,9 +21,9 @@ DEFAULTS = {
     "language": "auto",        # auto | yue | zh-CN | zh-TW | en ...
     "convert_to_traditional": True,
     "model": {
-        "backend": "whisper",  # whisper (faster-whisper) | funasr (SenseVoiceSmall)
-        "size": "small",       # tiny | base | small | medium
-        "device": "cuda",      # cuda | cpu
+        "backend": "funasr",     # derived from preset; kept for legacy/auto
+        "size": "small",         # tiny | base | small | medium (legacy whisper size)
+        "device": "cuda",        # cuda | cpu
         "compute_type": "float16",
     },
     "converter": {
@@ -37,6 +37,47 @@ VALID_MODEL_DEVICES = ("cuda", "cpu")
 VALID_MODEL_BACKENDS = ("whisper", "funasr", "auto")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
+
+DEFAULT_PRESET = "sensevoice"
+
+# Repo-local CTranslate2 conversion directory for whisper fine-tunes.
+CT2_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".models")
+
+# Named model presets. `source` is either a faster-whisper size string (HF) or
+# an absolute path to a local CTranslate2 checkpoint under CT2_DIR.
+# `auto` is a json-only preset for legacy users: SenseVoice first, English
+# routed to whisper-small. It is intentionally absent from PRESET_OPTIONS.
+PRESETS = {
+    "sensevoice": {"engine": "funasr", "source": None},
+    "auto": {"engine": "auto", "source": None},
+    "whisper-small": {"engine": "whisper", "source": "small"},
+    "whisper-turbo": {"engine": "whisper", "source": "large-v3-turbo"},
+    "whisper-small-cantonese": {
+        "engine": "whisper",
+        "source": os.path.join(CT2_DIR, "whisper-small-cantonese"),
+    },
+    "whisper-large-v2-cantonese": {
+        "engine": "whisper",
+        "source": os.path.join(CT2_DIR, "whisper-large-v2-cantonese"),
+    },
+}
+
+PRESET_LABELS = {
+    "sensevoice": "SenseVoiceSmall",
+    "whisper-small": "Whisper small",
+    "whisper-turbo": "Whisper large-v3-turbo",
+    "whisper-small-cantonese": "Whisper small (Cantonese)",
+    "whisper-large-v2-cantonese": "Whisper large-v2 (Cantonese)",
+}
+
+# GUI dropdown order; the json-only `auto` preset is intentionally excluded.
+PRESET_OPTIONS = (
+    "sensevoice",
+    "whisper-small",
+    "whisper-turbo",
+    "whisper-small-cantonese",
+    "whisper-large-v2-cantonese",
+)
 
 
 def settings_path(directory, flag="settings"):
@@ -102,14 +143,32 @@ def _validate_recording(cfg):
 
 def _validate_model(cfg):
     model = cfg.setdefault("model", {})
-    if model.get("backend") not in VALID_MODEL_BACKENDS:
-        model["backend"] = DEFAULTS["model"]["backend"]
+    preset = model.get("preset")
+    if preset not in PRESETS:
+        # Legacy migration: a file that predates `preset` maps its backend to
+        # the closest named preset; an unknown backend collapses to the default.
+        backend = model.get("backend", DEFAULTS["model"]["backend"])
+        if backend == "funasr":
+            preset = DEFAULT_PRESET
+        elif backend == "auto":
+            preset = "auto"
+        elif backend == "whisper":
+            preset = "whisper-small"
+        else:
+            preset = DEFAULT_PRESET
+        model["preset"] = preset
+    model["backend"] = _preset_backend(preset)
     if model.get("size") not in VALID_MODEL_SIZES:
         model["size"] = DEFAULTS["model"]["size"]
     if model.get("device") not in VALID_MODEL_DEVICES:
         model["device"] = DEFAULTS["model"]["device"]
     if not isinstance(model.get("compute_type"), str):
         model["compute_type"] = DEFAULTS["model"]["compute_type"]
+
+
+def _preset_backend(preset):
+    """Derive the legacy `backend` field from a preset name."""
+    return PRESETS[preset]["engine"]
 
 
 def _validate_hotkey(cfg):
@@ -148,6 +207,43 @@ def model_params(cfg):
     else:
         compute_type = model.get("compute_type", "float16")
     return size, device, compute_type
+
+
+def preset_params(cfg):
+    """Return the (engine, source, device, compute_type) tuple for the preset.
+
+    `engine` is ``funasr`` / ``whisper`` / ``auto``; `source` is a faster-whisper
+    size string, an absolute CTranslate2 path, or None for SenseVoice/auto.
+    Device compute-type derivation mirrors :func:`model_params`.
+    """
+    model = cfg["model"]
+    preset = model.get("preset", DEFAULT_PRESET)
+    info = PRESETS.get(preset)
+    if info is None:
+        info = PRESETS[DEFAULT_PRESET]
+    engine, source = info["engine"], info["source"]
+    device = model["device"]
+    if device == "cpu":
+        compute_type = "int8"
+    else:
+        compute_type = model.get("compute_type", "float16")
+    return engine, source, device, compute_type
+
+
+def resolve_whisper_source(source):
+    """A loadable faster-whisper source: a size string or an existing CT2 dir.
+
+    A missing local CTranslate2 dir resolves to ``small`` so dictation never
+    bricks; callers log the fallback via the conversion-tool hint themselves.
+    """
+    if isinstance(source, str) and os.path.isabs(source) and not os.path.isdir(source):
+        return "small"
+    return source
+
+
+def preset_label(preset):
+    """Friendly display name for a preset id (falls back to the id itself)."""
+    return PRESET_LABELS.get(preset, preset)
 
 
 def recording_params(cfg):

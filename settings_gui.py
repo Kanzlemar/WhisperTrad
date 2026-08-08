@@ -7,11 +7,12 @@ import os
 import sys
 
 from settings import (
+    DEFAULT_PRESET,
     DEFAULTS,
     LANGUAGES,
-    VALID_MODEL_BACKENDS,
+    PRESET_LABELS,
+    PRESET_OPTIONS,
     VALID_MODEL_DEVICES,
-    VALID_MODEL_SIZES,
     get_settings,
     save_settings,
 )
@@ -199,16 +200,18 @@ if _HAS_PYSIDE:
             root.addWidget(group)
 
             # Model
-            group = QGroupBox("Model (restart to apply)")
+            group = QGroupBox("Model")
             form = QFormLayout(group)
-            self.backend = QComboBox()
-            self.backend.addItems(list(VALID_MODEL_BACKENDS))
-            self.backend.setCurrentText(self.cfg["model"].get("backend", "whisper"))
-            form.addRow("Backend", self.backend)
-            self.size = QComboBox()
-            self.size.addItems(list(VALID_MODEL_SIZES))
-            self.size.setCurrentText(self.cfg["model"]["size"])
-            form.addRow("Size (whisper)", self.size)
+            self.model = QComboBox()
+            for preset_id in PRESET_OPTIONS:
+                self.model.addItem(PRESET_LABELS[preset_id], preset_id)
+            current_preset = self.cfg["model"].get("preset", DEFAULT_PRESET)
+            if current_preset in PRESET_OPTIONS:
+                self.model.setCurrentIndex(PRESET_OPTIONS.index(current_preset))
+            elif current_preset == "auto":
+                self.model.addItem("Auto (legacy)", "auto")
+                self.model.setCurrentIndex(self.model.count() - 1)
+            form.addRow("Model", self.model)
             self.compute = QComboBox()
             self.compute.addItems(list(VALID_MODEL_DEVICES))
             self.compute.setCurrentText(self.cfg["model"]["device"])
@@ -237,12 +240,11 @@ if _HAS_PYSIDE:
             cfg["hotkey"] = self.hotkey.combo()
             cfg["language"] = self.language.currentText()
             cfg["convert_to_traditional"] = self.trad.isChecked()
-            cfg["model"]["backend"] = self.backend.currentText()
-            cfg["model"]["size"] = self.size.currentText()
+            cfg["model"]["preset"] = self.model.itemData(self.model.currentIndex())
             cfg["model"]["device"] = self.compute.currentText()
             cfg["converter"]["python_exe"] = self.python.text()
             save_settings(self.cfg_path, cfg)
-            self.note.setText("Saved. Restart WhisperTrad for model / converter changes.")
+            self.note.setText("Saved. Model change applies from your next dictation; converter change needs a restart.")
             self.note.setStyleSheet("color: green;")
 
 
