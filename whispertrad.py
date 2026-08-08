@@ -146,6 +146,7 @@ SETTINGS_PATH = os.path.join(MODULE_DIR, "settings.json")
 CONVERTER_SCRIPT = os.path.join(MODULE_DIR, "converter.py")
 
 import settings as settings_mod
+from gestures import GestureDetector
 
 _hotkey_state = {"ctrl": False, "alt": False, "shift": False, "win": False}
 
@@ -470,7 +471,7 @@ def send_paste():
     log("paste SendInput -> " + str(r) + "/4")
 
 
-# ---------------- State ----------------
+# ---------------- AppState ----------------
 class AppState:
     def __init__(self):
         self.recording = False
@@ -484,6 +485,22 @@ STATE = AppState()
 _balloon_available = False
 _tray_icon = None
 _hook_cb_ref = None
+_gesture = None
+
+
+def _timer_schedule(delay, fn):
+    t = threading.Timer(delay, fn)
+    t.daemon = True
+    t.start()
+    return t
+
+
+def _timer_cancel(handle):
+    if handle is not None:
+        try:
+            handle.cancel()
+        except Exception:
+            pass
 
 
 # ---------------- Floating bubble UI ----------------
@@ -539,6 +556,7 @@ class Bubble:
 
     CYAN = (34, 210, 255)          # (R,G,B)
     AMBER = (255, 194, 77)
+    VIOLET = (170, 130, 255)
     GREEN = (52, 224, 138)
     RED = (255, 93, 93)
     GREY = (150, 156, 170)
@@ -547,6 +565,7 @@ class Bubble:
     IDLE_BODY = (34, 38, 46, 24, 27, 34)          # (topR,topG,topB,botR,botG,botB)
     REC_BODY = (20, 74, 96, 12, 48, 66)
     PROC_BODY = (96, 74, 24, 64, 44, 16)
+    LOCKED_BODY = (62, 46, 100, 40, 28, 70)
     DONE_BODY = (28, 88, 56, 16, 54, 36)
     ERR_BODY = (110, 40, 40, 68, 24, 24)
 
@@ -675,7 +694,7 @@ class Bubble:
 
     # ---- canvas size (body + shadow around it), per mode ----
     def _canvas_size(self, mode, text):
-        if mode in ("recording", "processing", "error"):
+        if mode in ("recording", "processing", "locked", "error"):
             return self.BODY + self.SHADOW * 2, self.BODY + self.SHADOW * 2
         # text or done: pill whose width grows with label text
         tw, th = self._text_size(text)
@@ -704,6 +723,8 @@ class Bubble:
         is_icon = False
         if mode == "recording":
             body = self.REC_BODY; acol = self.CYAN; is_icon = True
+        elif mode == "locked":
+            body = self.LOCKED_BODY; acol = self.VIOLET; is_icon = True
         elif mode == "processing":
             body = self.PROC_BODY; acol = self.AMBER; is_icon = True
         elif mode == "done":
@@ -745,7 +766,7 @@ class Bubble:
                         and icon_by <= py < icon_by + self.ICON):
                     ixx = px - icon_ccx
                     iyy = py - cyc
-                    if mode in ("recording", "processing"):
+                    if mode in ("recording", "processing", "locked"):
                         idist = self._mic_dist(ixx, iyy, self.ICON)
                     elif mode == "done":
                         idist = self._check_dist(ixx, iyy, self.ICON)
@@ -786,12 +807,13 @@ class Bubble:
                             shbuf[d + 2] = buf[s + 2]; shbuf[d + 3] = buf[s + 3]
                 buf = shbuf
 
-        # pulsing ring (only for recording/processing)
-        if mode in ("recording", "processing"):
+        # pulsing ring (only for recording/processing/locked)
+        if mode in ("recording", "processing", "locked"):
             pulse = 0.5 + 0.5 * math.sin(2 * math.pi * phase)
             ring_off = 2.0 + 6.0 * pulse
             ring_alpha = 0.55 + 0.35 * pulse
-            acol = self.CYAN if mode == "recording" else self.AMBER
+            acol = (self.CYAN if mode == "recording"
+                    else self.AMBER if mode == "processing" else self.VIOLET)
             for y in range(cnv_h):
                 for x in range(cnv_w):
                     px = x + 0.5
@@ -884,7 +906,7 @@ class Bubble:
         USER32.ShowWindow(self._hwnd, 4)  # SW_SHOWNOACTIVATE
         self._shown = True
 
-        anim = mode in ("recording", "processing", "error")
+        anim = mode in ("recording", "processing", "locked", "error")
         if anim:
             self._anim_stop.clear()
             self._anim_thread = threading.Thread(target=self._anim_loop, daemon=True)
@@ -902,7 +924,7 @@ class Bubble:
         while not self._anim_stop.is_set():
             _t.sleep(1.0 / 30.0)
             with self._anim_lock:
-                if self._mode in ("recording", "processing"):
+                if self._mode in ("recording", "processing", "locked"):
                     self._phase += 1.0 / 30.0
                 else:  # error -> dampen shake
                     self._shake = max(0.0, self._shake - 2.0 / 30.0)
@@ -969,57 +991,96 @@ def tray_status():
 
 
 # ---------------- Hotkey handling ----------------
-def on_hotkey():
-    """Toggle recording, then stop -> transcribe -> convert -> paste."""
-    if STATE.busy:
-        notify("Still processing, please wait...")
-        return
-    if not STATE.recording:
-        STATE.recording = True
-        device, sample_rate = settings_mod.recording_params(current_settings())
-        STATE.recorder = Recorder(sample_rate=sample_rate, device=device)
+def _start_recording():
+    device, sample_rate = settings_mod.recording_params(current_settings())
+    STATE.recorder = Recorder(sample_rate=sample_rate, device=device)
+    try:
+        STATE.recorder.start()
+    except Exception as e:
+        STATE.recorder = None
+        log("RECORD START FAILED: " + repr(e))
+        bubble_mode("error", hold_s=2.5)
+        return False
+    STATE.recording = True
+    log("REC_START")
+    return True
+
+
+def _discard_recording():
+    """Stop and drop any recorder without transcribing (a stray tap)."""
+    STATE.recording = False
+    if STATE.recorder is not None:
         try:
-            STATE.recorder.start()
+            STATE.recorder.stop()
+        except Exception:
+            pass
+        STATE.recorder = None
+    bubble_hide()
+
+
+def _enter_locked():
+    """Double-tap: drop the trial tap's audio and run a fresh locked stream."""
+    _discard_recording()
+    if not _start_recording():
+        return
+    bubble_mode("locked")
+
+
+def _run_full_pipeline():
+    """Stop recording and run stop -> transcribe -> convert -> paste."""
+    if STATE.recorder is None:
+        STATE.busy = False
+        return
+    STATE.recording = False
+    STATE.busy = True
+    log("REC_STOP, transcribing")
+    bubble_mode("processing")
+    STATE.recorder.stop()
+
+    def worker():
+        try:
+            if not STATE.recorder.save_wav(WAV_SCRATCH):
+                log("no audio captured")
+                bubble_mode("error", hold_s=2.5)
+                return
+            text, lang = transcribe_wav(WAV_SCRATCH)
+            log("transcribed lang=" + str(lang) + " text=[" + text + "]")
+            if not text:
+                bubble_mode("error", hold_s=2.5)
+                return
+            if settings_mod.should_convert(current_settings(), lang or ""):
+                text = STATE.converter.convert(text)
+                log("converted=[" + text + "]")
+            clipboard_set_text(text)
+            send_paste()
+            log("pasted")
+            bubble_mode("done", text="已貼入", hold_s=1.8)
         except Exception as e:
-            STATE.recording = False
-            STATE.recorder = None
-            log("RECORD START FAILED: " + repr(e))
-            bubble_mode("error", hold_s=2.5)
-            return
-        log("REC_START")
+            log("ERROR: " + repr(e))
+            bubble_mode("error", hold_s=3)
+        finally:
+            STATE.busy = False
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _gesture_on_press():
+    """Press goes down: capture starts immediately (bubble appears only once
+    the press passes the tap threshold)."""
+    _start_recording()
+
+
+def _gesture_on_hold_press():
+    if STATE.recording:
         bubble_mode("recording")
-    else:
-        STATE.recording = False
-        STATE.busy = True
-        log("REC_STOP, transcribing")
-        bubble_mode("processing")
-        STATE.recorder.stop()
 
-        def worker():
-            try:
-                if not STATE.recorder.save_wav(WAV_SCRATCH):
-                    log("no audio captured")
-                    bubble_mode("error", hold_s=2.5)
-                    return
-                text, lang = transcribe_wav(WAV_SCRATCH)
-                log("transcribed lang=" + str(lang) + " text=[" + text + "]")
-                if not text:
-                    bubble_mode("error", hold_s=2.5)
-                    return
-                if settings_mod.should_convert(current_settings(), lang or ""):
-                    text = STATE.converter.convert(text)
-                    log("converted=[" + text + "]")
-                clipboard_set_text(text)
-                send_paste()
-                log("pasted")
-                bubble_mode("done", text="已貼入", hold_s=1.8)
-            except Exception as e:
-                log("ERROR: " + repr(e))
-                bubble_mode("error", hold_s=3)
-            finally:
-                STATE.busy = False
 
-        threading.Thread(target=worker, daemon=True).start()
+def _gesture_on_tap_alone():
+    _discard_recording()
+
+
+def _gesture_on_double_tap():
+    _enter_locked()
 
 
 def hook_proc(nCode, wParam, lParam):
@@ -1039,10 +1100,16 @@ def hook_proc(nCode, wParam, lParam):
         elif vk == VK_SHIFT:
             _hotkey_state["shift"] = bool(down)
 
-        if down and settings_mod.hotkey_match(
-                current_settings()["hotkey"], _hotkey_state, vk):
-            on_hotkey()
-            return 1  # swallow so it doesn't open Start menu
+        hk = current_settings()["hotkey"]
+        if down and _gesture is not None:
+            if settings_mod.hotkey_match(hk, _hotkey_state, vk):
+                if STATE.busy:
+                    notify("Still processing, please wait...")
+                    return 1  # swallow so it doesn't open Start menu
+                _gesture.press_down()
+                return 1  # swallow so it doesn't open Start menu
+        elif up and _gesture is not None and vk == hk["vk"]:
+            _gesture.press_up()
 
     return USER32.CallNextHookEx(None, nCode, wParam, lParam)
 
@@ -1081,7 +1148,7 @@ def _start_tray():
 
 
 def main():
-    global _balloon_available, _tray_icon
+    global _balloon_available, _tray_icon, _gesture
 
     cfg = current_settings()
     converter_cfg = cfg["converter"]
@@ -1090,6 +1157,16 @@ def main():
         STATE.converter.start()
     except Exception as e:
         print("converter failed:", e)
+
+    _gesture = GestureDetector(
+        schedule=_timer_schedule, cancel=_timer_cancel, now=time.monotonic,
+        on_press=_gesture_on_press,
+        on_hold=_gesture_on_hold_press,
+        on_release_stop=_run_full_pipeline,
+        on_tap_alone=_gesture_on_tap_alone,
+        on_double_tap=_gesture_on_double_tap,
+        on_locked_stop=_run_full_pipeline,
+    )
 
     _start_tray()
 
