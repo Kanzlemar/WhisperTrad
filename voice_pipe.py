@@ -12,9 +12,9 @@ SAMPLE_RATE = 16000
 class WhisperTranscriber:
     def __init__(self, model_size="small", device="cuda", compute_type="float16",
                  backend="whisper"):
-        if backend == "funasr":
+        if backend in ("funasr", "auto"):
             self.model = None
-            self.backend = "funasr"
+            self.backend = backend
         else:
             from faster_whisper import WhisperModel
             self.model = WhisperModel(model_size, device=device,
@@ -22,18 +22,27 @@ class WhisperTranscriber:
             self.backend = "whisper"
 
     def transcribe_file(self, wav_path, language=None):
-        if self.backend == "funasr":
+        if self.backend in ("funasr", "auto"):
             from funasr import AutoModel
             if self.model is None:
+                from funasr import AutoModel
                 self.model = AutoModel(
                     model="iic/SenseVoiceSmall", trust_remote_code=True,
-                    device="cuda", dtype="float16")
+                    device="cuda", dtype="float16", disable_update=True)
             lang = language or "auto"
             res = self.model.generate(input=wav_path, language=lang, use_itn=True)
             raw = res[0]["text"] if res and res[0].get("text") else ""
             import re
             text = re.sub(r"<\|[^|]+\|>", "", raw).replace("\ufeff", "").strip()
+            if self.backend == "auto" and raw.startswith("<|en|>"):
+                return self.transcribe_file_whisper(wav_path, language="en")
             return text, raw
+        return self.transcribe_file_whisper(wav_path, language=language)
+
+    def transcribe_file_whisper(self, wav_path, language=None):
+        from faster_whisper import WhisperModel
+        if not isinstance(self.model, WhisperModel):
+            self.model = WhisperModel("small", device="cuda", compute_type="float16")
         segments, info = self.model.transcribe(
             wav_path, language=language, vad_filter=True)
         text = "".join(seg.text for seg in segments).strip()

@@ -34,7 +34,7 @@ DEFAULTS = {
 
 VALID_MODEL_SIZES = ("tiny", "base", "small", "medium")
 VALID_MODEL_DEVICES = ("cuda", "cpu")
-VALID_MODEL_BACKENDS = ("whisper", "funasr")
+VALID_MODEL_BACKENDS = ("whisper", "funasr", "auto")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
 

@@ -19,7 +19,8 @@ PySide6 settings GUI)都 **inline 埋入同一個 exe / 同一個 process**,
 唔再 spawn 任何 `python` 子進程。
 
 - 交付形式:`WhisperTrad/` folder(一個 `WhisperTrad.exe` + `_internal/` + `settings.json`)
-- Model:`faster-whisper-small`(CTranslate2,461MB)跟入 `_internal/model`,啟動直接 load,唔再網上 download
+- Model:兩個轉錄 backend 都 built-in 跟埋 — `faster-whisper-small`(CTranslate2,461MB)同 SenseVoiceSmall(funasr),分別放 `_internal/model/whisper-small/` 同 `_internal/model/sensevoice/`,啟動直接 load,唔再網上 download
+- Model 預設 backend 依家係 `funasr`(settings.json `model.backend` = `"funasr"`),所以 SenseVoice 模型係打包時嘅首要考慮;whisper 保留為 fallback
 - 錄音裝置預設 `"default"`(真 portable,唔硬指某隻咪)
 
 ## User Stories
@@ -50,9 +51,12 @@ PySide6 settings GUI)都 **inline 埋入同一個 exe / 同一個 process**,
 - **Converter inline**: delete the 4-byte length-framed stdin/stdout subprocess protocol and the `converter.python_exe`/`script` settings. Wholesale the OpenCC call + `POST_FIX` table become a plain in-process function call.
 - **Settings GUI inline**: PySide6 app launches on a **dedicated QApplication thread**, kept separate from the main Win32 `GetMessageW` keyboard-hook loop, so the hotkey loop stays responsive while the settings window is open (decision i from the interview). The settings GUI is no longer `Popen([sys.executable, settings_gui.py])`.
 - **Frozen-aware resource paths**: replace hardcoded `MODULE_DIR` usages with a pure function that branches on `sys.frozen`/`sys._MEIPASS` so that model path, `_tmp.wav` scratch, `settings.json`, and `app.log` resolve correctly under PyInstaller `_internal`.
-- **Bundled model**: the CTranslate2 `faster-whisper-small` snapshot (config.json, model.bin, tokenizer.json, vocabulary.txt) is copied into `_internal/model`; the model queried by size/device/compute going straight there instead of the HuggingFace cache.
+- **Bundled models**: both transcription backends ship inside `_internal/model` and are queried by the `model.backend` switch, never via a network download:
+  - `whisper-small/`: the CTranslate2 `faster-whisper-small` snapshot (config.json, model.bin, tokenizer.json, vocabulary.txt); `faster-whisper` loads from there by size/device/compute instead of the HuggingFace cache.
+  - `sensevoice/`: the `iic/SenseVoiceSmall` snapshot (model.pt, model.yaml/config.json, tokens.txt, am.mvn); `_get_sensevoice()` passes the local dir path to funasr `AutoModel` instead of `model="iic/SenseVoiceSmall"` (which would `trust_remote_code` + download on first run).
+- **SenseVoice / funasr deps**: funasr pulls in torch + torchaudio, which inflate the onedir well past the whisper-only footprint (torch + CUDA DLLs, model ~230 MB). Acceptable under the existing "GBs of DLLs anyway" packager rationale, but the `packaging/` spec must collect torch/funasr hidden imports explicitly and verify the `backend = funasr` path manually on the produced exe.
 - **Default device**: `settings` default `recording.device` = `"default"`, and the shipped `settings.json` is normalised to `"default"` so the folder works on machines without the developer's Logi webcam.
-- **Settings schema**: remove the `converter` key (no longer consumed). Keep `recording`, `hotkey`, `language`, `convert_to_traditional`, `model`.
+- **Settings schema**: remove the `converter` key (no longer consumed). Keep `recording`, `hotkey`, `language`, `convert_to_traditional`, `model` — including `model.backend` (`whisper` | `funasr`), which selects which bundled model loads.
 - **Legacy removal**: drop the `WisprTrad.cs`/`PressCtrlWin.cs` .NET shim from the distributable (no longer needed for Wispr Flow interception).
 
 ## Testing Decisions
