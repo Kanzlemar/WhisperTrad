@@ -1,35 +1,47 @@
 # paths.py - single place for every runtime path.
 #
-# Both dev and packaged (PyInstaller) layouts root here. In dev the root is
-# this module's directory; a frozen build roots everything in sys._MEIPASS so
-# models, the wav scratch, settings.json and the log all resolve under the
-# packaged _internal folder. Callers ask this module instead of deriving
-# their own paths.
+# Both dev and packaged (PyInstaller) layouts root here. A frozen build has
+# two roots: an immutable bundle root (sys._MEIPASS -> bundled models) and a
+# writable user root next to the executable (settings.json, app.log, the wav
+# scratch). In dev both roots are this module's directory. Callers ask this
+# module instead of deriving their own paths.
 import os
 import sys
 from types import SimpleNamespace
 
 
 def resolve_paths(root_dir=None, frozen=None):
-    """Resolve the root and every runtime path under it.
+    """Resolve the two roots and every runtime path under them.
 
-    `root_dir` is an explicit anchor (tests). When None it defaults to
-    ``sys._MEIPASS`` for a frozen build (unless ``frozen`` is forced False),
-    otherwise the directory containing this module.
+    A frozen build has two roots: ``root`` is the bundle root
+    (``sys._MEIPASS``), holding immutable program data (bundled models,
+    settings_gui.py); ``user_root`` is the folder next to the executable,
+    where user-writable files (settings.json, app.log, the wav scratch) live.
+    In development both roots are the directory containing this module.
+
+    `root_dir` is an explicit anchor (tests); it pins both roots to the same
+    value. When None the roots default by ``sys.frozen`` (unless ``frozen``
+    is forced).
     """
+    is_frozen = bool(frozen if frozen is not None
+                     else getattr(sys, "frozen", False))
     if root_dir is None:
-        is_frozen = getattr(sys, "frozen", False) if frozen is None else bool(frozen)
         if is_frozen:
-            root_dir = getattr(sys, "_MEIPASS", None) \
-                or os.path.dirname(os.path.abspath(sys.executable))
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            root_dir = getattr(sys, "_MEIPASS", None) or exe_dir
+            user_root = exe_dir
         else:
             root_dir = os.path.dirname(os.path.abspath(__file__))
+            user_root = root_dir
+    else:
+        user_root = root_dir
     return SimpleNamespace(
         root=root_dir,
-        settings_file=os.path.join(root_dir, "settings.json"),
-        wav_scratch=os.path.join(root_dir, "_tmp.wav"),
-        log_path=os.path.join(root_dir, "app.log"),
-        models_dir=os.path.join(root_dir, ".models"),
+        user_root=user_root,
+        settings_file=os.path.join(user_root, "settings.json"),
+        wav_scratch=os.path.join(user_root, "_tmp.wav"),
+        log_path=os.path.join(user_root, "app.log"),
+        models_dir=os.path.join(root_dir, "model" if is_frozen else ".models"),
     )
 
 

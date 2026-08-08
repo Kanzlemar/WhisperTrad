@@ -32,11 +32,40 @@ class PathResolutionTest(unittest.TestCase):
         self.assertEqual(p.root, os.path.dirname(os.path.abspath(paths.__file__)))
 
     def test_frozen_flag_selects_meipass_layout(self):
-        """A frozen build roots everything in sys._MEIPASS."""
+        """A frozen build sets the bundle root to sys._MEIPASS."""
         with mock.patch.object(sys, "frozen", True, create=True), \
                 mock.patch.object(sys, "_MEIPASS", os.path.join("C:", os.sep, "pkg", "_internal"), create=True):
             p = paths.resolve_paths()
         self.assertEqual(p.root, os.path.join("C:", os.sep, "pkg", "_internal"))
+
+    def test_frozen_explicit_anchor_pins_both_roots(self):
+        """An explicit root_dir pins both roots even when sys.frozen is set,
+        but frozen=False still forces the dev models layout."""
+        fake = os.path.join("C:", os.sep, "pkg")
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "_MEIPASS", os.path.join("C:", os.sep, "pkg", "_internal"), create=True):
+            p = paths.resolve_paths(root_dir=fake)
+            p_not_frozen = paths.resolve_paths(root_dir=fake, frozen=False)
+        self.assertEqual(p.user_root, fake)
+        self.assertEqual(p.root, fake)
+        self.assertEqual(p.models_dir, os.path.join(fake, "model"))
+        self.assertEqual(p_not_frozen.models_dir, os.path.join(fake, ".models"))
+
+    def test_frozen_splits_user_root_from_bundle_root(self):
+        """Frozen: settings/log/wav live next to the exe (writable),
+        models live under the bundle root, and root points at the bundle."""
+        meipass = os.path.join("C:", os.sep, "pkg", "_internal")
+        exe_dir = os.path.join("C:", os.sep, "pkg")
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "_MEIPASS", meipass, create=True), \
+                mock.patch.object(sys, "executable", os.path.join(exe_dir, "WhisperTrad.exe"), create=True):
+            p = paths.resolve_paths()
+        self.assertEqual(p.root, meipass)
+        self.assertEqual(p.user_root, exe_dir)
+        self.assertEqual(p.settings_file, os.path.join(exe_dir, "settings.json"))
+        self.assertEqual(p.wav_scratch, os.path.join(exe_dir, "_tmp.wav"))
+        self.assertEqual(p.log_path, os.path.join(exe_dir, "app.log"))
+        self.assertEqual(p.models_dir, os.path.join(meipass, "model"))
 
     def test_frozen_flag_is_forced_off_in_dev(self):
         """Even with sys.frozen set, forcing frozen=False keeps the dev root."""
