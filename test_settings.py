@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from settings import (
+    DEFAULT_PRESET,
     DEFAULTS,
     PRESETS,
     get_settings,
@@ -37,7 +38,7 @@ class SettingsDefaultsTest(unittest.TestCase):
         self.assertEqual(cfg["model"]["size"], "small")
         self.assertEqual(cfg["model"]["device"], "cuda")
         self.assertEqual(cfg["model"]["compute_type"], "float16")
-        self.assertEqual(cfg["model"]["preset"], "sensevoice")
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
     def test_empty_file_returns_defaults(self):
         """An empty JSON file must produce the defaults, not crash."""
@@ -104,8 +105,7 @@ class SettingsDefaultsTest(unittest.TestCase):
             with open(p, "w", encoding="utf-8") as f:
                 json.dump({"model": {"backend": "magic"}}, f)
             cfg = load_settings(p)
-        self.assertEqual(cfg["model"]["preset"], "sensevoice")
-        self.assertEqual(cfg["model"]["backend"], "funasr")
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
     def test_invalid_model_preset_falls_back(self):
         """An unknown preset must silently fall back to the default preset."""
@@ -114,7 +114,7 @@ class SettingsDefaultsTest(unittest.TestCase):
             with open(p, "w", encoding="utf-8") as f:
                 json.dump({"model": {"preset": "magic"}}, f)
             cfg = load_settings(p)
-        self.assertEqual(cfg["model"]["preset"], "sensevoice")
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
     def test_invalid_sample_rate_falls_back(self):
         with tempfile.TemporaryDirectory() as d:

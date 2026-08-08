@@ -377,7 +377,13 @@ def _transcribe_whisper(path, source=None):
         source = "small"
     source = settings_mod.resolve_whisper_source(source)
     model = _load_whisper(source, device, compute_type)
-    segments, info = model.transcribe(path, vad_filter=True)
+    try:
+        segments, info = model.transcribe(path, vad_filter=True)
+    except IndexError:
+        # Some Cantonese fine-tunes carry no standard language tokens, so
+        # auto-detection returns an empty list; force zh to keep dictation up.
+        log("whisper language auto-detect failed, retrying with zh")
+        segments, info = model.transcribe(path, vad_filter=True, language="zh")
     text = "".join(seg.text for seg in segments).strip()
     _LAST_BACKEND = "whisper"
     _LAST_PRESET = _whisper_label(source)

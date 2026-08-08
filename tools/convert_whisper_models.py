@@ -27,6 +27,9 @@ def main():
                         help="one of: " + ", ".join(sorted(CONVERT)))
     parser.add_argument("--force", action="store_true",
                         help="re-convert even if the target dir already exists")
+    parser.add_argument("--quantize", choices=["int8", "int8_float16", "int8_float32", "none"],
+                        default="none",
+                        help="CTranslate2 quantization (default: none = full precision)")
     args = parser.parse_args()
 
     if not args.preset or args.preset not in CONVERT:
@@ -58,7 +61,7 @@ def main():
               "pip install transformers")
         return 1
     try:
-        from ctranslate2.converters import WhisperConverter
+        from ctranslate2.converters import TransformersConverter
     except ImportError:
         print("ctranslate2 not found — it ships with faster-whisper; "
               "install with: pip install ctranslate2")
@@ -66,7 +69,13 @@ def main():
 
     os.makedirs(out, exist_ok=True)
     print("converting %s -> %s ..." % (src, out))
-    WhisperConverter(src).to(out)
+    copy_files = [f for f in ("preprocessor_config.json", "generation_config.json")
+                  if os.path.isfile(os.path.join(src, f))]
+    TransformersConverter(
+        src,
+        low_cpu_mem_usage=True,
+        copy_files=copy_files or None,
+    ).convert(out, force=True, quantization=None if args.quantize == "none" else args.quantize)
     print("done:", out)
     return 0
 

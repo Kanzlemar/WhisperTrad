@@ -38,7 +38,7 @@ VALID_MODEL_BACKENDS = ("whisper", "funasr", "auto")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
 
-DEFAULT_PRESET = "sensevoice"
+DEFAULT_PRESET = "whisper-large-v2-cantonese"
 
 # Repo-local CTranslate2 conversion directory for whisper fine-tunes.
 CT2_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".models")
@@ -98,10 +98,10 @@ def _merge(base, overrides):
     return result
 
 
-def _validate(cfg):
+def _validate(cfg, raw_model=None):
     """Sanitise a config to factory defaults when values are invalid."""
     _validate_recording(cfg)
-    _validate_model(cfg)
+    _validate_model(cfg, raw=raw_model)
     _validate_hotkey(cfg)
     if cfg["language"] not in LANGUAGES:
         cfg["language"] = DEFAULTS["language"]
@@ -120,8 +120,11 @@ def load_settings(cfg_path):
         loaded = {}
     if not isinstance(loaded, dict):
         loaded = {}
+    raw_model = loaded.get("model")
+    if not isinstance(raw_model, dict):
+        raw_model = None
     merged = _merge(DEFAULTS, loaded)
-    return _validate(merged)
+    return _validate(merged, raw_model=raw_model)
 
 
 def save_settings(cfg_path, cfg):
@@ -141,15 +144,17 @@ def _validate_recording(cfg):
         rec["device"] = DEFAULTS["recording"]["device"]
 
 
-def _validate_model(cfg):
+def _validate_model(cfg, raw=None):
     model = cfg.setdefault("model", {})
     preset = model.get("preset")
     if preset not in PRESETS:
-        # Legacy migration: a file that predates `preset` maps its backend to
-        # the closest named preset; an unknown backend collapses to the default.
-        backend = model.get("backend", DEFAULTS["model"]["backend"])
+        # Legacy migration: a file that predates `preset` maps an explicit
+        # legacy backend to the closest named preset. A brand-new config with
+        # neither `preset` nor an explicit `backend` (i.e. not present in the
+        # raw JSON) gets the current DEFAULT_PRESET.
+        backend = (raw or {}).get("backend")
         if backend == "funasr":
-            preset = DEFAULT_PRESET
+            preset = "sensevoice"
         elif backend == "auto":
             preset = "auto"
         elif backend == "whisper":
