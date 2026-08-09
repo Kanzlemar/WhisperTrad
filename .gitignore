@@ -13,3 +13,8 @@ shim.log
 
 # local CTranslate2 conversions of whisper fine-tunes (multi-GB, per machine)
 .models/
+
+# PyInstaller build artifacts
+build/
+dist/
+packaging/inputs/

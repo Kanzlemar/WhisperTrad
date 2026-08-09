@@ -5,6 +5,7 @@
 import copy
 import json
 import os
+import sys
 
 from paths import models_dir as _models_dir
 
@@ -27,10 +28,6 @@ DEFAULTS = {
         "size": "small",         # tiny | base | small | medium (legacy whisper size)
         "device": "cuda",        # cuda | cpu
         "compute_type": "float16",
-    },
-    "converter": {
-        "python_exe": r"C:\Users\kevin\AppData\Local\Programs\Python\Python310\python.exe",
-        "script": "converter.py",
     },
 }
 
@@ -81,6 +78,18 @@ PRESET_OPTIONS = (
     "whisper-large-v2-cantonese",
 )
 
+# Presets shipped inside the portable bundle. Everything else stays usable in
+# a dev loop but is not part of the packaged artifact.
+BUNDLED_PRESETS = (
+    "sensevoice",
+    "whisper-small-cantonese",
+    "whisper-large-v2-cantonese",
+)
+
+# The bundled Cantonese fallback preset: source path + display name. Frozen
+# builds route missing checkpoints to this instead of a network fetch.
+_FALLBACK_PRESET = "whisper-small-cantonese"
+
 
 def settings_path(directory, flag="settings"):
     """Location of the settings file for a flag under `directory`."""
@@ -126,6 +135,8 @@ def load_settings(cfg_path):
     if not isinstance(raw_model, dict):
         raw_model = None
     merged = _merge(DEFAULTS, loaded)
+    if "converter" in merged:
+        del merged["converter"]  # legacy subprocess config, removed in portable build
     return _validate(merged, raw_model=raw_model)
 
 
@@ -240,17 +251,60 @@ def preset_params(cfg):
 def resolve_whisper_source(source):
     """A loadable faster-whisper source: a size string or an existing CT2 dir.
 
-    A missing local CTranslate2 dir resolves to ``small`` so dictation never
-    bricks; callers log the fallback via the conversion-tool hint themselves.
+    A missing local CTranslate2 dir resolves to the bundled
+    ``whisper-small-cantonese`` checkpoint so dictation never bricks offline;
+    callers log the fallback themselves.
     """
     if isinstance(source, str) and os.path.isabs(source) and not os.path.isdir(source):
-        return "small"
+        return PRESETS[_FALLBACK_PRESET]["source"]
     return source
+
+
+def bundled_fallback_source():
+    """Source path of the bundled Cantonese fallback checkpoint."""
+    return PRESETS[_FALLBACK_PRESET]["source"]
+
+
+def bundled_preset_options(frozen=False):
+    """Presets offered to the user: bundled-only when frozen, all in dev.
+
+    Frozen builds ship only the three bundled checkpoints, so GUI/settings
+    never present a preset whose weights cannot be loaded offline.
+    """
+    if frozen or getattr(sys, "frozen", False):
+        return BUNDLED_PRESETS
+    return PRESET_OPTIONS
+
+
+def engine_fallback_source():
+    """Whisper source used when the funasr/auto engine fails at runtime.
+
+    Prefers the bundled Cantonese checkpoint when it is on disk (offline-safe),
+    otherwise falls back to the HF ``small`` size for a dev loop.
+    """
+    bundled = bundled_fallback_source()
+    if os.path.isdir(bundled):
+        return bundled
+    return "small"
 
 
 def preset_label(preset):
     """Friendly display name for a preset id (falls back to the id itself)."""
     return PRESET_LABELS.get(preset, preset)
+
+
+def preset_for_source(source):
+    """Preset id whose checkpoint dir equals an absolute `source` path.
+
+    Used to label transcripts when the engine reports the resolved (absolute)
+    checkpoint path rather than the preset id picked by the user.
+    """
+    if not isinstance(source, str) or not os.path.isabs(source):
+        return None
+    for pid, info in PRESETS.items():
+        if info.get("source") == source:
+            return pid
+    return None
 
 
 def recording_params(cfg):

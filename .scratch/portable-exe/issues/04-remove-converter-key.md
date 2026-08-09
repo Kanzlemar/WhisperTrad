@@ -1,10 +1,10 @@
-# 04 — Remove `converter` settings key
+# 04 ??Remove `converter` settings key
 
 **What to build:** The `converter` key disappears from the settings schema and the shipped `settings.json`; nothing reads it at runtime. The Settings GUI shows no converter group, and the settings tests cover the new schema.
 
-**Blocked by:** 03 — Inline converter (drop subprocess)
+**Blocked by:** 03 ??Inline converter (drop subprocess)
 
-**Status:** ready-for-agent
+**Status:** done (impl on branch Portable)
 
 - [ ] `settings.py` defaults no longer include a `converter` key
 - [ ] `settings.json` no longer carries the key

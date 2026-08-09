@@ -1,24 +1,25 @@
-# WisprTrad converter - persistent process holding OpenCC in memory.
-# Protocol: reads 4-byte LE length + UTF-8 bytes from stdin, writes the same back.
-import sys
-import struct
+# WhisperTrad converter - Simplified -> Hong Kong Traditional, in-process.
+#
+# OpenCC `s2hk` plus the POST_FIX colloquial-phrase corrections. Loaded
+# directly by the main app (no subprocess, no 4-byte framing protocol).
 from opencc import OpenCC
 
 cc = OpenCC("s2hk")
 
+# POST_FIX sources are the post-OpenCC (traditional) forms — OpenCC already
+# converts the surrounding chars (讲->講, 应该->應該), so matching the
+# simplified spellings would never hit. Only the 系->係 colloquial shift is
+# left over; 就系 and 唔确定 are already right after OpenCC.
 POST_FIX = [
     ("唔系", "唔係"),
-    ("应该系", "應該係"),
-    ("话系", "話係"),
-    ("讲系", "講係"),
+    ("應該系", "應該係"),
+    ("話系", "話係"),
+    ("講系", "講係"),
     ("都系", "都係"),
     ("先系", "先係"),
     ("仲系", "仲係"),
     ("真系", "真係"),
-    ("就系", "就係"),
-    ("先系", "先係"),
-    ("系唔系", "係唔係"),
-    ("唔确定", "唔確定"),
+    ("系唔係", "係唔係"),
 ]
 
 def convert(text):
@@ -26,26 +27,3 @@ def convert(text):
     for src, dst in POST_FIX:
         out = out.replace(src, dst)
     return out
-
-
-def main():
-    stdin = sys.stdin.buffer
-    stdout = sys.stdout.buffer
-    while True:
-        head = stdin.read(4)
-        if not head or len(head) < 4:
-            break
-        (n,) = struct.unpack("<I", head)
-        data = stdin.read(n)
-        if len(data) < n:
-            break
-        text = data.decode("utf-8", errors="replace")
-        result = convert(text)
-        enc = result.encode("utf-8")
-        stdout.write(struct.pack("<I", len(enc)))
-        stdout.write(enc)
-        stdout.flush()
-
-
-if __name__ == "__main__":
-    main()

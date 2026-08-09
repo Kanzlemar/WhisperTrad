@@ -10,11 +10,15 @@ from settings import (
     DEFAULT_PRESET,
     DEFAULTS,
     PRESETS,
+    PRESET_OPTIONS,
+    bundled_preset_options,
+    engine_fallback_source,
     get_settings,
     hotkey_match,
     load_settings,
     model_params,
     preset_params,
+    preset_for_source,
     recording_params,
     resolve_whisper_source,
     save_settings,
@@ -124,6 +128,22 @@ class SettingsDefaultsTest(unittest.TestCase):
             cfg = load_settings(p)
         self.assertEqual(cfg["recording"]["sample_rate"], 16000)
 
+    def test_no_converter_key_in_defaults_or_loaded_cfg(self):
+        """The converter subprocess key is gone from the schema entirely."""
+        self.assertNotIn("converter", DEFAULTS)
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "nope.json"))
+        self.assertNotIn("converter", cfg)
+
+    def test_old_converter_key_in_file_is_ignored(self):
+        """A legacy settings.json carrying converter is dropped on load."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"converter": {"python_exe": "x", "script": "y"}}, f)
+            cfg = load_settings(p)
+        self.assertNotIn("converter", cfg)
+
 
 class SettingsRoundTripTest(unittest.TestCase):
     def test_save_then_load_round_trips(self):
@@ -204,10 +224,39 @@ class PresetMappingTest(unittest.TestCase):
         self.assertEqual((device, compute_type), ("cpu", "int8"))
 
     def test_resolve_whisper_source_keeps_hf_size_and_missing_dir_falls_back(self):
-        """HF size strings pass through; a missing local CT2 dir falls to small."""
+        """HF size strings pass through; a missing local CT2 dir falls to the
+        bundled whisper-small-cantonese checkpoint (offline-safe)."""
         self.assertEqual(resolve_whisper_source("large-v3-turbo"), "large-v3-turbo")
         missing = os.path.join("Z:", os.sep, "no", "such", "dir")
-        self.assertEqual(resolve_whisper_source(missing), "small")
+        bundled = PRESETS["whisper-small-cantonese"]["source"]
+        self.assertEqual(resolve_whisper_source(missing), bundled)
+
+    def test_engine_fallback_prefers_bundled_cantonese_when_present(self):
+        """engine_fallback_source returns the bundled CT2 dir when on disk,
+        otherwise the HF small size."""
+        bundled = PRESETS["whisper-small-cantonese"]["source"]
+        if os.path.isdir(bundled):
+            self.assertEqual(engine_fallback_source(), bundled)
+        else:
+            self.assertEqual(engine_fallback_source(), "small")
+
+    def test_preset_for_source_maps_absolute_ct2_path_to_preset(self):
+        pid = "whisper-large-v2-cantonese"
+        source = PRESETS[pid]["source"]
+        self.assertEqual(preset_for_source(source), pid)
+        self.assertIsNone(preset_for_source("small"))
+        self.assertIsNone(preset_for_source(None))
+
+    def test_bundled_preset_options_excludes_unbundled_in_frozen(self):
+        """A frozen build offers only the three bundled presets."""
+        options = bundled_preset_options(frozen=True)
+        self.assertEqual(set(options), {"sensevoice",
+                                       "whisper-small-cantonese",
+                                       "whisper-large-v2-cantonese"})
+
+    def test_bundled_preset_options_all_in_dev(self):
+        """A dev build keeps the full preset list."""
+        self.assertEqual(bundled_preset_options(frozen=False), PRESET_OPTIONS)
 
     def test_auto_preset_params_works(self):
         """The json-only `auto` preset must resolve without crashing."""

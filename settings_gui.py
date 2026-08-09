@@ -13,10 +13,10 @@ from settings import (
     DEFAULT_PRESET,
     DEFAULTS,
     LANGUAGES,
-    PRESET_LABELS,
-    PRESET_OPTIONS,
     VALID_MODEL_DEVICES,
+    bundled_preset_options,
     get_settings,
+    preset_label,
     save_settings,
 )
 
@@ -161,7 +161,7 @@ if _HAS_PYSIDE:
         def _build(self):
             from PySide6.QtWidgets import (
                 QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel,
-                QLineEdit, QPushButton, QVBoxLayout, QWidget,
+                QPushButton, QVBoxLayout, QWidget,
             )
             central = QWidget()
             root = QVBoxLayout(central)
@@ -201,11 +201,12 @@ if _HAS_PYSIDE:
             group = QGroupBox("Model")
             form = QFormLayout(group)
             self.model = QComboBox()
-            for preset_id in PRESET_OPTIONS:
-                self.model.addItem(PRESET_LABELS[preset_id], preset_id)
+            opts = bundled_preset_options()
+            for preset_id in opts:
+                self.model.addItem(preset_label(preset_id), preset_id)
             current_preset = self.cfg["model"].get("preset", DEFAULT_PRESET)
-            if current_preset in PRESET_OPTIONS:
-                self.model.setCurrentIndex(PRESET_OPTIONS.index(current_preset))
+            if current_preset in opts:
+                self.model.setCurrentIndex(opts.index(current_preset))
             elif current_preset == "auto":
                 self.model.addItem("Auto (legacy)", "auto")
                 self.model.setCurrentIndex(self.model.count() - 1)
@@ -214,13 +215,6 @@ if _HAS_PYSIDE:
             self.compute.addItems(list(VALID_MODEL_DEVICES))
             self.compute.setCurrentText(self.cfg["model"]["device"])
             form.addRow("Compute", self.compute)
-            root.addWidget(group)
-
-            # Converter
-            group = QGroupBox("Converter (restart to apply)")
-            form = QFormLayout(group)
-            self.python = QLineEdit(self.cfg["converter"]["python_exe"])
-            form.addRow("Python exe", self.python)
             root.addWidget(group)
 
             # Save / note
@@ -240,18 +234,17 @@ if _HAS_PYSIDE:
             cfg["convert_to_traditional"] = self.trad.isChecked()
             cfg["model"]["preset"] = self.model.itemData(self.model.currentIndex())
             cfg["model"]["device"] = self.compute.currentText()
-            cfg["converter"]["python_exe"] = self.python.text()
             save_settings(self.cfg_path, cfg)
-            self.note.setText("Saved. Model change applies from your next dictation; converter change needs a restart.")
+            self.note.setText("Saved. Model change applies from your next dictation.")
             self.note.setStyleSheet("color: green;")
 
 
-def main(argv=None):
+def main(argv=None, cfg_path=None):
     if not _HAS_PYSIDE:
         print("PySide6 is required: pip install PySide6")
         return 1
     app = QtWidgets.QApplication(sys.argv if argv is None else argv)
-    cfg_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PATH
+    cfg_path = cfg_path or (sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PATH)
     win = SettingsWindow(cfg_path)
     win.show()
     return app.exec()

@@ -1,10 +1,10 @@
-# 07 — PyInstaller packaging script (`packaging/`)
+# 07 ??PyInstaller packaging script (`packaging/`)
 
-**What to build:** One reproducible command produces a `WHISperTrad/` folder — `WhisperTrad.exe` + `_internal/` + `settings.json` — that runs on another Windows 11 + NVIDIA GPU machine with no Python installed. The script collects the CUDA DLLs (`collect_all` of `nvidia-*`), the funasr/torch hidden imports, the three bundled models under `_internal/model`, and excludes the `.NET` shim. CUDA libs and the sensevoice backend are verified manually on the produced exe.
+**What to build:** One reproducible command produces a `WHISperTrad/` folder ??`WhisperTrad.exe` + `_internal/` + `settings.json` ??that runs on another Windows 11 + NVIDIA GPU machine with no Python installed. The script collects the CUDA DLLs (`collect_all` of `nvidia-*`), the funasr/torch hidden imports, the three bundled models under `_internal/model`, and excludes the `.NET` shim. CUDA libs and the sensevoice backend are verified manually on the produced exe.
 
 **Blocked by:** 01, 02, 03, 05, 06.
 
-**Status:** ready-for-agent
+**Status:** done (impl on branch Portable; needs manual build+run on a GPU machine)
 
 - [ ] One command builds the folder (single exe + `_internal` + `settings.json`)
 - [ ] `_internal` contains cuBLAS/cuDNN collected DLLs, torch/funasr importables, and the three bundled models

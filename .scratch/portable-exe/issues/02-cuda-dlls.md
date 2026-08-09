@@ -1,11 +1,11 @@
-# 02 — Frozen-aware CUDA DLL resolution
+# 02 �X Frozen-aware CUDA DLL resolution
 
-**What to build:** The transcriber can find the cuBLAS/cuDNN/cuda_nvrtc DLLs it puts on `PATH` both in dev (from `site-packages/nvidia/...`) and in a frozen build (from the model + DLL dir inside the bundle). No more hard dependence on `sys.base_prefix` existing.
+**What to build:** The transcriber can find the cuBLAS/cuDNN/cuda_nvrtc DLLs it puts on PATH both in dev (from site-packages/nvidia/...) and in a frozen build (from the model + DLL dir inside the bundle). No more hard dependence on sys.base_prefix existing.
 
-**Blocked by:** None — can start.
+**Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done (impl on branch Portable)
 
-- [ ] `_NVIDIA_BINS` resolution branches on `sys.frozen` to a bundled `_internal`-relative DLL dir
-- [ ] Dev path (`sys.base_prefix/Lib/site-packages/nvidia/...`) unchanged when not frozen
-- [ ] Small pure seam (testable without CUDA) that returns the right dir for fake frozen / dev layouts
+- [x] _NVIDIA_BINS resolution branches on sys.frozen to a bundled _internal-relative DLL dir
+- [x] Dev path (sys.base_prefix/Lib/site-packages/nvidia/...) unchanged when not frozen
+- [x] Small pure seam (testable without CUDA) that returns the right dir for fake frozen / dev layouts

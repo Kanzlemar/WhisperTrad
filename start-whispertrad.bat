@@ -14,9 +14,9 @@ if not exist "%PY310%" (
     exit /b 1
 )
 
-rem ---- stop any running WhisperTrad + its converter subprocess ----
+rem ---- stop any running WhisperTrad instance (single hook per machine) ----
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*whispertrad.py*' -or $_.CommandLine -like '*converter.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+  "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*whispertrad.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
 rem ---- start the app with the correct interpreter (front window, so
 rem      model preload progress shows in this command prompt) ----

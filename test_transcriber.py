@@ -2,11 +2,14 @@
 # through the module's public interface with fake engine adapters — no GPU,
 # no mic, no faster-whisper/funasr import.
 import copy
+import os
+import sys
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import settings as settings_mod
-from transcriber import Transcriber
+from transcriber import Transcriber, nvidia_bin_dirs
 
 
 def make_cfg(preset, language="auto"):
@@ -114,6 +117,26 @@ class SenseVoiceEngineTest(unittest.TestCase):
         self.assertEqual(t.text, "")
         self.assertEqual(t.language, "")
 
+    def test_default_loader_raises_when_frozen_and_snapshot_missing(self):
+        tr = Transcriber(settings_mod)
+        with mock.patch("sys.frozen", True, create=True), \
+                mock.patch.object(tr, "_sensevoice_dir", return_value=""), \
+                mock.patch.dict("sys.modules", {"funasr": mock.MagicMock()}), \
+                self.assertRaises(FileNotFoundError):
+            tr._get_sensevoice()
+
+    def test_default_loader_uses_local_snapshot_when_frozen(self):
+        tr = Transcriber(settings_mod)
+        loaded = {}
+        with mock.patch("sys.frozen", True, create=True), \
+                mock.patch.object(tr, "_sensevoice_dir", return_value="C:\\sv"), \
+                mock.patch.dict("sys.modules", {
+                    "funasr": mock.MagicMock(
+                        AutoModel=lambda **kw: loaded.update(kw) or object())}):
+            tr._get_sensevoice()
+        self.assertEqual(loaded["model"], "C:\\sv")
+        self.assertNotIn("trust_remote_code", loaded)
+
 
 class AutoRoutingTest(unittest.TestCase):
     def test_auto_english_routes_to_whisper(self):
@@ -122,8 +145,9 @@ class AutoRoutingTest(unittest.TestCase):
         tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
         t = tr.transcribe("x.wav", make_cfg("auto"))
         self.assertEqual(t.text, "good morning")
-        self.assertEqual(t.backend_label, "Whisper small")
-        self.assertEqual(loaded, [("small", "cuda", "float16")])
+        self.assertEqual(t.backend_label, "Whisper small (Cantonese)")
+        self.assertEqual(loaded,
+                         [(settings_mod.engine_fallback_source(), "cuda", "float16")])
 
     def test_auto_non_english_stays_on_sensevoice(self):
         sense = FakeSense("<|yue|>佢好")
@@ -135,22 +159,25 @@ class AutoRoutingTest(unittest.TestCase):
 
 
 class FallbackTest(unittest.TestCase):
-    def test_funasr_failure_falls_back_to_whisper_small(self):
+    def _bundled_src(self):
+        return settings_mod.engine_fallback_source()
+
+    def test_funasr_failure_falls_back_to_bundled_whisper(self):
         sense = FakeSense(OSError("boom"))
         whisper = FakeWhisper(text="fallback", language="en")
         tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
         t = tr.transcribe("x.wav", make_cfg("sensevoice"))
         self.assertEqual(t.text, "fallback")
-        self.assertEqual(t.backend_label, "Whisper small")
-        self.assertEqual(loaded, [("small", "cuda", "float16")])
+        self.assertEqual(t.backend_label, "Whisper small (Cantonese)")
+        self.assertEqual(loaded, [(self._bundled_src(), "cuda", "float16")])
 
-    def test_auto_failure_falls_back_to_whisper_small(self):
+    def test_auto_failure_falls_back_to_bundled_whisper(self):
         sense = FakeSense(OSError("boom"))
         whisper = FakeWhisper(text="fallback", language="en")
         tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
         t = tr.transcribe("x.wav", make_cfg("auto"))
         self.assertEqual(t.text, "fallback")
-        self.assertEqual(loaded, [("small", "cuda", "float16")])
+        self.assertEqual(loaded, [(self._bundled_src(), "cuda", "float16")])
 
 
 class WarmupTest(unittest.TestCase):
@@ -170,7 +197,8 @@ class WarmupTest(unittest.TestCase):
         sense = FakeSense("")
         tr, loaded, _ = make_transcriber(sense=sense)
         tr.warmup(make_cfg("auto"))
-        self.assertEqual(loaded, [("small", "cuda", "float16")])
+        self.assertEqual(
+            loaded, [(settings_mod.engine_fallback_source(), "cuda", "float16")])
 
 
 class BackendDetailTest(unittest.TestCase):
@@ -188,6 +216,33 @@ class BackendDetailTest(unittest.TestCase):
         tr, _, _ = make_transcriber()
         self.assertEqual(tr.backend_detail(make_cfg("whisper-turbo")),
                          "Whisper large-v3-turbo (cuda float16)")
+
+
+class NvidiaBinDirsTest(unittest.TestCase):
+    def test_dev_points_at_site_packages_nvidia(self):
+        """Dev DLL dirs live under sys.base_prefix/site-packages/nvidia."""
+        with mock.patch.object(sys, "frozen", False, create=True):
+            dirs = nvidia_bin_dirs()
+        site = os.path.join(sys.base_prefix, "Lib", "site-packages")
+        self.assertEqual(dirs, [
+            os.path.join(site, "nvidia", "cublas", "bin"),
+            os.path.join(site, "nvidia", "cudnn", "bin"),
+            os.path.join(site, "nvidia", "cuda_nvrtc", "bin"),
+        ])
+
+    def test_frozen_points_at_bundle_nvidia(self):
+        """A frozen build points at the _internal nvidia DLL dirs, not site-packages."""
+        meipass = os.path.join("C:", os.sep, "pkg", "_internal")
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "_MEIPASS", meipass, create=True):
+            dirs = nvidia_bin_dirs()
+        site = os.path.join(sys.base_prefix, "Lib", "site-packages")
+        self.assertNotIn(os.path.join(site, "nvidia", "cublas", "bin"), dirs)
+        self.assertEqual(dirs, [
+            os.path.join(meipass, "nvidia", "cublas", "bin"),
+            os.path.join(meipass, "nvidia", "cudnn", "bin"),
+            os.path.join(meipass, "nvidia", "cuda_nvrtc", "bin"),
+        ])
 
 
 if __name__ == "__main__":

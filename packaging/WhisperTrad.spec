@@ -1,0 +1,60 @@
+# PyInstaller spec for WhisperTrad portable (onedir, console).
+# Generated-style spec kept explicit so the build is one reproducible command:
+#     pyinstaller packaging/WhisperTrad.spec --distpath dist --workpath build
+#
+# The nvidia CUDA DLL packages and the funasr/torch importables are collected
+# explicitly (the frozen app has no site-packages to fall back on). The three
+# bundled models are added under _internal/model; a fresh settings.json lands
+# at the folder root after build (handled by packaging/post_build.py).
+from PyInstaller.utils.hooks import collect_all
+import os
+
+project_root = os.path.abspath(os.path.join(SPECPATH, os.pardir))
+
+nvidia_datas, nvidia_bins, _ = collect_all("nvidia.cublas")
+cudnn_datas, cudnn_bins, _ = collect_all("nvidia.cudnn")
+nvrtc_datas, nvrtc_bins, _ = collect_all("nvidia.cuda_nvrtc")
+torch_datas, torch_bins, _ = collect_all("torch")
+torchaudio_datas, torchaudio_bins, torchaudio_hidden = collect_all("torchaudio")
+funasr_datas, funasr_bins, funasr_hidden = collect_all("funasr")
+
+datas = (nvidia_datas + cudnn_datas + nvrtc_datas
+         + torch_datas + torchaudio_datas + funasr_datas)
+binaries = (nvidia_bins + cudnn_bins + nvrtc_bins
+            + torch_bins + torchaudio_bins + funasr_bins)
+hiddenimports = funasr_hidden + torchaudio_hidden
+
+a = Analysis(
+    [os.path.join(project_root, "whispertrad.py")],
+    pathex=[project_root],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    runtime_hooks=[],
+    excludes=["tkinter"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="WhisperTrad",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+    disable_windowed_traceback=False,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="WhisperTrad",
+)

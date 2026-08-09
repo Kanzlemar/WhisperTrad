@@ -56,11 +56,23 @@ def _sense_lang(raw):
     return ""
 
 
-_NVIDIA_BINS = [
-    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cublas", "bin"),
-    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cudnn", "bin"),
-    os.path.join(sys.base_prefix, "Lib", "site-packages", "nvidia", "cuda_nvrtc", "bin"),
-]
+def nvidia_bin_dirs():
+    """CUDA DLL dirs (cuBLAS/cuDNN/nvrtc) to prepend to PATH at load time.
+
+    Dev: the ``nvidia`` packages under ``site-packages``. A frozen PyInstaller
+    build has no real site-packages, so the dirs resolve inside the bundle
+    (``sys._MEIPASS``) where ``collect_all`` parked the DLLs.
+    """
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", None) \
+            or os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.join(sys.base_prefix, "Lib", "site-packages")
+    return [
+        os.path.join(base, "nvidia", "cublas", "bin"),
+        os.path.join(base, "nvidia", "cudnn", "bin"),
+        os.path.join(base, "nvidia", "cuda_nvrtc", "bin"),
+    ]
 
 
 class Transcriber:
@@ -76,12 +88,28 @@ class Transcriber:
     # ---- default adapters (real models) ----
     def _default_sensevoice_loader(self):
         from funasr import AutoModel
+        local = self._sensevoice_dir()
+        if local:
+            self._log("SenseVoice loading from local snapshot: " + local)
+            return AutoModel(
+                model=local, disable_update=True,
+                device="cuda", dtype="float16")
+        if getattr(sys, "frozen", False):
+            raise FileNotFoundError(
+                "SenseVoice checkpoint missing under _internal/model/sensevoice; "
+                "the bundled app never downloads models (see SPEC-portable-exe.md)")
         return AutoModel(
             model="iic/SenseVoiceSmall", trust_remote_code=True,
             device="cuda", dtype="float16", disable_update=True)
 
+    def _sensevoice_dir(self):
+        """Local SenseVoice snapshot under the models dir, or "" if absent."""
+        import paths
+        d = os.path.join(paths.models_dir(), "sensevoice")
+        return d if os.path.isdir(d) else ""
+
     def _default_whisper_loader(self, source, device, compute_type):
-        for _d in _NVIDIA_BINS:
+        for _d in nvidia_bin_dirs():
             if os.path.isdir(_d):
                 os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
         from faster_whisper import WhisperModel
@@ -109,6 +137,9 @@ class Transcriber:
     # ---- labels ----
     def _whisper_label(self, source):
         if isinstance(source, str) and os.path.isabs(source):
+            pid = self._settings.preset_for_source(source)
+            if pid:
+                return self._settings.preset_label(pid)
             return "Whisper " + os.path.basename(source).replace("-", " ")
         return "Whisper " + str(source)
 
@@ -116,7 +147,7 @@ class Transcriber:
     def _transcribe_whisper(self, path, cfg, source):
         _, _, device, compute_type = self._settings.preset_params(cfg)
         if source is None:
-            source = "small"
+            source = self._settings.engine_fallback_source()
         source = self._settings.resolve_whisper_source(source)
         model = self._get_whisper(source, device, compute_type)
         try:
@@ -151,20 +182,23 @@ class Transcriber:
             try:
                 return self._transcribe_funasr(wav_path, cfg)
             except Exception as e:
-                self._log("funasr failed, falling back to faster-whisper small: "
+                self._log("funasr failed, falling back to whisper: "
                           + repr(e))
-            return self._transcribe_whisper(wav_path, cfg, "small")
+            return self._transcribe_whisper(wav_path, cfg,
+                                            self._settings.engine_fallback_source())
         if engine == "auto":
             # SenseVoice is fast + good for Cantonese; route English to Whisper.
             try:
                 transcript = self._transcribe_funasr(wav_path, cfg)
                 if transcript.language.startswith("en") and transcript.text:
-                    self._log("auto: en detected, routing to faster-whisper small")
-                    return self._transcribe_whisper(wav_path, cfg, "small")
+                    self._log("auto: en detected, routing to whisper")
+                    return self._transcribe_whisper(
+                        wav_path, cfg, self._settings.engine_fallback_source())
                 return transcript
             except Exception as e:
                 self._log("auto funasr failed: " + repr(e))
-            return self._transcribe_whisper(wav_path, cfg, "small")
+            return self._transcribe_whisper(
+                wav_path, cfg, self._settings.engine_fallback_source())
         return self._transcribe_whisper(wav_path, cfg, source)
 
     def warmup(self, cfg):
@@ -176,10 +210,11 @@ class Transcriber:
             self._get_sensevoice()
             self._log("warmup: SenseVoice ready")
         elif engine == "auto":
-            self._log("warmup: loading SenseVoice + faster-whisper small ...")
+            self._log("warmup: loading SenseVoice + whisper ...")
             self._get_sensevoice()
-            self._get_whisper("small", device, compute_type)
-            self._log("warmup: SenseVoice + faster-whisper ready")
+            self._get_whisper(self._settings.engine_fallback_source(),
+                              device, compute_type)
+            self._log("warmup: SenseVoice + whisper ready")
         else:
             label = self._settings.preset_label(cfg["model"]["preset"])
             self._log("warmup: loading %s ..." % label)

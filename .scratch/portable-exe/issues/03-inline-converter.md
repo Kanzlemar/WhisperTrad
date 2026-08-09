@@ -1,10 +1,10 @@
-# 03 — Inline converter (drop subprocess)
+# 03 ??Inline converter (drop subprocess)
 
-**What to build:** The Simplified→Traditional conversion runs as a plain in-process function call. Remove the 4-byte-length-framed stdio subprocess protocol; the `TradConverter`/`converter.python_exe`+`script` wiring disappears and `converter.convert(text)` (OpenCC `s2hk` + `POST_FLAG` table) is called directly in the session pipeline.
+**What to build:** The Simplified?�Traditional conversion runs as a plain in-process function call. Remove the 4-byte-length-framed stdio subprocess protocol; the `TradConverter`/`converter.python_exe`+`script` wiring disappears and `converter.convert(text)` (OpenCC `s2hk` + `POST_FLAG` table) is called directly in the session pipeline.
 
-**Blocked by:** None — can start.
+**Blocked by:** None ??can start.
 
-**Status:** ready-for-agent
+**Status:** done (impl on branch Portable)
 
 - [ ] No `subprocess.Popen` of `converter.py` anywhere in the dictation path
 - [ ] `convert(text)` (the pure function, OpenCC `s2hk` + `POST_FIX`) runs in-process and is reusable from `session`

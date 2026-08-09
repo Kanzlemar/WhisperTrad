@@ -4,8 +4,6 @@
 # focused window.
 #
 # Requires Python 3.10 with: faster-whisper, ctranslate2 (cuda), sounddevice, numpy
-import os
-import sys
 import time
 import struct
 import threading
@@ -155,6 +153,7 @@ def log(msg):
 
 
 import audio_io
+import converter
 import paths
 import settings as settings_mod
 from gestures import GestureDetector
@@ -169,6 +168,8 @@ _gesture = None
 _transcriber = None
 _session = None
 _bubble = None
+_settings_win = None
+_settings_win_lock = threading.Lock()
 
 
 def _timer_schedule(delay, fn):
@@ -187,37 +188,9 @@ def _timer_cancel(handle):
 
 
 # ---------------- Simplified -> Traditional ----------------
-class TradConverter:
-    def __init__(self, python_exe, script):
-        self._proc = None
-        self._lock = threading.Lock()
-        self._python_exe = python_exe
-        self._script = script
+# In-process via the converter module (OpenCC s2hk + POST_FIX). No subprocess,
+# no python.exe — works identically under PyInstaller.
 
-    def start(self):
-        import subprocess
-        self._proc = subprocess.Popen(
-            [self._python_exe, self._script],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            creationflags=0x08000000)  # CREATE_NO_WINDOW
-
-    def convert(self, text):
-        with self._lock:
-            data = text.encode("utf-8")
-            self._proc.stdin.write(struct.pack("<I", len(data)) + data)
-            self._proc.stdin.flush()
-            head = self._proc.stdout.read(4)
-            if len(head) < 4:
-                return text
-            (n,) = struct.unpack("<I", head)
-            return self._proc.stdout.read(n).decode("utf-8", "replace")
-
-    def stop(self):
-        try:
-            if self._proc:
-                self._proc.kill()
-        except Exception:
-            pass
 
 
 # ---------------- Clipboard + paste ----------------
@@ -834,16 +807,39 @@ def hook_proc(nCode, wParam, lParam):
 
 
 # ---------------- Main ----------------
+
 def open_settings_gui():
-    """Open the PySide6 settings window as a subprocess (avoids importing it)."""
+    """Open the PySide6 settings window in-process on a dedicated thread.
+
+    A fresh QApplication + its event loop run in a daemon thread, kept separate
+    from the Win32 GetMessageW hotkey loop so dictation keeps working while the
+    settings window is open. PySide6 is only imported once the GUI is actually
+    requested, keeping the main hotkey path light. No subprocess, no python.exe.
+    """
+    global _settings_win
+    with _settings_win_lock:
+        if _settings_win is not None:
+            return  # a settings window is already open
+        _settings_win = threading.Event()
     try:
-        import subprocess
-        subprocess.Popen(
-            [sys.executable, os.path.join(paths.root(), "settings_gui.py"),
-             paths.settings_file()],
-            creationflags=0x08000000 if os.name == "nt" else 0)
+        t = threading.Thread(target=_run_settings_gui, args=(_settings_win,),
+                             daemon=True)
+        t.start()
     except Exception as e:
+        _settings_win = None
         log("open settings gui failed: " + repr(e))
+
+
+def _run_settings_gui(win_event):
+    global _settings_win
+    try:
+        import settings_gui
+        settings_gui.main(cfg_path=paths.settings_file())
+    except Exception as e:
+        log("settings gui error: " + repr(e))
+    finally:
+        with _settings_win_lock:
+            _settings_win = None
 
 
 def _start_tray():
@@ -882,18 +878,13 @@ def _warmup_models():
         print("Model preload FAILED: %r (first dictation will load on demand)"
               % (e,), flush=True)
         log("warmup failed: " + repr(e))
+        import traceback
+        log("warmup traceback:\n" + traceback.format_exc())
 
 
 def main():
     global _balloon_available, _tray_icon, _gesture
     global _transcriber, _session, _bubble
-
-    converter_cfg = current_settings()["converter"]
-    converter = TradConverter(converter_cfg["python_exe"], converter_cfg["script"])
-    try:
-        converter.start()
-    except Exception as e:
-        print("converter failed:", e)
 
     _transcriber = Transcriber(settings_mod, log=log)
     _warmup_models()
