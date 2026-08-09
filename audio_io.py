@@ -62,11 +62,79 @@ def resolve_device(configured, devices=None, hostapis=None):
     return cand[0]
 
 
+class Resampler:
+    """Streaming band-limited sample-rate converter (windowed-sinc).
+
+    Windows devices often refuse to open at whisper's 16 kHz (WASAPI passes
+    through only the native rate), so the recorder captures at the device's
+    own rate and this resamples the stream down to 16 kHz in-process. The
+    filter state lives between ``process`` calls, so chunk boundaries don't
+    create phase glitches: resampling a signal in N chunks is bit-identical
+    to resampling it in one call. Pure numpy; works standalone.
+    """
+
+    # Half-length of the sinc kernel in taps; 201 taps with a Hann window
+    # gives ~-40 dB stopband, plenty against out-of-band aliasing.
+    HALF = 100
+
+    def __init__(self, src_rate, dst_rate):
+        self._ratio = float(src_rate) / float(dst_rate)  # input samples/output sample
+        self._cut = min(0.5, 0.5 / self._ratio)
+        self._win = np.hanning(2 * self.HALF + 1)
+        self._buf = np.zeros(self.HALF)  # pre-roll silence; gives the filter warm-up
+        self._in_start = -self.HALF      # global input index of _buf[0]
+        self._out_q = 0                  # global index of the next output sample
+        self._n_real = 0                 # real input samples seen (excl. pre-roll)
+
+    def process(self, chunk):
+        chunk = np.atleast_1d(np.asarray(chunk, dtype=np.float64)).reshape(-1)
+        if chunk.size == 0:
+            return np.zeros(0, dtype=np.float64)
+        self._buf = np.concatenate((self._buf, chunk))
+        self._n_real += chunk.size
+        return self._produce(self._n_real)
+
+    def flush(self):
+        """Emit the tail: pad with zeros so the final outputs get a full window."""
+        if self._n_real == 0:
+            return np.zeros(0, dtype=np.float64)
+        self._buf = np.concatenate((self._buf, np.zeros(self.HALF)))
+        return self._produce(self._n_real)
+
+    def _produce(self, n_real):
+        # Output q is centred on input position q*ratio; produce every output
+        # whose centre still lands on a real input sample, up to what the
+        # buffered window can serve.
+        in_end = self._in_start + self._buf.size
+        q_last = int(n_real - 1) / self._ratio  # centre of the last output
+        q_max = int(np.ceil((in_end - self.HALF) / self._ratio) - 1)
+        q_max = min(int(q_last), q_max)
+        num = q_max - self._out_q + 1
+        if num <= 0:
+            return np.zeros(0, dtype=np.float64)
+        q = self._out_q + np.arange(num, dtype=np.float64)
+        x = q * self._ratio
+        center = np.floor(x).astype(np.int64)
+        off = np.arange(-self.HALF, self.HALF + 1, dtype=np.float64)
+        idx = center[:, None] + off.astype(np.int64)[None, :]
+        t = (center[:, None] - x[:, None]) + off[None, :]
+        kern = 2 * self._cut * np.sinc(2 * self._cut * t) * self._win[None, :]
+        out = np.sum(self._buf[idx - self._in_start] * kern, axis=1)
+        self._out_q += num
+        new_start = int(np.floor(self._out_q * self._ratio)) - self.HALF
+        self._buf = self._buf[new_start - self._in_start:]
+        self._in_start = new_start
+        return out
+
+
 class Recorder:
     """Captures mic audio into chunks, then writes a mono wav.
 
     The InputStream is created on ``start`` (device resolution happens there),
-    so the same instance can be re-started across dictations.
+    so the same instance can be re-started across dictations. A device that
+    refuses the requested rate (Windows WASAPI passes through only the native
+    rate) is re-opened at its native rate and resampled down in-process, so
+    the configured mic stays the configured mic.
     """
 
     def __init__(self, sample_rate=16000, device="default", log=None):
@@ -75,6 +143,7 @@ class Recorder:
         self._log = log or (lambda msg: None)
         self._chunks = []
         self._stream = None
+        self._resampler = None
         self._lock = threading.Lock()
 
     def start(self, device=None, sample_rate=None):
@@ -84,25 +153,44 @@ class Recorder:
         sample_rate = sample_rate if sample_rate is not None else self.sample_rate
         self.device = device
         self.sample_rate = sample_rate
+        self._resampler = None
         device = resolve_device(self.device)
 
         def cb(indata, frames, t, status):
             with self._lock:
-                self._chunks.append(indata.copy())
+                chunk = np.asarray(indata, dtype=np.float32)
+                if chunk.ndim > 1:
+                    chunk = chunk[:, 0]  # mono contract
+                if self._resampler is not None:
+                    chunk = self._resampler.process(chunk).astype(np.float32)
+                else:
+                    chunk = chunk.copy()  # snapshot: sounddevice recycles the buffer
+                self._chunks.append(chunk)
+
+        def open(device_index, rate):
+            return sd.InputStream(
+                device=device_index, samplerate=rate, channels=1,
+                dtype="float32", callback=cb)
 
         try:
-            self._stream = sd.InputStream(
-                device=device, samplerate=self.sample_rate, channels=1,
-                dtype="float32", callback=cb)
+            self._stream = open(device, sample_rate)
         except Exception:
             if device is None:
                 raise
-            self._log("recorder device %r failed at %dHz, falling back to default"
-                      % (self.device, self.sample_rate))
-            device = None
-            self._stream = sd.InputStream(
-                device=device, samplerate=self.sample_rate, channels=1,
-                dtype="float32", callback=cb)
+            native = int(sd.query_devices()[device]["default_samplerate"])
+            try:
+                self._stream = open(device, native)
+            except Exception:
+                self._log("recorder device %r failed even at its native %dHz, "
+                          "falling back to the default device"
+                          % (self.device, native))
+                self._stream = open(None, sample_rate)
+            else:
+                if native != sample_rate:
+                    self._resampler = Resampler(native, sample_rate)
+                    self._log("recorder device %r: %dHz unsupported, opened at "
+                              "native %dHz, resampling to %dHz"
+                              % (self.device, sample_rate, native, sample_rate))
         self._stream.start()
 
     def stop(self):
@@ -113,6 +201,12 @@ class Recorder:
             except Exception:
                 pass
             self._stream = None
+        if self._resampler is not None:
+            with self._lock:
+                tail = self._resampler.flush().astype(np.float32)
+            if tail.size:
+                self._chunks.append(tail)
+            self._resampler = None
 
     def save_wav(self, path):
         with self._lock:

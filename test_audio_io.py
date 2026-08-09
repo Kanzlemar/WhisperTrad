@@ -1,6 +1,7 @@
 # Tests for the audio_io module. Pure stdlib + numpy; no audio engine needed
 # for resolution/encoding logic.
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -68,6 +69,162 @@ class ListDevicesShapeTest(unittest.TestCase):
             self.assertIn("index", d)
             self.assertIn("name", d)
             self.assertIsInstance(d["name"], str)
+
+
+class ResamplerTest(unittest.TestCase):
+    """Seam A: the streaming 48k->16k resampler behind native-rate capture."""
+
+    @staticmethod
+    def _sine(freq, rate, seconds, amp=1.0):
+        n = int(seconds * rate)
+        t = np.arange(n, dtype=np.float64) / rate
+        return (amp * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+    def test_resampling_is_identical_across_any_chunking(self):
+        # The core streaming contract: chunk boundaries must never matter.
+        x = self._sine(1000, 48000, 1.0)
+        for size in (7000, 1234, 321, 48000):
+            with self.subTest(chunk_size=size):
+                whole_r = audio_io.Resampler(48000, 16000)
+                whole = np.concatenate([whole_r.process(x), whole_r.flush()])
+                chunked = audio_io.Resampler(48000, 16000)
+                parts = [chunked.process(x[i:i + size])
+                         for i in range(0, len(x), size)]
+                out = np.concatenate(parts + [chunked.flush()])
+                self.assertEqual(out.tolist(), whole.tolist())
+                self.assertAlmostEqual(len(whole), len(x) / 3, delta=2)
+
+    def test_dc_passes_at_unity_gain(self):
+        out = audio_io.Resampler(48000, 16000).process(
+            np.full(48000, 1.0, dtype=np.float32))
+        self.assertAlmostEqual(float(out.mean()), 1.0, delta=1e-2)
+
+    def test_passband_tone_preserved(self):
+        rate, freq, amp = 48000, 1000, 0.8
+        x = self._sine(freq, rate, 1.0, amp=amp)
+        out = audio_io.Resampler(rate, 16000).process(x).astype(np.float64)
+        rms = float(np.sqrt(np.mean(out[200:-200] ** 2)))
+        self.assertAlmostEqual(rms, amp / np.sqrt(2), delta=amp * 0.06)
+
+    def test_out_of_band_tone_attenuated(self):
+        rate, freq = 48000, 22000  # above the 8k output Nyquist
+        x = self._sine(freq, rate, 1.0)
+        out = audio_io.Resampler(rate, 16000).process(x).astype(np.float64)
+        rms = float(np.sqrt(np.mean(out ** 2)))
+        self.assertLess(rms, 0.014)  # >34 dB down from the 0.707 input RMS
+
+    def test_upsample_preserves_tone_and_length(self):
+        rate, freq, amp = 8000, 1000, 0.8
+        x = self._sine(freq, rate, 1.0, amp=amp)
+        r = audio_io.Resampler(rate, 16000)
+        out = np.concatenate([r.process(x), r.flush()]).astype(np.float64)
+        rms = float(np.sqrt(np.mean(out[200:-200] ** 2)))
+        self.assertAlmostEqual(rms, amp / np.sqrt(2), delta=amp * 0.06)
+        self.assertAlmostEqual(len(out), len(x) * 2, delta=4)
+
+
+class RecorderNativeRateFallbackTest(unittest.TestCase):
+    """Seam B: a device that refuses 16 kHz is still used — at its native
+    rate, resampled down — instead of silently switching to another mic."""
+
+    def _fake_sd(self, fails=((0, 16000),)):
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+             "default_samplerate": 48000}]
+        fake_sd.query_hostapis.return_value = []
+        stream = mock.Mock()
+
+        def _input(**kwargs):
+            if (kwargs.get("device"), kwargs.get("samplerate")) in fails:
+                raise Exception("open failed for %s" % kwargs)
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        sys.modules["sounddevice"] = fake_sd
+        return fake_sd, stream
+
+    def test_configured_mic_reopens_at_native_rate_and_resamples(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((0, 16000),))
+            logs = []
+            r = audio_io.Recorder(sample_rate=16000, device="Mic",
+                                  log=logs.append)
+            r.start()
+            calls = fake_sd.InputStream.call_args_list
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0].kwargs["device"], 0)
+            self.assertEqual(calls[0].kwargs["samplerate"], 16000)
+            self.assertEqual(calls[1].kwargs["device"], 0)  # same mic, not default
+            self.assertEqual(calls[1].kwargs["samplerate"], 48000)
+            cb = calls[1].kwargs["callback"]
+            cb(np.full((480, 1), 1.0, dtype=np.float32), 480, None, None)
+            r.stop()
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "out.wav")
+                self.assertTrue(r.save_wav(p))
+                with open(p, "rb") as f:
+                    hdr = f.read(44)
+                    self.assertEqual(hdr[24:28], b"\x80\x3e\x00\x00")  # 16000 Hz
+                    n_bytes = struct.unpack("<I", hdr[40:44])[0]
+                    self.assertAlmostEqual(n_bytes // 2, 160, delta=2)
+                    data = np.frombuffer(f.read(), dtype=np.int16)
+                    self.assertAlmostEqual(float(data.mean() / 32767.0),
+                                           1.0, delta=2e-2)
+            self.assertTrue(any("resampl" in m for m in logs))
+
+    def test_default_fallback_only_when_native_rate_also_fails(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((0, 16000), (0, 48000)))
+            logs = []
+            r = audio_io.Recorder(sample_rate=16000, device="Mic",
+                                  log=logs.append)
+            r.start()
+            calls = fake_sd.InputStream.call_args_list
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[1].kwargs["device"], 0)  # tried native first
+            self.assertIsNone(calls[2].kwargs["device"])    # then default
+            self.assertEqual(calls[2].kwargs["samplerate"], 16000)
+            self.assertTrue(any("default" in m for m in logs))
+            cb = calls[2].kwargs["callback"]
+            cb(np.full((32, 1), 0.5, dtype=np.float32), 32, None, None)
+            r.stop()
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "out.wav")
+                self.assertTrue(r.save_wav(p))
+                with open(p, "rb") as f:
+                    hdr = f.read(44)
+                    self.assertEqual(hdr[24:28], b"\x80\x3e\x00\x00")  # 16000 Hz
+
+    def test_direct_path_snapshots_input_buffer(self):
+        # sounddevice recycles the input buffer across callback blocks; the
+        # recorder must snapshot each block, not keep an aliasing view.
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=())
+            r = audio_io.Recorder(sample_rate=16000, device="Mic")
+            r.start()
+            cb = fake_sd.InputStream.call_args_list[0].kwargs["callback"]
+            buf = np.full((16, 1), 0.25, dtype=np.float32)
+            cb(buf, 16, None, None)
+            buf.fill(0.9)  # later block overwrites the recycled buffer
+            r.stop()
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "out.wav")
+                self.assertTrue(r.save_wav(p))
+                with open(p, "rb") as f:
+                    f.read(44)
+                    data = np.frombuffer(f.read(), dtype=np.int16) / 32767.0
+            self.assertGreater(float(data.max()), 0.24)  # snapshot survives
+            self.assertLess(float(data.max()), 0.85)     # not the overwritten value
+
+    def test_default_device_still_raises_when_16k_fails(self):
+        with mock.patch.dict(sys.modules):
+            self._fake_sd(fails=((None, 16000),))
+            r = audio_io.Recorder(sample_rate=16000, device="default")
+            with self.assertRaises(Exception):
+                r.start()
 
 
 class SaveWavTest(unittest.TestCase):
