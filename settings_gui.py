@@ -37,6 +37,35 @@ _QT_KEY_TO_VK = {
     0x01000044: 0x84, 0x01000045: 0x85, 0x01000046: 0x86, 0x01000047: 0x87,
 }  # F1..F24
 
+# Windows VK -> Qt::Key code: the inverse of _QT_KEY_TO_VK plus the modifier
+# keys. Used to render a stored VK back into a human name via QKeySequence.
+# Passing a raw VK straight to QKeySequence misreads it as a Qt/ASCII key
+# (e.g. VK_LWIN 0x5B renders as the left bracket '[').
+_VK_TO_QT_KEY = {vk: qt for qt, vk in _QT_KEY_TO_VK.items()}
+_VK_TO_QT_KEY.update({
+    0x10: 0x01000020,  # VK_SHIFT   -> Qt.Key_Shift
+    0x11: 0x01000011,  # VK_CONTROL -> Qt.Key_Control
+    0x12: 0x01000017,  # VK_MENU    -> Qt.Key_Alt
+    0x5B: 0x01000006,  # VK_LWIN    -> Qt.Key_Meta
+    0x5C: 0x01000006,  # VK_RWIN    -> Qt.Key_Meta
+})
+
+# Modifier VK codes whose flag name can serve as the display label.
+_VK_MODIFIER_FLAG = {
+    0x10: "shift",
+    0x11: "ctrl",
+    0x12: "alt",
+    0x5B: "win",
+    0x5C: "win",
+}
+
+_HOTKEY_FLAG_LABELS = {
+    "ctrl": "Ctrl",
+    "alt": "Alt",
+    "shift": "Shift",
+    "win": "Win",
+}
+
 try:
     from PySide6 import QtWidgets, QtCore, QtGui  # noqa: F401
     _HAS_PYSIDE = True
@@ -67,18 +96,19 @@ if _HAS_PYSIDE:
 
         def _render(self):
             from PySide6.QtGui import QKeySequence
-            parts = []
-            if self._combo["ctrl"]:
-                parts.append("Ctrl")
-            if self._combo["alt"]:
-                parts.append("Alt")
-            if self._combo["shift"]:
-                parts.append("Shift")
-            if self._combo["win"]:
-                parts.append("Win")
-            base = QKeySequence(self._combo["vk"]).toString()
-            parts.append(base if base else "?")
-            self.setText(" + ".join(parts) if self._combo["vk"] else "Click and press combo")
+            vk = self._combo["vk"]
+            if not vk:
+                self.setText("Click and press combo")
+                return
+            parts = [label for flag, label in _HOTKEY_FLAG_LABELS.items()
+                     if self._combo[flag]]
+            base_flag = _VK_MODIFIER_FLAG.get(vk)
+            if base_flag and self._combo[base_flag]:
+                pass  # the base key is that same modifier, already listed above
+            else:
+                name = QKeySequence(_VK_TO_QT_KEY.get(vk, vk)).toString()
+                parts.append(name if name else "?")
+            self.setText(" + ".join(parts))
 
         def _start(self):
             self._capturing = True

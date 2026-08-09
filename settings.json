@@ -4,11 +4,11 @@
     "sample_rate": 16000
   },
   "hotkey": {
+    "vk": 91,
     "ctrl": true,
     "alt": false,
     "shift": false,
-    "win": true,
-    "vk": 91
+    "win": true
   },
   "language": "auto",
   "convert_to_traditional": true,
