@@ -68,6 +68,12 @@ def main():
     with open(os.path.join(out, "settings.json"), "w", encoding="utf-8") as f:
         json.dump(SETTINGS, f, ensure_ascii=False, indent=2)
     print("wrote settings.json at", os.path.join(out, "settings.json"))
+
+    verify = os.path.join(REPO, "packaging", "verify_bundle.py")
+    subprocess.check_call([sys.executable, verify, "--dist-dir", out],
+                          cwd=REPO)
+    print("verify_bundle: bundle assets OK")
+
     print("DONE ->", out)
     print("Manual verify: double-click WhisperTrad.exe, pick sensevoice preset,")
     print("dictate, confirm bilingual output comes from the right engine.")

@@ -6,7 +6,7 @@
 # explicitly (the frozen app has no site-packages to fall back on). The three
 # bundled models are added under _internal/model; a fresh settings.json lands
 # at the folder root after build (handled by packaging/post_build.py).
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 import os
 
 project_root = os.path.abspath(os.path.join(SPECPATH, os.pardir))
@@ -17,9 +17,13 @@ nvrtc_datas, nvrtc_bins, _ = collect_all("nvidia.cuda_nvrtc")
 torch_datas, torch_bins, _ = collect_all("torch")
 torchaudio_datas, torchaudio_bins, torchaudio_hidden = collect_all("torchaudio")
 funasr_datas, funasr_bins, funasr_hidden = collect_all("funasr")
+# faster-whisper's VAD model (silero_vad_v6.onnx) is a data file resolved at
+# transcribe time from faster_whisper/assets; without this the frozen build
+# dies with NoSuchFile on every vad_filter=True transcription.
+fw_datas = collect_data_files("faster_whisper")
 
 datas = (nvidia_datas + cudnn_datas + nvrtc_datas
-         + torch_datas + torchaudio_datas + funasr_datas)
+         + torch_datas + torchaudio_datas + funasr_datas + fw_datas)
 binaries = (nvidia_bins + cudnn_bins + nvrtc_bins
             + torch_bins + torchaudio_bins + funasr_bins)
 hiddenimports = funasr_hidden + torchaudio_hidden
