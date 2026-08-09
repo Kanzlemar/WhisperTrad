@@ -327,13 +327,13 @@ class Bubble:
 
     FONT_NAME = "Segoe UI Semibold"
     FONT_WEIGHT = 700
-    PAD_X = 16
-    PAD_Y = 8
-    R = 22                          # corner radius
-    SHADOW = 9                      # px of soft drop shadow around the body
-    BODY = 48                       # icon-box side length
-    ICON = 26                       # icon draw size (px)
-    ICON_GAP = 9                    # gap between icon and label text
+    PAD_X = 12
+    PAD_Y = 6
+    R = 16                          # corner radius
+    SHADOW = 6                      # px of soft drop shadow around the body
+    BODY = 35                       # icon-box side length
+    ICON = 19                       # icon draw size (px)
+    ICON_GAP = 6                    # gap between icon and label text
 
     CYAN = (34, 210, 255)          # (R,G,B)
     AMBER = (255, 194, 77)
@@ -350,7 +350,7 @@ class Bubble:
     ERR_BODY = (110, 40, 40, 68, 24, 24)
     LOCKED_BODY = (62, 46, 100, 40, 28, 70)
 
-    def __init__(self, font_size=13):
+    def __init__(self, font_size=11):
         self.font_size = font_size
         self._hwnd = None
         self._shown = False
@@ -590,7 +590,7 @@ class Bubble:
 
         if mode in ("recording", "processing", "locked"):
             pulse = 0.5 + 0.5 * math.sin(2 * math.pi * phase)
-            ring_off = 2.0 + 6.0 * pulse
+            ring_off = 1.4 + 4.3 * pulse
             ring_alpha = 0.55 + 0.35 * pulse
             acol = (self.CYAN if mode == "recording"
                     else self.AMBER if mode == "processing" else self.VIOLET)
@@ -916,7 +916,7 @@ def main():
 
     # floating status bubble (Wispr Flow style)
     try:
-        _bubble = Bubble(font_size=13)
+        _bubble = Bubble(font_size=11)
         notify("WhisperTrad ready · " + _transcriber.backend_detail(current_settings()),
                accent=True, hold_s=4)
     except Exception as e:
