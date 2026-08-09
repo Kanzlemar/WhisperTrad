@@ -195,6 +195,12 @@ if _HAS_PYSIDE:
             self.trad = QCheckBox("Convert Simplified -> Traditional Hong Kong")
             self.trad.setChecked(self.cfg["convert_to_traditional"])
             form.addRow("", self.trad)
+            self.output = QComboBox()
+            self.output.addItem("Paste (Ctrl+V)", "paste")
+            self.output.addItem("Type (per-char)", "type")
+            self.output.setCurrentIndex(
+                0 if self.cfg.get("output_mode", "paste") == "paste" else 1)
+            form.addRow("Output", self.output)
             root.addWidget(group)
 
             # Model
@@ -232,6 +238,7 @@ if _HAS_PYSIDE:
             cfg["hotkey"] = self.hotkey.combo()
             cfg["language"] = self.language.currentText()
             cfg["convert_to_traditional"] = self.trad.isChecked()
+            cfg["output_mode"] = self.output.currentData()
             cfg["model"]["preset"] = self.model.itemData(self.model.currentIndex())
             cfg["model"]["device"] = self.compute.currentText()
             save_settings(self.cfg_path, cfg)

@@ -13,11 +13,12 @@ import settings as settings_mod
 class Session:
     def __init__(self, recorder, transcriber, converter, paste, settings_getter,
                  log=None, bubble=None, hide_bubble=None, wav_scratch="",
-                 run_in_background=None):
+                 run_in_background=None, type_text=None):
         self._recorder = recorder
         self._transcriber = transcriber
         self._converter = converter
         self._paste = paste
+        self._type_text = type_text
         self._get_settings = settings_getter
         self._log = log or (lambda msg: None)
         self._bubble = bubble or (lambda mode, text="", hold_s=0: None)
@@ -82,9 +83,18 @@ class Session:
                 if settings_mod.should_convert(cfg, transcript.language or ""):
                     text = self._converter.convert(text)
                     self._log("converted=[" + text + "]")
-                self._paste(text)
-                self._log("pasted")
-                self._bubble("done", text="已貼入 · " + used, hold_s=1.8)
+                if settings_mod.output_mode(cfg) == "type":
+                    # Type mode: strip newlines so typing can never trigger
+                    # Enter; paste mode leaves the text untouched.
+                    text = text.replace("\r", "").replace("\n", "")
+                    (self._type_text or self._paste)(text)
+                    self._log("typed")
+                    done_label = "已輸入"
+                else:
+                    self._paste(text)
+                    self._log("pasted")
+                    done_label = "已貼入"
+                self._bubble("done", text=done_label + " · " + used, hold_s=1.8)
             except Exception as e:
                 self._log("ERROR: " + repr(e))
                 self._bubble("error", hold_s=3)

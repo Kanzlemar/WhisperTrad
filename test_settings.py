@@ -17,6 +17,7 @@ from settings import (
     hotkey_match,
     load_settings,
     model_params,
+    output_mode,
     preset_params,
     preset_for_source,
     recording_params,
@@ -39,6 +40,7 @@ class SettingsDefaultsTest(unittest.TestCase):
         self.assertEqual(cfg["hotkey"]["win"], True)
         self.assertEqual(cfg["language"], "auto")
         self.assertEqual(cfg["convert_to_traditional"], True)
+        self.assertEqual(cfg["output_mode"], "paste")
         self.assertEqual(cfg["model"]["size"], "small")
         self.assertEqual(cfg["model"]["device"], "cuda")
         self.assertEqual(cfg["model"]["compute_type"], "float16")
@@ -71,6 +73,24 @@ class SettingsDefaultsTest(unittest.TestCase):
                 json.dump({"model": {"size": "enormous"}}, f)
             cfg = load_settings(p)
         self.assertEqual(cfg["model"]["size"], "small")
+
+    def test_invalid_output_mode_falls_back(self):
+        """An invalid output_mode must silently fall back to paste."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"output_mode": "drag"}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["output_mode"], "paste")
+
+    def test_output_mode_type_round_trips(self):
+        """A type output_mode must load and be reported unchanged."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"output_mode": "type"}, f)
+            cfg = load_settings(p)
+        self.assertEqual(output_mode(cfg), "type")
 
     def test_legacy_backend_whisper_migrates_to_preset(self):
         """A legacy backend=whisper file with no preset must map to whisper-small."""

@@ -1,6 +1,6 @@
 {
   "recording": {
-    "device": "default",
+    "device": "麥克風 (Logi C270 HD WebCam)",
     "sample_rate": 16000
   },
   "hotkey": {
@@ -12,11 +12,12 @@
   },
   "language": "auto",
   "convert_to_traditional": true,
+  "output_mode": "type",
   "model": {
-    "preset": "whisper-large-v2-cantonese",
     "backend": "whisper",
     "size": "small",
     "device": "cuda",
-    "compute_type": "float16"
+    "compute_type": "float16",
+    "preset": "whisper-large-v2-cantonese"
   }
 }

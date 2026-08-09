@@ -83,6 +83,7 @@ class Rig:
         self.converter = converter or FakeConverter()
         self.notifier = Notifier()
         self.pastes = []
+        self.typed = []
         self.cfg = cfg or make_cfg()
         self.runner = runner
         self.session = Session(
@@ -90,6 +91,7 @@ class Rig:
             transcriber=self.transcriber,
             converter=self.converter,
             paste=self.pastes.append,
+            type_text=self.typed.append,
             settings_getter=lambda: self.cfg,
             log=self.notifier.log,
             bubble=self.notifier.bubble,
@@ -176,6 +178,28 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(r.pastes, [])
         self.assertEqual(r.notifier.bubbles[-1][0], "error")
         self.assertFalse(r.session.busy)
+
+    def test_type_mode_types_sanitized_text_with_label(self):
+        t = Transcript("你好\n世界\r", "yue", "SenseVoice")
+        cfg = make_cfg(language="yue")
+        cfg["output_mode"] = "type"
+        r = Rig(transcriber=FakeTranscriber(transcript=t), cfg=cfg)
+        r.session.start()
+        r.session.stop_and_paste()
+        self.assertEqual(r.pastes, [])
+        self.assertEqual(r.typed, ["conv:你好世界"])
+        done = [b for b in r.notifier.bubbles if b[0] == "done"]
+        self.assertEqual(done, [("done", "已輸入 · SenseVoice", 1.8)])
+
+    def test_paste_mode_keeps_newlines_untouched(self):
+        t = Transcript("你好\n世界", "yue", "SenseVoice")
+        cfg = make_cfg(language="yue")
+        cfg["output_mode"] = "paste"
+        r = Rig(transcriber=FakeTranscriber(transcript=t), cfg=cfg)
+        r.session.start()
+        r.session.stop_and_paste()
+        self.assertEqual(r.pastes, ["conv:你好\n世界"])
+        self.assertEqual(r.typed, [])
 
 
 class BusyGuardTest(unittest.TestCase):

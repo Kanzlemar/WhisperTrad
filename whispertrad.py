@@ -287,6 +287,56 @@ def paste_text(text):
     send_paste()
 
 
+def type_text(text):
+    """Per-character Unicode typing via SendInput KEYEVENTF_UNICODE.
+
+    For apps/games that swallow a synthetic Ctrl+V but accept synthetic
+    keystrokes (e.g. Riot Vanguard in LoL). Fire-and-forget: no feedback that
+    the target actually received every char. Newlines are stripped by the
+    caller (type mode sanitizes \n / \r so typing never triggers Enter).
+    """
+    INPUT_KEYBOARD = 1
+    KEYEVENTF_UNICODE = 0x0004
+    KEYEVENTF_KEYUP = 0x0002
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                    ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t)]
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+    class INPUTU(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wt.DWORD), ("u", INPUTU)]
+
+    def mk(char, up=False):
+        i = INPUT()
+        i.type = INPUT_KEYBOARD
+        i.u.ki.wVk = 0
+        i.u.ki.wScan = ord(char)
+        i.u.ki.dwFlags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
+        i.u.ki.dwExtraInfo = 0x58544144  # 'XTAD'
+        return i
+
+    USER32.SendInput.restype = wt.DWORD
+    USER32.SendInput.argtypes = [wt.DWORD, ctypes.POINTER(INPUT), ctypes.c_int]
+    cb = ctypes.sizeof(INPUT)
+    for ch in text:
+        arr = (INPUT * 2)(mk(ch), mk(ch, True))
+        r = USER32.SendInput(2, arr, cb)
+        if r != 2:
+            log("type SendInput -> %d/%d char=%r" % (r, 2, ch))
+        time.sleep(0.005)
+
+
 # ---------------- Floating bubble UI -----------------------------
 # Wispr-Flow style status bubble: hotkey press reveals a rounded bar at the
 # bottom-center of the primary screen showing a circular mic icon. State is
@@ -982,6 +1032,7 @@ def main():
         transcriber=_transcriber,
         converter=converter,
         paste=paste_text,
+        type_text=type_text,
         settings_getter=current_settings,
         log=log,
         bubble=bubble_mode,
