@@ -91,6 +91,9 @@ USER32.CreateWindowExW.argtypes = [
 USER32.GetDC.restype = wt.HDC
 USER32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
 USER32.ReleaseDC.restype = ctypes.c_int
+USER32.SetProcessDpiAwarenessContext.restype = ctypes.c_long
+USER32.SetProcessDpiAwarenessContext.argtypes = [wt.HANDLE]
+USER32.GetDpiForSystem.restype = wt.UINT
 GDI32.CreateCompatibleDC.argtypes = [wt.HDC]
 GDI32.CreateCompatibleDC.restype = wt.HDC
 GDI32.DeleteDC.argtypes = [wt.HDC]
@@ -351,7 +354,22 @@ class Bubble:
     LOCKED_BODY = (62, 46, 100, 40, 28, 70)
 
     def __init__(self, font_size=11):
-        self.font_size = font_size
+        # The process is per-monitor V2 aware, so GDI pixels are physical.
+        # Scale every geometric constant + font size by the device factor so
+        # the bubble keeps its intended size on hi-DPI displays.
+        try:
+            dpi = USER32.GetDpiForSystem()
+        except Exception:
+            dpi = 96
+        self._scale = dpi / 96.0
+        self.font_size = int(round(font_size * self._scale))
+        self.PAD_X = int(round(12 * self._scale))
+        self.PAD_Y = int(round(6 * self._scale))
+        self.R = int(round(16 * self._scale))
+        self.SHADOW = int(round(6 * self._scale))
+        self.BODY = int(round(35 * self._scale))
+        self.ICON = int(round(19 * self._scale))
+        self.ICON_GAP = int(round(6 * self._scale))
         self._hwnd = None
         self._shown = False
         self._hide_timer = None
@@ -369,37 +387,44 @@ class Bubble:
         self._make_window()
 
     # ---- window plumbing ----
+    _wc_registered = False
+    _wc_proc_ref = None   # keeps the wndproc alive after the first Bubble is GC'd
+
     def _make_window(self):
         wc_name = "WhisperTradBubble"
-        wndproc = ctypes.WINFUNCTYPE(
-            ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)(
-            lambda h, m, w, l: USER32.DefWindowProcW(h, m, w, l))
+        hinstance = KERNEL32.GetModuleHandleW(None)
+        wc = None
+        if not type(self)._wc_registered:
+            wndproc = ctypes.WINFUNCTYPE(
+                ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)(
+                lambda h, m, w, l: USER32.DefWindowProcW(h, m, w, l))
+            type(self)._wc_proc_ref = wndproc
 
-        class WNDCLASSEX(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", wt.UINT), ("style", wt.UINT),
-                ("lpfnWndProc", ctypes.c_void_p), ("cbClsExtra", ctypes.c_int),
-                ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE),
-                ("hIcon", wt.HICON), ("hCursor", wt.HANDLE),
-                ("hbrBackground", wt.HBRUSH), ("lpszMenuName", wt.LPCWSTR),
-                ("lpszClassName", wt.LPCWSTR), ("hIconSm", wt.HICON),
-            ]
+            class WNDCLASSEX(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wt.UINT), ("style", wt.UINT),
+                    ("lpfnWndProc", ctypes.c_void_p), ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE),
+                    ("hIcon", wt.HICON), ("hCursor", wt.HANDLE),
+                    ("hbrBackground", wt.HBRUSH), ("lpszMenuName", wt.LPCWSTR),
+                    ("lpszClassName", wt.LPCWSTR), ("hIconSm", wt.HICON),
+                ]
 
-        wc = WNDCLASSEX()
-        wc.cbSize = ctypes.sizeof(WNDCLASSEX)
-        wc.lpfnWndProc = ctypes.cast(wndproc, ctypes.c_void_p)
-        wc.lpszClassName = wc_name
-        wc.hInstance = KERNEL32.GetModuleHandleW(None)
-        self._wndproc_ref = wndproc
-        cls_atom = USER32.RegisterClassExW(ctypes.byref(wc))
-        if not cls_atom:
-            raise ctypes.WinError(ctypes.get_last_error())
+            wc = WNDCLASSEX()
+            wc.cbSize = ctypes.sizeof(WNDCLASSEX)
+            wc.lpfnWndProc = ctypes.cast(wndproc, ctypes.c_void_p)
+            wc.lpszClassName = wc_name
+            wc.hInstance = hinstance
+            cls_atom = USER32.RegisterClassExW(ctypes.byref(wc))
+            if not cls_atom:
+                raise ctypes.WinError(ctypes.get_last_error())
+            type(self)._wc_registered = True
 
         style = self.WS_POPUP
         ex = self.WS_EX_TOPMOST | self.WS_EX_TOOLWINDOW | self.WS_EX_LAYERED
         hwnd = USER32.CreateWindowExW(
             ex, wc_name, "WhisperTrad", style,
-            0, 0, 1, 1, None, None, wc.hInstance, None)
+            0, 0, 1, 1, None, None, hinstance, None)
         if not hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
         self._hwnd = hwnd
@@ -618,12 +643,70 @@ class Bubble:
                         buf[idx + 3] = min(255, int(a0 + ring * 120)) & 255
         return buf, cnv_w, cnv_h
 
+    def _overlay_text(self, buf, mode, text):
+        """Draw the label text over the rendered body (done/text modes).
+
+        GDI DrawTextW writes glyph pixels into a 32bpp DIB with the alpha byte
+        set to 0, so a premultiplied UpdateLayeredWindow blend would make the
+        characters transparent holes (the desktop shows through). Bake a real
+        alpha channel instead: draw the text as white-on-transparent into a
+        scratch layer, read the per-pixel coverage, then composite premultiplied
+        text pixels over the body.  Returns a new buffer (buf is not mutated).
+        """
+        import struct as _st
+        if mode not in ("done", "text") or not text:
+            return buf
+        cnv_w, cnv_h = self._cnv_w, self._cnv_h
+        hdc = USER32.GetDC(self._hwnd)
+        mem = GDI32.CreateCompatibleDC(hdc)
+        bi = _st.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        hbmp = GDI32.CreateDIBSection(hdc, bi, 0, ctypes.byref(bits), None, 0)
+        old = GDI32.SelectObject(mem, hbmp)
+        try:
+            ctypes.memmove(bits, b"\x00" * (cnv_w * cnv_h * 4), cnv_w * cnv_h * 4)
+            hfont = self._make_font(mem)
+            oldf = GDI32.SelectObject(mem, hfont)
+            GDI32.SetBkMode(mem, 1)  # TRANSPARENT
+            GDI32.SetTextColor(mem, 0x00FFFFFF)  # white coverage mask
+            tx = self.SHADOW + self.PAD_X + self.ICON + self.ICON_GAP if mode == "done" \
+                else self.SHADOW
+            tr = wt.RECT(tx, self.SHADOW + 4, cnv_w - self.SHADOW, cnv_h - self.SHADOW)
+            USER32.DrawTextW(mem, text, -1, ctypes.byref(tr),
+                             0x40 | 0x04 | 0x00000001)  # VCENTER|CENTER|SINGLELINE
+            layer = (ctypes.c_ubyte * (cnv_w * cnv_h * 4)).from_address(bits.value)
+
+            fg = self.GREEN if mode == "done" else self.FG
+            out = bytearray(buf)
+            for y in range(cnv_h):
+                base = y * cnv_w * 4
+                for x in range(cnv_w):
+                    i = base + x * 4
+                    cov = max(layer[i], layer[i + 1], layer[i + 2])
+                    if cov <= 0:
+                        continue
+                    ia = 255 - cov
+                    old_a = out[i + 3]
+                    out[i] = (fg[2] * cov // 255) + out[i] * ia // 255      # B
+                    out[i + 1] = (fg[1] * cov // 255) + out[i + 1] * ia // 255  # G
+                    out[i + 2] = (fg[0] * cov // 255) + out[i + 2] * ia // 255  # R
+                    out[i + 3] = cov + old_a * ia // 255
+            GDI32.SelectObject(mem, oldf)
+            GDI32.DeleteObject(hfont)
+            return out
+        finally:
+            GDI32.SelectObject(mem, old)
+            GDI32.DeleteObject(hbmp)
+            GDI32.DeleteDC(mem)
+            USER32.ReleaseDC(self._hwnd, hdc)
+
     # ---- window paint (draw buf into layered window, optional text) ----
     def _paint(self):
         import struct
         try:
             buf, cnv_w, cnv_h = self._render(
                 self._mode, self._text, self._phase, self._shake)
+            buf = self._overlay_text(buf, self._mode, self._text)
             hdc = USER32.GetDC(self._hwnd)
             mem = GDI32.CreateCompatibleDC(hdc)
             bi = struct.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
@@ -632,18 +715,6 @@ class Bubble:
             old = GDI32.SelectObject(mem, hbmp)
             try:
                 ctypes.memmove(bits, bytes(buf), len(buf))
-                if self._mode in ("done", "text"):
-                    hfont = self._make_font(mem)
-                    oldf = GDI32.SelectObject(mem, hfont)
-                    GDI32.SetBkMode(mem, 1)
-                    col = self.GREEN if self._mode == "done" else self.FG
-                    GDI32.SetTextColor(mem, col[0] | (col[1] << 8) | (col[2] << 16))
-                    tr = wt.RECT(self._text_x if self._mode == "done" else self.SHADOW,
-                                 self.SHADOW + 4, cnv_w - self.SHADOW, cnv_h - self.SHADOW)
-                    USER32.DrawTextW(mem, self._text, -1, ctypes.byref(tr),
-                                     0x40 | 0x04 | 0x00000001)  # VCENTER|CENTER|SINGLELINE
-                    GDI32.SelectObject(mem, oldf)
-                    GDI32.DeleteObject(hfont)
 
                 bf = struct.pack("<BBBB", 0, 0, 255, 1)  # premultiplied
                 pt_src = wt.POINT(0, 0)
@@ -675,10 +746,6 @@ class Bubble:
         # layout the window
         x, y = _bubble_position(self._cnv_w, self._cnv_h)
         self._x, self._y = x, y
-        if mode == "done":
-            self._text_x = self.SHADOW + self.PAD_X + self.ICON + self.ICON_GAP
-        else:
-            self._text_x = 0
         self._paint()
         USER32.SetWindowPos(self._hwnd, HWND_TOPMOST,
                             x, y, self._cnv_w, self._cnv_h,
@@ -882,9 +949,29 @@ def _warmup_models():
         log("warmup traceback:\n" + traceback.format_exc())
 
 
+def _set_dpi_aware():
+    """Declare per-monitor V2 DPI awareness up front.
+
+    Without this the process runs DPI-unaware and Windows *virtualizes* the
+    bubble (a 35px body renders at 2x on a 200% monitor). Opening the settings
+    GUI then constructs a QApplication, which flips the whole process to
+    per-monitor-aware; the fixed-pixel bubble is no longer virtualized and
+    visibly halves in size. Declaring awareness before any window + scaling the
+    bubble metrics keeps it stable whether or not the settings GUI is opened.
+    """
+    try:
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
+        USER32.SetProcessDpiAwarenessContext(
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    except Exception as e:
+        log("SetProcessDpiAwarenessContext failed: " + repr(e))
+
+
 def main():
     global _balloon_available, _tray_icon, _gesture
     global _transcriber, _session, _bubble
+
+    _set_dpi_aware()
 
     _transcriber = Transcriber(settings_mod, log=log)
     _warmup_models()
