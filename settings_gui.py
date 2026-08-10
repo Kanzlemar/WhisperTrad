@@ -229,7 +229,7 @@ if _HAS_PYSIDE:
             self.output.addItem("Paste (Ctrl+V)", "paste")
             self.output.addItem("Type (per-char)", "type")
             self.output.setCurrentIndex(
-                0 if self.cfg.get("output_mode", "paste") == "paste" else 1)
+                0 if self.cfg.get("delivery_mode", "paste") == "paste" else 1)
             form.addRow("Output", self.output)
             root.addWidget(group)
 
@@ -268,7 +268,7 @@ if _HAS_PYSIDE:
             cfg["hotkey"] = self.hotkey.combo()
             cfg["language"] = self.language.currentText()
             cfg["convert_to_traditional"] = self.trad.isChecked()
-            cfg["output_mode"] = self.output.currentData()
+            cfg["delivery_mode"] = self.output.currentData()
             cfg["model"]["preset"] = self.model.itemData(self.model.currentIndex())
             cfg["model"]["device"] = self.compute.currentText()
             save_settings(self.cfg_path, cfg)

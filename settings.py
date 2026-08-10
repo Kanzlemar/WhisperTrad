@@ -23,7 +23,7 @@ DEFAULTS = {
     },
     "language": "auto",        # auto | yue | zh-CN | zh-TW | en ...
     "convert_to_traditional": True,
-    "output_mode": "paste",    # paste | type  (paste = clipboard+Ctrl+V, type = per-char Unicode keystrokes)
+    "delivery_mode": "paste",  # paste | type  (paste = clipboard+Ctrl+V, type = per-char Unicode keystrokes)
     "model": {
         "backend": "funasr",     # derived from preset; kept for legacy/auto
         "size": "small",         # tiny | base | small | medium (legacy whisper size)
@@ -35,7 +35,7 @@ DEFAULTS = {
 VALID_MODEL_SIZES = ("tiny", "base", "small", "medium")
 VALID_MODEL_DEVICES = ("cuda", "cpu")
 VALID_MODEL_BACKENDS = ("whisper", "funasr", "auto")
-OUTPUT_MODES = ("paste", "type")
+DELIVERY_MODES = ("paste", "type")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
 
@@ -120,8 +120,8 @@ def _validate(cfg, raw_model=None):
         cfg["language"] = DEFAULTS["language"]
     if not isinstance(cfg.get("convert_to_traditional"), bool):
         cfg["convert_to_traditional"] = DEFAULTS["convert_to_traditional"]
-    if cfg.get("output_mode") not in OUTPUT_MODES:
-        cfg["output_mode"] = DEFAULTS["output_mode"]
+    if cfg.get("delivery_mode") not in DELIVERY_MODES:
+        cfg["delivery_mode"] = DEFAULTS["delivery_mode"]
     return cfg
 
 
@@ -217,11 +217,11 @@ def should_convert(cfg, language):
     return language.startswith("zh") or language.startswith("yue")
 
 
-def output_mode(cfg):
-    """Return the validated output mode ('paste' or 'type')."""
-    mode = cfg.get("output_mode", DEFAULTS["output_mode"])
-    if mode not in OUTPUT_MODES:
-        mode = DEFAULTS["output_mode"]
+def delivery_mode(cfg):
+    """Return the validated delivery mode ('paste' or 'type')."""
+    mode = cfg.get("delivery_mode", DEFAULTS["delivery_mode"])
+    if mode not in DELIVERY_MODES:
+        mode = DEFAULTS["delivery_mode"]
     return mode
 
 

@@ -1,7 +1,7 @@
 ﻿# WhisperTrad - offline voice dictation app
 # Hotkey: Ctrl + Windows -> press once to START recording, press again to STOP,
-# transcribe (English + Cantonese), convert to HK Traditional, paste into the
-# focused window.
+# transcribe (English + Cantonese), convert to HK Traditional, deliver into the
+# focused window (clipboard+Ctrl+V paste, or per-char typing).
 #
 # Requires Python 3.10 with: faster-whisper, ctranslate2 (cuda), sounddevice, numpy
 import time
@@ -20,7 +20,6 @@ WM_SYSKEYDOWN = 0x0104
 WM_SYSKEYUP = 0x0105
 WM_QUIT = 0x0012
 
-VK_V = 0x56
 VK_CONTROL = 0x11
 VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
@@ -157,6 +156,7 @@ def log(msg):
 
 import audio_io
 import converter
+import delivery
 import paths
 import settings as settings_mod
 from gestures import GestureDetector
@@ -192,149 +192,8 @@ def _timer_cancel(handle):
 
 # ---------------- Simplified -> Traditional ----------------
 # In-process via the converter module (OpenCC s2hk + POST_FIX). No subprocess,
-# no python.exe — works identically under PyInstaller.
+# no python.exe �X works identically under PyInstaller.
 
-
-
-# ---------------- Clipboard + paste ----------------
-def clipboard_set_text(text):
-    CF_UNICODETEXT = 13
-    GMEM_MOVEABLE = 0x0002
-
-    OpenClipboard = USER32.OpenClipboard
-    OpenClipboard.restype = wt.BOOL
-    EmptyClipboard = USER32.EmptyClipboard
-    EmptyClipboard.restype = wt.BOOL
-    SetClipboardData = USER32.SetClipboardData
-    SetClipboardData.restype = wt.HANDLE
-    CloseClipboard = USER32.CloseClipboard
-    CloseClipboard.restype = wt.BOOL
-
-    GlobalAlloc = KERNEL32.GlobalAlloc
-    GlobalAlloc.restype = wt.HGLOBAL
-    GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
-    GlobalLock = KERNEL32.GlobalLock
-    GlobalLock.restype = ctypes.c_void_p
-    GlobalLock.argtypes = [wt.HGLOBAL]
-    GlobalUnlock = KERNEL32.GlobalUnlock
-    GlobalUnlock.restype = wt.BOOL
-    GlobalUnlock.argtypes = [wt.HGLOBAL]
-    SetClipboardData.argtypes = [wt.UINT, wt.HGLOBAL]
-
-    if not OpenClipboard(None):
-        return False
-    try:
-        EmptyClipboard()
-        data = text.encode("utf-16-le") + b"\x00\x00"
-        hmem = GlobalAlloc(GMEM_MOVEABLE, len(data))
-        if not hmem:
-            return False
-        mem = GlobalLock(hmem)
-        if not mem:
-            return False
-        try:
-            ctypes.memmove(mem, data, len(data))
-        finally:
-            GlobalUnlock(hmem)
-        SetClipboardData(CF_UNICODETEXT, hmem)
-        return True
-    finally:
-        CloseClipboard()
-
-
-def send_paste():
-    INPUT_KEYBOARD = 1
-    KEYEVENTF_KEYUP = 0x0002
-
-    class MOUSEINPUT(ctypes.Structure):
-        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
-                    ("dwFlags", wt.DWORD), ("time", wt.DWORD),
-                    ("dwExtraInfo", ctypes.c_size_t)]
-
-    class KEYBDINPUT(ctypes.Structure):
-        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
-                    ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-
-    class HARDWAREINPUT(ctypes.Structure):
-        _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
-
-    class INPUTU(ctypes.Union):
-        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
-
-    class INPUT(ctypes.Structure):
-        _fields_ = [("type", wt.DWORD), ("u", INPUTU)]
-
-    def mk(vk, up=False):
-        i = INPUT()
-        i.type = INPUT_KEYBOARD
-        i.u.ki.wVk = vk
-        i.u.ki.wScan = 0
-        i.u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
-        i.u.ki.dwExtraInfo = 0x57544144  # 'WTAD'
-        return i
-
-    USER32.SendInput.restype = wt.DWORD
-    USER32.SendInput.argtypes = [wt.DWORD, ctypes.POINTER(INPUT), ctypes.c_int]
-    arr = (INPUT * 4)(mk(VK_CONTROL), mk(VK_V), mk(VK_V, True), mk(VK_CONTROL, True))
-    r = USER32.SendInput(4, arr, ctypes.sizeof(INPUT))
-    log("paste SendInput -> " + str(r) + "/4")
-
-
-def paste_text(text):
-    """Clipboard + SendInput paste, the two-step the old pipeline ran inline."""
-    if not clipboard_set_text(text):
-        log("clipboard set failed")
-    send_paste()
-
-
-def type_text(text):
-    """Per-character Unicode typing via SendInput KEYEVENTF_UNICODE.
-
-    For apps/games that swallow a synthetic Ctrl+V but accept synthetic
-    keystrokes (e.g. Riot Vanguard in LoL). Fire-and-forget: no feedback that
-    the target actually received every char. Newlines are stripped by the
-    caller (type mode sanitizes \n / \r so typing never triggers Enter).
-    """
-    INPUT_KEYBOARD = 1
-    KEYEVENTF_UNICODE = 0x0004
-    KEYEVENTF_KEYUP = 0x0002
-
-    class MOUSEINPUT(ctypes.Structure):
-        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
-                    ("dwFlags", wt.DWORD), ("time", wt.DWORD),
-                    ("dwExtraInfo", ctypes.c_size_t)]
-
-    class KEYBDINPUT(ctypes.Structure):
-        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
-                    ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-
-    class HARDWAREINPUT(ctypes.Structure):
-        _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
-
-    class INPUTU(ctypes.Union):
-        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
-
-    class INPUT(ctypes.Structure):
-        _fields_ = [("type", wt.DWORD), ("u", INPUTU)]
-
-    def mk(char, up=False):
-        i = INPUT()
-        i.type = INPUT_KEYBOARD
-        i.u.ki.wVk = 0
-        i.u.ki.wScan = ord(char)
-        i.u.ki.dwFlags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
-        i.u.ki.dwExtraInfo = 0x58544144  # 'XTAD'
-        return i
-
-    USER32.SendInput.restype = wt.DWORD
-    USER32.SendInput.argtypes = [wt.DWORD, ctypes.POINTER(INPUT), ctypes.c_int]
-    cb = ctypes.sizeof(INPUT)
-    for ch in text:
-        arr = (INPUT * 2)(mk(ch), mk(ch, True))
-        r = USER32.SendInput(2, arr, cb)
-        if r != 2:
-            log("type SendInput -> %d/%d char=%r" % (r, 2, ch))
-        time.sleep(0.005)
 
 
 # ---------------- Floating bubble UI -----------------------------
@@ -1031,8 +890,7 @@ def main():
         recorder=audio_io.Recorder(log=log),
         transcriber=_transcriber,
         converter=converter,
-        paste=paste_text,
-        type_text=type_text,
+        deliver=delivery.Delivery(log=log).deliver,
         settings_getter=current_settings,
         log=log,
         bubble=bubble_mode,
@@ -1046,10 +904,10 @@ def main():
         now=time.monotonic,
         on_press=lambda: _session.start(),
         on_hold=lambda: bubble_mode("recording") if _session.recording else None,
-        on_release_stop=lambda: _session.stop_and_paste(),
+        on_release_stop=lambda: _session.stop_and_deliver(),
         on_tap_alone=lambda: _session.discard(),
         on_double_tap=_enter_locked,
-        on_locked_stop=lambda: _session.stop_and_paste(),
+        on_locked_stop=lambda: _session.stop_and_deliver(),
     )
 
     # floating status bubble (Wispr Flow style)

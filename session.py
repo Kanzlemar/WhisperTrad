@@ -1,8 +1,8 @@
-# session.py - the record->paste lifecycle behind a small interface.
+# session.py - the record->deliver lifecycle behind a small interface.
 #
-# Gesture events drive it: ``start()`` on press, ``stop_and_paste()`` at the
+# Gesture events drive it: ``start()`` on press, ``stop_and_deliver()`` at the
 # end of a hold (or a locked-mode stop), ``discard()`` for a stray tap. The
-# dependencies (recorder, transcriber, converter, paste, notifier) arrive as
+# dependencies (recorder, transcriber, converter, deliver, notifier) arrive as
 # injected adapters so the orchestration is unit-testable; the tough global
 # state it used to drag around now concentrates here.
 import threading
@@ -11,14 +11,13 @@ import settings as settings_mod
 
 
 class Session:
-    def __init__(self, recorder, transcriber, converter, paste, settings_getter,
+    def __init__(self, recorder, transcriber, converter, deliver, settings_getter,
                  log=None, bubble=None, hide_bubble=None, wav_scratch="",
-                 run_in_background=None, type_text=None):
+                 run_in_background=None):
         self._recorder = recorder
         self._transcriber = transcriber
         self._converter = converter
-        self._paste = paste
-        self._type_text = type_text
+        self._deliver = deliver
         self._get_settings = settings_getter
         self._log = log or (lambda msg: None)
         self._bubble = bubble or (lambda mode, text="", hold_s=0: None)
@@ -49,8 +48,8 @@ class Session:
         self._log("REC_START")
         return True
 
-    def stop_and_paste(self):
-        """Stop, transcribe, convert, and paste — one full dictation cycle."""
+    def stop_and_deliver(self):
+        """Stop, transcribe, convert, and deliver — one full dictation cycle."""
         if self.busy:
             return
         self.recording = False
@@ -73,9 +72,9 @@ class Session:
                     self._bubble("error", hold_s=2.5)
                     return
                 transcript = self._transcriber.transcribe(self._wav_scratch, cfg)
-                used = transcript.backend_label
+                backend = transcript.backend_label
                 self._log("transcribed backend=%s lang=%s text=[%s]"
-                          % (used, transcript.language, transcript.text))
+                          % (backend, transcript.language, transcript.text))
                 if not transcript.text:
                     self._bubble("error", hold_s=2.5)
                     return
@@ -83,18 +82,10 @@ class Session:
                 if settings_mod.should_convert(cfg, transcript.language or ""):
                     text = self._converter.convert(text)
                     self._log("converted=[" + text + "]")
-                if settings_mod.output_mode(cfg) == "type":
-                    # Type mode: strip newlines so typing can never trigger
-                    # Enter; paste mode leaves the text untouched.
-                    text = text.replace("\r", "").replace("\n", "")
-                    (self._type_text or self._paste)(text)
-                    self._log("typed")
-                    done_label = "已輸入"
-                else:
-                    self._paste(text)
-                    self._log("pasted")
-                    done_label = "已貼入"
-                self._bubble("done", text=done_label + " · " + used, hold_s=1.8)
+                used = self._deliver(text, settings_mod.delivery_mode(cfg))
+                self._log("delivered mode=%s" % used)
+                done_label = "已輸入" if used == "type" else "已貼入"
+                self._bubble("done", text=done_label + " · " + backend, hold_s=1.8)
             except Exception as e:
                 self._log("ERROR: " + repr(e))
                 self._bubble("error", hold_s=3)
