@@ -1,4 +1,4 @@
-# WhisperTrad Settings GUI (PySide6).
+# WhisperTrad Settings GUI (PySide6 + PyQt-Fluent-Widgets).
 # Reads and writes the shared settings file next to the app via the settings
 # module, so the running main app picks changes up by cold-read. Not imported
 # by the main app (which avoids the PySide6 dependency); run standalone, e.g.
@@ -7,20 +7,24 @@ import os
 import sys
 
 import audio_io
-import paths
 
 from settings import (
     DEFAULT_PRESET,
     DEFAULTS,
     LANGUAGES,
     VALID_MODEL_DEVICES,
+    VALID_UI_THEMES,
+    backend_label,
     bundled_preset_options,
     get_settings,
     preset_label,
     save_settings,
+    ui_accent,
+    ui_theme,
 )
 
-DEFAULT_PATH = paths.settings_file()
+DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "settings.json")
 
 # Qt.Key -> Windows virtual-key code for keys where the numeric values differ.
 _QT_KEY_TO_VK = {
@@ -39,8 +43,6 @@ _QT_KEY_TO_VK = {
 
 # Windows VK -> Qt::Key code: the inverse of _QT_KEY_TO_VK plus the modifier
 # keys. Used to render a stored VK back into a human name via QKeySequence.
-# Passing a raw VK straight to QKeySequence misreads it as a Qt/ASCII key
-# (e.g. VK_LWIN 0x5B renders as the left bracket '[').
 _VK_TO_QT_KEY = {vk: qt for qt, vk in _QT_KEY_TO_VK.items()}
 _VK_TO_QT_KEY.update({
     0x10: 0x01000020,  # VK_SHIFT   -> Qt.Key_Shift
@@ -66,15 +68,40 @@ _HOTKEY_FLAG_LABELS = {
     "win": "Win",
 }
 
-try:
-    from PySide6 import QtWidgets, QtCore, QtGui  # noqa: F401
-    _HAS_PYSIDE = True
-except Exception:  # pragma: no cover - environment without PySide6
-    _HAS_PYSIDE = False
-    QtWidgets = QtCore = QtGui = None
 
-if _HAS_PYSIDE:
-    class HotkeyCapture(QtWidgets.QPushButton):
+def _have_gui():
+    """True when PySide6 + qfluentwidgets are importable without error."""
+    try:
+        import PySide6  # noqa: F401
+        import qfluentwidgets  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+_HAS_GUI = _have_gui()
+
+
+if _HAS_GUI:
+    from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
+    from qfluentwidgets import (
+        ColorPickerButton,
+        ComboBox,
+        FluentIcon,
+        FluentWindow,
+        InfoBar,
+        InfoBarPosition,
+        NavigationItemPosition,
+        PrimaryPushButton,
+        PushButton,
+        SwitchButton,
+        StrongBodyLabel,
+        Theme,
+        setTheme,
+        setThemeColor,
+    )
+
+    class HotkeyCapture(PrimaryPushButton):
         """A capture-style field: click, then press the new key combo."""
 
         def __init__(self, parent=None):
@@ -98,7 +125,7 @@ if _HAS_PYSIDE:
             from PySide6.QtGui import QKeySequence
             vk = self._combo["vk"]
             if not vk:
-                self.setText("Click and press combo")
+                self.setText("㩒入新組合...")
                 return
             parts = [label for flag, label in _HOTKEY_FLAG_LABELS.items()
                      if self._combo[flag]]
@@ -114,7 +141,7 @@ if _HAS_PYSIDE:
             self._capturing = True
             self._mod_keys = []     # distinct modifier keys pressed (in order)
             self._down = set()      # which modifier keys are currently held
-            self.setText("Press new combo...")
+            self.setText("㩒新組合...")
 
         def _modifier_vk(self, key):
             from PySide6.QtCore import Qt
@@ -175,111 +202,397 @@ if _HAS_PYSIDE:
             flags[self._modifier_vk(base_key)[1]] = True
             self._finish({"vk": vk, **flags})
 
-    class SettingsWindow(QtWidgets.QMainWindow):
+    class _Page(QtWidgets.QWidget):
+        """Base page: a scrollable card stack with a Cantonese title."""
+
+        def __init__(self, title, win, parent=None):
+            super().__init__(parent)
+            self.win = win
+            self.setObjectName(type(self).__name__)
+            from qfluentwidgets import CardWidget, SubtitleLabel
+            self._root = QtWidgets.QVBoxLayout(self)
+            self._root.addWidget(SubtitleLabel(title))
+            self._card = CardWidget(self)
+            self._form = QtWidgets.QGridLayout(self._card)
+            self._card.setLayout(self._form)
+
+        def add_row(self, label_text, widget, row=None, hint=None):
+            """Add a labelled row; `hint` renders as a small caption below it.
+
+            ``hint`` may be text (rendered as a CaptionLabel) or an existing
+            QWidget (added as-is, for live state labels).
+            """
+            label = QtWidgets.QLabel(label_text)
+            if row is None:
+                row = self._form.rowCount() // 2
+            r = row * 2
+            self._form.addWidget(label, r, 0)
+            self._form.addWidget(widget, r, 1)
+            if hint:
+                from qfluentwidgets import CaptionLabel
+                cap = (hint if isinstance(hint, QtWidgets.QWidget)
+                       else CaptionLabel(hint))
+                self._form.addWidget(cap, r + 1, 0, 1, 2)
+
+    class _GeneralPage(_Page):
+        def __init__(self, win):
+            super().__init__("一般", win)
+            import autostart
+            self.autostart = SwitchButton()
+            self.autostart.setChecked(autostart.is_enabled())
+            self.add_row("開機自啟動", self.autostart, row=0,
+                         hint="登入 Windows 時自動開 WhisperTrad")
+            self._root.addWidget(self._card)
+
+            self.save_button = PrimaryPushButton("儲存")
+            self.save_button.clicked.connect(win.save)
+            self._root.addWidget(self.save_button)
+            self._root.addStretch(1)
+
+    class _RecordingPage(_Page):
+        def __init__(self, win):
+            super().__init__("錄音", win)
+            from qfluentwidgets import CaptionLabel
+            self.device = ComboBox()
+            self.device.addItems(win._device_names())
+            wanted = win.cfg["recording"]["device"]
+            idx = 0 if wanted in ("default", "") else self.device.findText(wanted)
+            self.device.setCurrentIndex(idx if idx >= 0 else 0)
+            self.add_row("錄音裝置", self.device, row=0,
+                         hint="揀收邊度嚟嘅聲")
+            self.test_mic_button = PrimaryPushButton("試咪")
+            self.test_mic_button.clicked.connect(win.test_mic)
+            self.test_status = CaptionLabel("㩒一下「試咪」：錄 3 秒再播返出嚟")
+            self.test_status.setObjectName("MicTestStatus")
+            self.add_row("Mic 測試", self.test_mic_button, row=1,
+                         hint=self.test_status)
+            self.meter = QtWidgets.QProgressBar()
+            self.meter.setRange(0, 100)
+            self.meter.setValue(0)
+            self.add_row("音量", self.meter, row=2,
+                         hint="試咪時嘅輸入音量")
+            self._root.addWidget(self._card)
+            self._root.addStretch(1)
+
+        def _test_state(self, state):
+            """Drive the mic-test indicator: idle | recording | playing | done."""
+            if state == "idle":
+                self.test_mic_button.setText("試咪")
+                self.test_mic_button.setEnabled(True)
+                self.test_status.setText("㩒一下「試咪」：錄 3 秒再播返出嚟")
+                self.test_status.setStyleSheet("color: #7a7a7a;")
+            elif state == "recording":
+                self.test_mic_button.setText("錄緊…")
+                self.test_mic_button.setEnabled(False)
+                self.test_status.setText("● 錄緊「{meter}」── 講啲嘢，睇下個音量表".format(
+                    meter=self.device.currentText() or "default"))
+                self.test_status.setStyleSheet("color: #d43333;")
+            elif state == "playing":
+                self.test_mic_button.setText("播緊…")
+                self.test_mic_button.setEnabled(False)
+                self.test_status.setText("▶ 播返出嚟，聽下有冇聲")
+                self.test_status.setStyleSheet("color: #0078d4;")
+            elif state == "done":
+                self.test_mic_button.setText("試咪")
+                self.test_mic_button.setEnabled(True)
+                self.test_status.setText("✔ 玩完 ── 想再試就㩒多次")
+                self.test_status.setStyleSheet("color: #16a34a;")
+
+    class _HotkeyPage(_Page):
+        def __init__(self, win):
+            super().__init__("熱鍵", win)
+            self.hotkey = HotkeyCapture()
+            self.hotkey.set_combo(win.cfg["hotkey"])
+            self.add_row("聽寫熱鍵", self.hotkey, row=0,
+                         hint="㩒入去再㩒新組合")
+            self._root.addWidget(self._card)
+            self._root.addStretch(1)
+
+    class _LanguagePage(_Page):
+        def __init__(self, win):
+            super().__init__("語言", win)
+            self.language = ComboBox()
+            self.language.addItems(list(LANGUAGES))
+            self.language.setCurrentText(win.cfg["language"])
+            self.add_row("語言", self.language, row=0,
+                         hint="auto = 自動偵測")
+
+            self.trad = SwitchButton()
+            self.trad.setChecked(win.cfg["convert_to_traditional"])
+            self.add_row("簡體 → 香港繁體", self.trad, row=1,
+                         hint="開咗就轉做香港繁體")
+
+            self.output = ComboBox()
+            self.output.addItem("貼上 (Ctrl+V)", userData="paste")
+            self.output.addItem("逐字打字", userData="type")
+            self.output.setCurrentIndex(
+                0 if win.cfg.get("delivery_mode", "paste") == "paste" else 1)
+            self.add_row("輸出方式", self.output, row=2,
+                         hint="貼上最快；逐字打字畀某啲 game")
+            self._root.addWidget(self._card)
+            self._root.addStretch(1)
+
+    class _ModelPage(_Page):
+        def __init__(self, win):
+            super().__init__("模型", win)
+            self.model = ComboBox()
+            opts = bundled_preset_options()
+            for preset_id in opts:
+                self.model.addItem(preset_label(preset_id), userData=preset_id)
+            current_preset = win.cfg["model"].get("preset", DEFAULT_PRESET)
+            if current_preset in opts:
+                self.model.setCurrentIndex(opts.index(current_preset))
+            elif current_preset == "auto":
+                self.model.addItem("Auto (legacy)", userData="auto")
+                self.model.setCurrentIndex(self.model.count() - 1)
+            self.add_row("模型", self.model, row=0,
+                         hint="喺度揀聽寫模型")
+
+            self.compute = ComboBox()
+            self.compute.addItems(list(VALID_MODEL_DEVICES))
+            self.compute.setCurrentText(win.cfg["model"]["device"])
+            self.add_row("運算裝置", self.compute, row=1,
+                         hint="cuda = 用顯示卡加速")
+            self._root.addWidget(self._card)
+
+            self.status_label = StrongBodyLabel(backend_label(win.cfg))
+            from qfluentwidgets import BodyLabel, CaptionLabel
+            self._root.addWidget(BodyLabel("而家嘅模型"))
+            self._root.addWidget(self.status_label)
+            self._root.addWidget(CaptionLabel("模型改動下次聽寫起生效"))
+            self._root.addStretch(1)
+
+    class _AppearancePage(_Page):
+        def __init__(self, win):
+            super().__init__("外觀", win)
+            self.theme = ComboBox()
+            self.theme.addItems(list(VALID_UI_THEMES))
+            self.theme.setCurrentText(ui_theme(win.cfg))
+            self.add_row("主題", self.theme, row=0,
+                         hint="system = 跟 Windows 主題")
+
+            self.accent_button = ColorPickerButton(
+                QtGui.QColor(ui_accent(win.cfg)), "強調色")
+            self.add_row("", self.accent_button, row=1,
+                         hint="揀一個 accent 色")
+            self._root.addWidget(self._card)
+            self._root.addStretch(1)
+
+    class SettingsWindow(FluentWindow):
+        """Fluent sidebar settings window, six pages, Cantonese labels."""
+
         def __init__(self, cfg_path):
             super().__init__()
             self.cfg_path = cfg_path
             self.cfg = get_settings(cfg_path)
-            self.setWindowTitle("WhisperTrad Settings")
-            self.resize(480, 560)
+            self._apply_theme_policy()
+            self.setWindowTitle("WhisperTrad 設定")
+            self.resize(760, 560)
             self._build()
+
+        def _apply_theme_policy(self):
+            """Apply the persisted theme + accent before any page appears."""
+            if ui_theme(self.cfg) == "light":
+                setTheme(Theme.LIGHT)
+            elif ui_theme(self.cfg) == "dark":
+                setTheme(Theme.DARK)
+            setThemeColor(ui_accent(self.cfg))
 
         def _device_names(self):
             names = [d["name"] for d in audio_io.list_input_devices()]
-            return ["default"] + names
+            # One physical mic appears once per host API (MME/DirectSound/
+            # WASAPI/WDM-KS); show unique names. resolve_device picks the
+            # WASAPI variant when a name matches several, so order here just
+            # needs to be stable, not authoritative.
+            seen = set()
+            uniq = []
+            for name in names:
+                if name not in seen:
+                    seen.add(name)
+                    uniq.append(name)
+            return ["default"] + uniq
 
         def _build(self):
-            from PySide6.QtWidgets import (
-                QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel,
-                QPushButton, QVBoxLayout, QWidget,
-            )
-            central = QWidget()
-            root = QVBoxLayout(central)
+            self.general_page = _GeneralPage(self)
+            self.recording_page = _RecordingPage(self)
+            self.hotkey_page = _HotkeyPage(self)
+            self.language_page = _LanguagePage(self)
+            self.model_page = _ModelPage(self)
+            self.appearance_page = _AppearancePage(self)
 
-            # Recording
-            group = QGroupBox("Recording")
-            form = QFormLayout(group)
-            self.rec_device = QComboBox()
-            self.rec_device.addItems(self._device_names())
-            wanted = self.cfg["recording"]["device"]
-            idx = 0 if wanted in ("default", "") else self.rec_device.findText(wanted)
-            self.rec_device.setCurrentIndex(idx if idx >= 0 else 0)
-            form.addRow("Device", self.rec_device)
-            root.addWidget(group)
-
-            # Hotkey
-            group = QGroupBox("Hotkey")
-            hbox = QVBoxLayout(group)
-            self.hotkey = HotkeyCapture()
-            self.hotkey.set_combo(self.cfg["hotkey"])
-            hbox.addWidget(self.hotkey)
-            root.addWidget(group)
-
-            # Language
-            group = QGroupBox("Language")
-            form = QFormLayout(group)
-            self.language = QComboBox()
-            self.language.addItems(list(LANGUAGES))
-            self.language.setCurrentText(self.cfg["language"])
-            form.addRow("Language", self.language)
-            self.trad = QCheckBox("Convert Simplified -> Traditional Hong Kong")
-            self.trad.setChecked(self.cfg["convert_to_traditional"])
-            form.addRow("", self.trad)
-            self.output = QComboBox()
-            self.output.addItem("Paste (Ctrl+V)", "paste")
-            self.output.addItem("Type (per-char)", "type")
-            self.output.setCurrentIndex(
-                0 if self.cfg.get("delivery_mode", "paste") == "paste" else 1)
-            form.addRow("Output", self.output)
-            root.addWidget(group)
-
-            # Model
-            group = QGroupBox("Model")
-            form = QFormLayout(group)
-            self.model = QComboBox()
-            opts = bundled_preset_options()
-            for preset_id in opts:
-                self.model.addItem(preset_label(preset_id), preset_id)
-            current_preset = self.cfg["model"].get("preset", DEFAULT_PRESET)
-            if current_preset in opts:
-                self.model.setCurrentIndex(opts.index(current_preset))
-            elif current_preset == "auto":
-                self.model.addItem("Auto (legacy)", "auto")
-                self.model.setCurrentIndex(self.model.count() - 1)
-            form.addRow("Model", self.model)
-            self.compute = QComboBox()
-            self.compute.addItems(list(VALID_MODEL_DEVICES))
-            self.compute.setCurrentText(self.cfg["model"]["device"])
-            form.addRow("Compute", self.compute)
-            root.addWidget(group)
-
-            # Save / note
-            self.note = QLabel("")
-            self.note.setWordWrap(True)
-            root.addWidget(self.note)
-            save = QPushButton("Save")
-            save.clicked.connect(self.save)
-            root.addWidget(save)
-            self.setCentralWidget(central)
+            self.addSubInterface(self.general_page, FluentIcon.HOME, "一般")
+            self.addSubInterface(self.recording_page, FluentIcon.MICROPHONE, "錄音")
+            self.addSubInterface(self.hotkey_page, FluentIcon.SETTING, "熱鍵")
+            self.addSubInterface(self.language_page, FluentIcon.LANGUAGE, "語言")
+            self.addSubInterface(self.model_page, FluentIcon.ROBOT, "模型")
+            self.addSubInterface(self.appearance_page, FluentIcon.PALETTE, "外觀",
+                                 position=NavigationItemPosition.BOTTOM)
 
         def save(self):
             cfg = get_settings(self.cfg_path)  # reload, preserve unknown keys
-            cfg["recording"]["device"] = self.rec_device.currentText()
-            cfg["hotkey"] = self.hotkey.combo()
-            cfg["language"] = self.language.currentText()
-            cfg["convert_to_traditional"] = self.trad.isChecked()
-            cfg["delivery_mode"] = self.output.currentData()
-            cfg["model"]["preset"] = self.model.itemData(self.model.currentIndex())
-            cfg["model"]["device"] = self.compute.currentText()
+            cfg["recording"]["device"] = self.recording_page.device.currentText()
+            cfg["hotkey"] = self.hotkey_page.hotkey.combo()
+            cfg["language"] = self.language_page.language.currentText()
+            cfg["convert_to_traditional"] = self.language_page.trad.isChecked()
+            cfg["delivery_mode"] = self.language_page.output.currentData()
+            cfg["model"]["preset"] = self.model_page.model.itemData(
+                self.model_page.model.currentIndex())
+            cfg["model"]["device"] = self.model_page.compute.currentText()
+            cfg["ui"]["theme"] = self.appearance_page.theme.currentText()
+            cfg["ui"]["accent"] = self.appearance_page.accent_button.color.name().upper()
             save_settings(self.cfg_path, cfg)
-            self.note.setText("Saved. Model change applies from your next dictation.")
-            self.note.setStyleSheet("color: green;")
+            self.cfg = cfg
+            self._apply_theme_policy()
+            InfoBar.success(
+                "已儲存", "模型改動下次聽寫起生效。",
+                parent=self, position=InfoBarPosition.TOP)
+
+        def test_mic(self):
+            """Record ~3s through the selected device; live metre; play back."""
+            try:
+                page = self.recording_page
+                page._test_state("recording")
+                process = _MicTest(
+                    page.device.currentText(),
+                    page.meter,
+                    parent=self)
+                process.signals.state.connect(page._test_state)
+                process.signals.error.connect(self._mic_test_error)
+                self._mic_process = process
+                process.start()
+            except Exception as e:
+                InfoBar.error(
+                    "試咪失敗", repr(e), parent=self,
+                    position=InfoBarPosition.TOP)
+
+        def _mic_test_error(self, msg):
+            self.recording_page._test_state("idle")
+            InfoBar.error(
+                "試咪失敗", msg, parent=self,
+                position=InfoBarPosition.TOP)
+
+    class _MicSignals(QtCore.QObject):
+        """Thread->GUI signal carrier for the mic test.
+
+        The mic test runs on a plain ``threading.Thread`` with no Qt event
+        loop, so ``QTimer.singleShot``/direct callback calls from that thread
+        are silently lost. Emitting a Qt signal with a queued connection (the
+        default for cross-thread receivers) delivers to the main loop instead.
+        """
+
+        meter = QtCore.Signal(float)   # RMS-derived level 0..100
+        state = QtCore.Signal(str)     # recording | playing | done | idle
+        error = QtCore.Signal(str)     # human-readable failure message
+
+    class _MicTest:
+        """A self-contained 3s mic test: capture, metre, play back.
+
+        Pulls its device/sample-rate knowledge from the audio backend, drives a
+        QProgressBar from captured RMS, then plays the take back through the
+        system default output. Injectable hook points keep the logic testable
+        without a sound card.
+        """
+
+        DURATION = 3.0
+
+        def __init__(self, device, meter=None, parent=None, sleep=None,
+                     open_stream=None, play=None, signals=None):
+            self.device = device
+            self.meter = meter
+            self._sleep = sleep
+            self._open_stream = open_stream or self._default_open_stream
+            self._play = play or self._default_play
+            self.signals = signals or _MicSignals()
+            if meter is not None:
+                self.signals.meter.connect(meter.setValue)
+
+        @staticmethod
+        def _default_open_stream(device, samplerate):
+            import sounddevice as sd
+            from audio_io import resolve_device
+            idx = resolve_device(device)  # None = system default
+            return sd.InputStream(device=idx, samplerate=samplerate,
+                                  channels=1, dtype="float32")
+
+        @staticmethod
+        def _default_play(audio, samplerate):
+            import sounddevice as sd
+            sd.play(audio, samplerate)
+
+        def start(self):
+            import threading
+            t = threading.Thread(target=self._run, daemon=True)
+            t.start()
+
+        def _run(self):
+            import numpy as np
+            from audio_io import Resampler, resolve_device
+            device = None if self.device in ("default", "") else self.device
+            chans = []
+            rate = 16000
+            resampler = None
+            stream = None
+            try:
+                try:
+                    stream = self._open_stream(device, rate)
+                except Exception:
+                    # WASAPI passes through only the native rate, so a 16 kHz
+                    # request is rejected; reopen at the device's native rate
+                    # and resample down in-process (mirrors Recorder.start).
+                    idx = resolve_device(device)
+                    if idx is None:
+                        raise
+                    import sounddevice as sd
+                    native = int(sd.query_devices()[idx]["default_samplerate"])
+                    stream = self._open_stream(device, native)
+                    resampler = Resampler(native, rate)
+                stream.start()
+                self.signals.state.emit("recording")
+                frames = int(rate * self.DURATION)
+                collected = 0
+                while collected < frames:
+                    window = 128
+                    chunk, status = stream.read(window)
+                    if chunk is None or chunk.size == 0:
+                        break
+                    if resampler is not None:
+                        chunk = resampler.process(chunk).astype(np.float32)
+                    chans.append(chunk)
+                    collected += len(chunk)
+                    rms = float(np.sqrt(np.mean(chunk ** 2))) if chunk.size else 0.0
+                    pct = min(100.0, (rms / 0.25) * 100.0)
+                    self.signals.meter.emit(pct)
+                    if self._sleep is not None:
+                        self._sleep(window / rate)
+                stream.stop()
+            except Exception as e:
+                self.signals.meter.emit(0.0)
+                self.signals.state.emit("idle")
+                self.signals.error.emit(str(e))
+                return
+            finally:
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+            audio = np.concatenate(chans).flatten() if chans else np.zeros(0, dtype="float32")
+            if audio.size == 0:
+                self.signals.state.emit("done")
+                return
+            self.signals.state.emit("playing")
+            self._play(audio, rate)
+            import time as _time
+            _time.sleep(1.2)  # let the short take finish playing, then done
+            self.signals.state.emit("done")
 
 
 def main(argv=None, cfg_path=None):
-    if not _HAS_PYSIDE:
-        print("PySide6 is required: pip install PySide6")
+    if not _HAS_GUI:
+        print("PySide6 + PyQt-Fluent-Widgets required: "
+              "pip install PySide6-Fluent-Widgets")
         return 1
+    from PySide6 import QtWidgets
     app = QtWidgets.QApplication(sys.argv if argv is None else argv)
     cfg_path = cfg_path or (sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PATH)
     win = SettingsWindow(cfg_path)

@@ -30,6 +30,10 @@ DEFAULTS = {
         "device": "cuda",        # cuda | cpu
         "compute_type": "float16",
     },
+    "ui": {
+        "theme": "system",       # system | light | dark
+        "accent": "#22D2FF",     # Windows accent / GUI accent colour
+    },
 }
 
 VALID_MODEL_SIZES = ("tiny", "base", "small", "medium")
@@ -37,6 +41,8 @@ VALID_MODEL_DEVICES = ("cuda", "cpu")
 VALID_MODEL_BACKENDS = ("whisper", "funasr", "auto")
 DELIVERY_MODES = ("paste", "type")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
+VALID_UI_THEMES = ("system", "light", "dark")
+BRAND_ACCENT = "#22D2FF"
 _HOTKEY_FLAGS = ("ctrl", "alt", "shift", "win")
 
 DEFAULT_PRESET = "whisper-large-v2-cantonese"
@@ -116,6 +122,7 @@ def _validate(cfg, raw_model=None):
     _validate_recording(cfg)
     _validate_model(cfg, raw=raw_model)
     _validate_hotkey(cfg)
+    _validate_ui(cfg)
     if cfg["language"] not in LANGUAGES:
         cfg["language"] = DEFAULTS["language"]
     if not isinstance(cfg.get("convert_to_traditional"), bool):
@@ -203,6 +210,14 @@ def _validate_hotkey(cfg):
         hk["vk"] = DEFAULTS["hotkey"]["vk"]
 
 
+def _validate_ui(cfg):
+    ui = cfg.setdefault("ui", {})
+    if ui.get("theme") not in VALID_UI_THEMES:
+        ui["theme"] = DEFAULTS["ui"]["theme"]
+    if not isinstance(ui.get("accent"), str) or not ui["accent"].startswith("#"):
+        ui["accent"] = DEFAULTS["ui"]["accent"]
+
+
 def get_settings(cfg_path):
     """Load and return the validated settings for path."""
     return load_settings(cfg_path)
@@ -223,6 +238,22 @@ def delivery_mode(cfg):
     if mode not in DELIVERY_MODES:
         mode = DEFAULTS["delivery_mode"]
     return mode
+
+
+def ui_theme(cfg):
+    """Return the validated GUI theme ('system' | 'light' | 'dark')."""
+    theme = cfg.get("ui", {}).get("theme", DEFAULTS["ui"]["theme"])
+    if theme not in VALID_UI_THEMES:
+        theme = DEFAULTS["ui"]["theme"]
+    return theme
+
+
+def ui_accent(cfg):
+    """Return the validated GUI accent colour ('#RRGGBB')."""
+    accent = cfg.get("ui", {}).get("accent", DEFAULTS["ui"]["accent"])
+    if not isinstance(accent, str) or not accent.startswith("#"):
+        accent = DEFAULTS["ui"]["accent"]
+    return accent
 
 
 def model_params(cfg):
@@ -303,6 +334,23 @@ def engine_fallback_source():
 def preset_label(preset):
     """Friendly display name for a preset id (falls back to the id itself)."""
     return PRESET_LABELS.get(preset, preset)
+
+
+def backend_label(cfg):
+    """Human-readable current-model string for the GUI (no transcriber import).
+
+    Mirrors ``Transcriber.backend_detail`` so the settings window can show the
+    active preset/device/compute type without importing model-loading code.
+    """
+    preset = cfg["model"].get("preset", DEFAULT_PRESET)
+    engine, source, device, compute_type = preset_params(cfg)
+    if engine == "funasr":
+        return "SenseVoiceSmall (%s %s)" % (device, compute_type)
+    if engine == "auto":
+        return "Auto · SenseVoiceSmall + faster-whisper (%s %s)" % (device, compute_type)
+    label = preset_label(preset)
+    local = " · local" if isinstance(source, str) and os.path.isabs(source) else ""
+    return "%s (%s %s%s)" % (label, device, compute_type, local)
 
 
 def preset_for_source(source):

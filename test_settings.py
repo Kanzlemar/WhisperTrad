@@ -12,6 +12,7 @@ from settings import (
     PRESETS,
     PRESET_OPTIONS,
     bundled_preset_options,
+    backend_label,
     delivery_mode,
     engine_fallback_source,
     get_settings,
@@ -25,6 +26,8 @@ from settings import (
     save_settings,
     settings_path,
     should_convert,
+    ui_accent,
+    ui_theme,
 )
 
 
@@ -358,6 +361,83 @@ class RoutingHelpersTest(unittest.TestCase):
         cfg["hotkey"]["alt"] = False
         pressed = {"ctrl": True, "alt": True, "shift": False, "win": True}
         self.assertFalse(hotkey_match(cfg["hotkey"], pressed, 91))
+
+
+class UiSectionTest(unittest.TestCase):
+    def test_default_ui_section(self):
+        """The ui section must default to system theme + the bubble accent."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "nope.json"))
+        self.assertEqual(cfg["ui"]["theme"], "system")
+        self.assertEqual(cfg["ui"]["accent"], "#22D2FF")
+        self.assertIn("ui", DEFAULTS)
+
+    def test_theme_round_trips(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            original = copy.deepcopy(DEFAULTS)
+            original["ui"]["theme"] = "dark"
+            original["ui"]["accent"] = "#123456"
+            save_settings(p, original)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["ui"]["theme"], "dark")
+        self.assertEqual(cfg["ui"]["accent"], "#123456")
+
+    def test_invalid_theme_falls_back_to_system(self):
+        """An unknown theme must silently fall back to system."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"ui": {"theme": "sepia"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["ui"]["theme"], "system")
+        self.assertEqual(cfg["ui"]["accent"], "#22D2FF")
+
+    def test_invalid_accent_falls_back_to_brand_accent(self):
+        """A malformed accent colour must fall back to the default accent."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"ui": {"theme": "light", "accent": "blue"}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["ui"]["theme"], "light")
+        self.assertEqual(cfg["ui"]["accent"], "#22D2FF")
+
+    def test_ui_helpers_validate_theme_and_accent(self):
+        """ui_theme/ui_accent must validate defensively like delivery_mode."""
+        cfg = copy.deepcopy(DEFAULTS)
+        self.assertEqual(ui_theme(cfg), "system")
+        self.assertEqual(ui_accent(cfg), "#22D2FF")
+        cfg["ui"]["theme"] = "bonk"
+        cfg["ui"]["accent"] = "nope"
+        self.assertEqual(ui_theme(cfg), "system")
+        self.assertEqual(ui_accent(cfg), "#22D2FF")
+
+
+class BackendLabelTest(unittest.TestCase):
+    def test_funasr_label(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "sensevoice"
+        self.assertEqual(backend_label(cfg), "SenseVoiceSmall (cuda float16)")
+
+    def test_whisper_hf_label(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "whisper-turbo"
+        self.assertEqual(backend_label(cfg),
+                         "Whisper large-v3-turbo (cuda float16)")
+
+    def test_whisper_local_label_marks_local(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "whisper-large-v2-cantonese"
+        label = backend_label(cfg)
+        self.assertIn("Whisper large-v2 (Cantonese)", label)
+        self.assertIn("· local", label)
+
+    def test_auto_label(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "auto"
+        label = backend_label(cfg)
+        self.assertTrue(label.startswith("Auto · SenseVoiceSmall"))
 
 
 class SettingsPathTest(unittest.TestCase):
