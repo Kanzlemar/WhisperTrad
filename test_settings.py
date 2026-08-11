@@ -19,6 +19,7 @@ from settings import (
     hotkey_match,
     load_settings,
     model_params,
+    preset_options_for,
     preset_params,
     preset_for_source,
     recording_params,
@@ -438,6 +439,83 @@ class BackendLabelTest(unittest.TestCase):
         cfg["model"]["preset"] = "auto"
         label = backend_label(cfg)
         self.assertTrue(label.startswith("Auto · SenseVoiceSmall"))
+
+
+class InstalledRegistryTest(unittest.TestCase):
+    def test_installed_defaults_to_empty(self):
+        """A fresh config carries an empty model.installed registry."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "nope.json"))
+        self.assertEqual(cfg["model"]["installed"], [])
+
+    def test_installed_round_trips(self):
+        """Registry entries survive save -> load unchanged."""
+        entry = {
+            "id": "demo-model", "engine": "whisper", "repo": "me/demo",
+            "source_dir": "C:/models/demo", "languages": ["ja"],
+            "size_bytes": 123, "builtin": False, "label": "Demo model",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["model"]["installed"] = [entry]
+            save_settings(p, cfg)
+            loaded = load_settings(p)
+        self.assertEqual(loaded["model"]["installed"], [entry])
+
+    def test_malformed_entries_are_dropped(self):
+        """Non-dict / malformed registry entries must not crash loading."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"installed": ["nope", {"id": "ok"}]}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["installed"], [])
+
+    def test_installed_preset_resolves_engine_and_source(self):
+        """preset_params must resolve an installed: preset via the registry."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["installed"] = [{
+            "id": "custom-ja", "engine": "whisper", "repo": "me/ja",
+            "source_dir": "C:\\models\\custom-ja", "languages": ["ja"],
+            "size_bytes": 100, "builtin": False, "label": "Custom JA",
+        }]
+        cfg["model"]["preset"] = "installed:custom-ja"
+        engine, source, device, compute_type = preset_params(cfg)
+        self.assertEqual((engine, source), ("whisper", "C:\\models\\custom-ja"))
+        self.assertEqual((device, compute_type), ("cuda", "float16"))
+
+    def test_preset_options_include_non_builtin_installed(self):
+        """The GUI dropdown list = bundled options + installed (non-builtin)."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["installed"] = [
+            {"id": "custom-ja", "engine": "whisper", "repo": "me/ja",
+             "source_dir": "C:/x", "languages": ["ja"], "size_bytes": 1,
+             "builtin": False, "label": "Custom JA"},
+            {"id": "whisper-large-v2-cantonese", "engine": "whisper",
+             "repo": "simonl0909/x", "source_dir": "C:/y", "languages": [],
+             "size_bytes": 1, "builtin": True, "label": "A"},
+        ]
+        opts = preset_options_for(cfg, frozen=False)
+        self.assertIn("installed:custom-ja", opts)
+        # adopted builtins already appear under their bundle preset id
+        self.assertNotIn("installed:whisper-large-v2-cantonese", opts)
+        self.assertIn("whisper-large-v2-cantonese", opts)
+
+    def test_missing_installed_source_falls_back_gracefully(self):
+        """An installed preset whose dir vanished resolves like a missing local
+        checkpoint (bundled fallback), not a crash."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["installed"] = [{
+            "id": "gone", "engine": "whisper", "repo": "me/gone",
+            "source_dir": os.path.join("Z:", os.sep, "gone"), "languages": [],
+            "size_bytes": 1, "builtin": False, "label": "Gone",
+        }]
+        cfg["model"]["preset"] = "installed:gone"
+        engine, source, device, compute_type = preset_params(cfg)
+        self.assertEqual(engine, "whisper")
+        self.assertEqual(resolve_whisper_source(source),
+                         PRESETS["whisper-small-cantonese"]["source"])
 
 
 class SettingsPathTest(unittest.TestCase):

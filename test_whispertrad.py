@@ -55,7 +55,8 @@ class BubbleDpiTests(unittest.TestCase):
         a.destroy()
 
         from PySide6 import QtWidgets
-        QtWidgets.QApplication(sys.argv)
+        if QtWidgets.QApplication.instance() is None:
+            QtWidgets.QApplication(sys.argv)
 
         b = whispertrad.Bubble(font_size=11)
         after = (b.BODY, b.ICON, b.font_size)

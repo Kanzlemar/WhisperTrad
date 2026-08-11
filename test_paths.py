@@ -17,6 +17,7 @@ class PathResolutionTest(unittest.TestCase):
         self.assertEqual(p.wav_scratch, os.path.join(fake, "_tmp.wav"))
         self.assertEqual(p.log_path, os.path.join(fake, "app.log"))
         self.assertEqual(p.models_dir, os.path.join(fake, ".models"))
+        self.assertEqual(p.user_models_dir, os.path.join(fake, ".models"))
 
     def test_convenience_functions_use_default_root(self):
         """The module-level helpers resolve against the same default root."""
@@ -66,6 +67,13 @@ class PathResolutionTest(unittest.TestCase):
         self.assertEqual(p.wav_scratch, os.path.join(exe_dir, "_tmp.wav"))
         self.assertEqual(p.log_path, os.path.join(exe_dir, "app.log"))
         self.assertEqual(p.models_dir, os.path.join(meipass, "model"))
+        self.assertEqual(p.user_models_dir, os.path.join(exe_dir, "models"))
+
+    def test_user_models_dir_is_bundle_root_in_dev(self):
+        """In dev the writable models dir IS the bundle models dir (.models)."""
+        fake = os.path.join("C:", os.sep, "whispertrad")
+        self.assertEqual(paths.resolve_paths(root_dir=fake, frozen=False).models_dir,
+                         paths.resolve_paths(root_dir=fake, frozen=False).user_models_dir)
 
     def test_frozen_flag_is_forced_off_in_dev(self):
         """Even with sys.frozen set, forcing frozen=False keeps the dev root."""

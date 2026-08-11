@@ -5,8 +5,11 @@
 #   python settings_gui.py [path-to-settings.json]
 import os
 import sys
+import threading
 
 import audio_io
+import model_hub
+import model_manager as mm
 
 from settings import (
     DEFAULT_PRESET,
@@ -15,9 +18,9 @@ from settings import (
     VALID_MODEL_DEVICES,
     VALID_UI_THEMES,
     backend_label,
-    bundled_preset_options,
     get_settings,
     preset_label,
+    preset_options_for,
     save_settings,
     ui_accent,
     ui_theme,
@@ -336,9 +339,10 @@ if _HAS_GUI:
         def __init__(self, win):
             super().__init__("模型", win)
             self.model = ComboBox()
-            opts = bundled_preset_options()
+            opts = preset_options_for(win.cfg)
             for preset_id in opts:
-                self.model.addItem(preset_label(preset_id), userData=preset_id)
+                self.model.addItem(preset_label(preset_id, win.cfg),
+                                   userData=preset_id)
             current_preset = win.cfg["model"].get("preset", DEFAULT_PRESET)
             if current_preset in opts:
                 self.model.setCurrentIndex(opts.index(current_preset))
@@ -384,7 +388,11 @@ if _HAS_GUI:
         def __init__(self, cfg_path):
             super().__init__()
             self.cfg_path = cfg_path
-            self.cfg = get_settings(cfg_path)
+            cfg = get_settings(cfg_path)
+            adopted = mm.adopt_builtins(cfg)
+            if adopted["model"]["installed"] != cfg["model"]["installed"]:
+                save_settings(cfg_path, adopted)
+            self.cfg = adopted
             self._apply_theme_policy()
             self.setWindowTitle("WhisperTrad 設定")
             self.resize(760, 560)
@@ -418,6 +426,7 @@ if _HAS_GUI:
             self.hotkey_page = _HotkeyPage(self)
             self.language_page = _LanguagePage(self)
             self.model_page = _ModelPage(self)
+            self.models_page = _ModelManagerPage(self)
             self.appearance_page = _AppearancePage(self)
 
             self.addSubInterface(self.general_page, FluentIcon.HOME, "一般")
@@ -425,8 +434,14 @@ if _HAS_GUI:
             self.addSubInterface(self.hotkey_page, FluentIcon.SETTING, "熱鍵")
             self.addSubInterface(self.language_page, FluentIcon.LANGUAGE, "語言")
             self.addSubInterface(self.model_page, FluentIcon.ROBOT, "模型")
+            self.addSubInterface(self.models_page, FluentIcon.DOWNLOAD, "模型管理")
             self.addSubInterface(self.appearance_page, FluentIcon.PALETTE, "外觀",
                                  position=NavigationItemPosition.BOTTOM)
+
+        def apply_cfg(self, cfg):
+            """Persist a cfg mutated by a background worker (model installs)."""
+            save_settings(self.cfg_path, cfg)
+            self.cfg = cfg
 
         def save(self):
             cfg = get_settings(self.cfg_path)  # reload, preserve unknown keys
@@ -585,6 +600,323 @@ if _HAS_GUI:
             import time as _time
             _time.sleep(1.2)  # let the short take finish playing, then done
             self.signals.state.emit("done")
+
+
+    class _ModelInstallSignals(QtCore.QObject):
+        """Thread->GUI signal carrier for model downloads.
+
+        The install runs on a plain ``threading.Thread``; Qt's queued
+        connection (the cross-thread default) delivers these to the main loop,
+        mirroring :class:`_MicSignals`.
+        """
+
+        progress = QtCore.Signal(int, int, str)  # done, total, status
+        done = QtCore.Signal(dict)               # fully merged cfg
+        error = QtCore.Signal(str)               # human-readable failure
+        cancelled = QtCore.Signal()              # user aborted a download
+
+    class _ModelInstall:
+        """Runs model_manager.install on a background thread.
+
+        Injectable backend / base_dir keep it testable without touching the
+        network, matching _MicTest's pattern.
+        """
+
+        def __init__(self, cfg, spec, backend, signals=None,
+                     base_dir=None, cancel=None):
+            self.cfg = cfg
+            self.spec = spec
+            self.backend = backend
+            self.signals = signals or _ModelInstallSignals()
+            self.base_dir = base_dir
+            self.cancel = cancel if cancel is not None else threading.Event()
+
+        def request_cancel(self):
+            self.cancel.set()
+
+        def start(self):
+            threading.Thread(target=self._run, daemon=True).start()
+
+        def _run(self):
+            try:
+                cfg = mm.install(self.cfg, self.spec, self.backend,
+                                 progress=self.signals.progress.emit,
+                                 cancel=self.cancel, base_dir=self.base_dir)
+            except Exception as e:
+                if self.cancel.is_set():
+                    self.signals.cancelled.emit()
+                else:
+                    self.signals.error.emit(str(e))
+            else:
+                self.signals.done.emit(cfg)
+
+    class _ModelManagerPage(_Page):
+        """模型管理: search the catalog, install/re-download, and delete models."""
+
+        _STATUS_LABEL = {
+            "resolving": "查緊…",
+            "downloading": "下載緊…",
+            "converting": "轉換緊…",
+            "storing": "記錄緊…",
+        }
+        _PROGRESS_LABEL = {
+            "resolving": "查緊 repo 資料…",
+            "downloading": "下載緊 {pct}%…",
+            "converting": "轉換緊做 CT2…",
+            "storing": "記錄緊去設定…",
+        }
+
+        def __init__(self, win):
+            super().__init__("模型管理", win)
+            from qfluentwidgets import CardWidget, CaptionLabel
+            self._backend = model_hub.HuggingFaceHub()
+            self._entries = {}
+            self.rows = {}
+            self.installing = {}
+
+            self.search = QtWidgets.QLineEdit()
+            self.search.setPlaceholderText("搜尋: cantonese / 日文 / turbo …")
+            self.search.setClearButtonEnabled(True)
+            self.search.textChanged.connect(self.refresh)
+            self._root.addWidget(self.search)
+
+            self.hint = CaptionLabel("雙擊有下載連結管理模型; 安裝要上網, 完成後喺「模型」揀")
+            self._root.addWidget(self.hint)
+
+            self.list_card = CardWidget(self)
+            self.list_layout = QtWidgets.QVBoxLayout(self.list_card)
+            self.list_layout.setContentsMargins(12, 12, 12, 12)
+            self.list_layout.setSpacing(8)
+            self._root.addWidget(self.list_card)
+
+            repo_row = QtWidgets.QHBoxLayout()
+            self.repo_input = QtWidgets.QLineEdit()
+            self.repo_input.setPlaceholderText("自訂 repo 安裝 (owner/name), e.g. openai/whisper-large-v3")
+            self.repo_input.returnPressed.connect(self._install_custom)
+            self.repo_button = PushButton("安裝")
+            self.repo_button.clicked.connect(self._install_custom)
+            repo_row.addWidget(self.repo_input, 1)
+            repo_row.addWidget(self.repo_button)
+            self._root.addLayout(repo_row)
+
+            self._root.addStretch(1)
+            self.refresh()
+
+        # ---- catalog rows ----
+
+        def refresh(self):
+            while self.list_layout.count():
+                item = self.list_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+            self.rows = {}
+            self._entries = {}
+            from qfluentwidgets import CaptionLabel, StrongBodyLabel
+            cfg = self.win.cfg
+            for entry in mm.search(self.search.text()):
+                self._entries[entry["id"]] = entry
+                self.rows[entry["id"]] = self._make_row(entry, cfg)
+
+        def _make_row(self, entry, cfg):
+            from qfluentwidgets import CaptionLabel, StrongBodyLabel
+            container = QtWidgets.QWidget()
+            lay = QtWidgets.QVBoxLayout(container)
+            lay.setContentsMargins(8, 6, 8, 6)
+            lay.setSpacing(2)
+
+            top = QtWidgets.QHBoxLayout()
+            title = StrongBodyLabel(entry["repo"].split("/")[-1])
+            title.setObjectName("ModelTitle")
+            size = CaptionLabel(_fmt_size(entry.get("size_bytes")))
+            top.addWidget(title)
+            top.addStretch(1)
+            top.addWidget(size)
+            lay.addLayout(top)
+
+            desc = CaptionLabel(entry.get("description") or entry["repo"])
+            desc.setWordWrap(True)
+            lay.addWidget(desc)
+
+            bottom = QtWidgets.QHBoxLayout()
+            status = CaptionLabel()
+            status.setObjectName("ModelStatus")
+            bar = QtWidgets.QProgressBar()
+            bar.setFixedWidth(220)
+            bar.setVisible(False)
+            install_btn = PushButton("安裝")
+            delete_btn = PushButton("刪除")
+            delete_btn.setObjectName("DeleteButton")
+            install_btn.clicked.connect(
+                lambda: self._on_install_btn(entry["id"]))
+            delete_btn.clicked.connect(
+                lambda: self._delete(entry["id"]))
+            bottom.addWidget(status)
+            bottom.addStretch(1)
+            bottom.addWidget(bar)
+            bottom.addWidget(install_btn)
+            bottom.addWidget(delete_btn)
+            lay.addLayout(bottom)
+
+            installed = mm.installed_entry(cfg, entry["id"])
+            if installed is not None:
+                status.setText("已安裝")
+                status.setStyleSheet("color: #16a34a;")
+                install_btn.setVisible(False)
+            else:
+                status.setText("未安裝")
+                status.setStyleSheet("color: #7a7a7a;")
+                delete_btn.setVisible(False)
+            self.list_layout.addWidget(container)
+            return {"container": container, "bar": bar, "status": status,
+                    "install_btn": install_btn, "delete_btn": delete_btn}
+
+        # ---- install ----
+
+        def _spec(self, entry):
+            return {k: entry.get(k) for k in (
+                "id", "engine", "repo", "convert", "languages", "size_bytes")}
+
+        def _install_entry(self, entry, synthetic=False):
+            if self.installing:
+                InfoBar.info("仲有下載進行緊", "等佢完咗先開另一個。",
+                             parent=self, position=InfoBarPosition.TOP, duration=3000)
+                return
+            if (mm.installed_entry(self.win.cfg, entry["id"]) is not None and
+                    os.path.isdir(entry.get("source_dir") or "")):
+                InfoBar.warning("已經裝咗", "「%s」喺度喇, 唔使再裝。"
+                                % entry["repo"], parent=self,
+                                position=InfoBarPosition.TOP, duration=3000)
+                return
+            worker = _ModelInstall(self.win.cfg, self._spec(entry),
+                                   self._backend)
+            self.installing[entry["id"]] = worker
+            if synthetic:
+                row = self._make_row(entry, self.win.cfg)
+                self.rows[entry["id"]] = row
+                self._entries[entry["id"]] = entry
+                self.list_layout.insertWidget(0, row["container"])
+            self._set_row_state(entry["id"], True)
+            worker.signals.progress.connect(
+                lambda done, total, status, rid=entry["id"]:
+                self._on_progress(rid, done, total, status))
+            worker.signals.done.connect(self._on_install_done)
+            worker.signals.error.connect(self._on_install_error)
+            worker.signals.cancelled.connect(self._on_install_cancelled)
+            worker.start()
+
+        def _on_install_btn(self, entry_id):
+            worker = self.installing.get(entry_id)
+            if worker is not None:
+                worker.request_cancel()
+                return
+            entry = self._entries.get(entry_id)
+            if entry is not None:
+                self._install_entry(entry)
+
+        def _set_row_state(self, entry_id, installing):
+            row = self.rows.get(entry_id)
+            if row is None:
+                return
+            row["install_btn"].setText("取消" if installing else "安裝")
+            row["install_btn"].setEnabled(True)
+            row["bar"].setVisible(installing)
+            if not installing:
+                row["bar"].setRange(0, 1)
+                row["bar"].setValue(0)
+
+        def _on_progress(self, entry_id, done, total, status):
+            row = self.rows.get(entry_id)
+            if row is None:
+                return
+            if status == "converting":
+                row["bar"].setRange(0, 0)
+                row["bar"].setValue(0)
+                row["bar"].setFormat("轉換緊…")
+            else:
+                total = max(total, 1)
+                row["bar"].setRange(0, total)
+                row["bar"].setValue(done)
+                pct = int(100 * done / total)
+                row["bar"].setFormat("%p%")
+                row["status"].setText(self._PROGRESS_LABEL.get(
+                    status, "下載緊… {pct}%").format(pct=pct))
+                row["status"].setStyleSheet("color: #0078d4;")
+
+        def _on_install_done(self, cfg):
+            self.win.apply_cfg(cfg)
+            self.installing.clear()
+            self.refresh()
+            InfoBar.success("安裝完成", "去「模型」嗰頁就可以揀。",
+                            parent=self, position=InfoBarPosition.TOP)
+
+        def _on_install_error(self, msg):
+            self.installing.clear()
+            self.refresh()
+            InfoBar.error("安裝失敗", msg, parent=self,
+                          position=InfoBarPosition.TOP)
+
+        def _on_install_cancelled(self):
+            self.installing.clear()
+            self.refresh()
+            InfoBar.info("已取消下載", "", parent=self,
+                         position=InfoBarPosition.TOP)
+
+        def _install_custom(self):
+            repo = self.repo_input.text().strip()
+            if not repo:
+                return
+            try:
+                spec = mm.spec_from_repo(repo)
+            except RuntimeError as e:
+                InfoBar.error("安裝失敗", str(e), parent=self,
+                              position=InfoBarPosition.TOP)
+                return
+            entry = dict(spec)
+            entry["source_dir"] = ""
+            entry["description"] = spec["repo"]
+            self._install_entry(entry, synthetic=True)
+
+        # ---- delete ----
+
+        def _delete(self, entry_id):
+            cfg = self.win.cfg
+            reason = mm.can_uninstall(cfg, entry_id)
+            if reason:
+                InfoBar.warning("刪唔到", reason, parent=self,
+                                position=InfoBarPosition.TOP)
+                return
+            entry = mm.installed_entry(cfg, entry_id)
+            size = (entry or {}).get("size_bytes") or 0
+            if size > 500_000_000:
+                gb = size / 1e9
+                ans = QtWidgets.QMessageBox.question(
+                    self, "確認刪除",
+                    "「%s」約 %.1f GB, 刪咗要重新下載先有用。真係刪？"
+                    % (entry_id, gb))
+                if ans != QtWidgets.QMessageBox.StandardButton.Yes:
+                    return
+            try:
+                new_cfg = mm.uninstall(cfg, entry_id)
+            except RuntimeError as e:
+                InfoBar.error("刪除失敗", str(e), parent=self,
+                              position=InfoBarPosition.TOP)
+                return
+            self.win.apply_cfg(new_cfg)
+            self.refresh()
+            InfoBar.success("已刪除", "「%s」移除咗。"
+                            % entry_id, parent=self,
+                            position=InfoBarPosition.TOP)
+
+
+def _fmt_size(n):
+    if not n:
+        return ""
+    if n >= 1e9:
+        return "%.1f GB" % (n / 1e9)
+    if n >= 1e6:
+        return "%.0f MB" % (n / 1e6)
+    return "%.0f KB" % (n / 1e3)
 
 
 def main(argv=None, cfg_path=None):

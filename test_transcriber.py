@@ -179,6 +179,21 @@ class FallbackTest(unittest.TestCase):
         self.assertEqual(t.text, "fallback")
         self.assertEqual(loaded, [(self._bundled_src(), "cuda", "float16")])
 
+    def test_missing_whisper_dir_routes_to_sensevoice(self):
+        """A whisper source whose local dir is gone (deleted out-of-band)
+        routes the dictation to bundled SenseVoice instead of dying."""
+        sense = FakeSense("<|yue|>\uFEFF佢好")
+        tr, loaded, _ = make_transcriber(sense=sense, whisper=FakeWhisper())
+        cfg = make_cfg("whisper-large-v2-cantonese")
+        missing = os.path.join("Z:", os.sep, "gone", "checkpoint")
+        with mock.patch.object(
+                settings_mod, "resolve_whisper_source", return_value=missing), \
+                mock.patch.object(tr, "_whisper_models", {}):
+            t = tr.transcribe("x.wav", cfg)
+        self.assertEqual(t.text, "佢好")
+        self.assertEqual(t.backend_label, "SenseVoice")
+        self.assertEqual(loaded, [])
+
 
 class WarmupTest(unittest.TestCase):
     def test_warmup_funasr_loads_sensevoice_only(self):

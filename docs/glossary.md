@@ -37,3 +37,42 @@ Terms used across the WhisperTrad docs and design notes.
 - **App console**: the console window. Modernised build sets it `console=False`
   (PyInstaller), so no console pops at startup; the tray's 開啟 Console action
   allocates a live one at runtime. Diagnostics also always go to `app.log`.
+
+## 模型管理 (Model manager)
+
+- **模型管理 (Model manager)**: the Settings sidebar page where the user
+  searches the model catalog, downloads models with live progress, and deletes
+  installed ones. Distinct from the 模型 page, which only selects the active
+  model.
+- **模型目錄 (Model catalog)**: the bundled, curated list of installable
+  models — each entry carries an id, engine family (whisper | funasr),
+  Hugging Face repo, supported languages, size, and a description. The
+  manager's search filters this list.
+- **已安裝模型 (Installed model)**: a model checkpoint registered in
+  `settings.json` under `model.installed`, resolving to a local directory.
+  Bundled models are adopted into the registry on first run; newly downloaded
+  models land in the writable models directory. _Avoid_: model file, weights
+  (too narrow — the unit of management is the whole registered checkpoint).
+- **語言→模型推薦表 (Language model shortlist)**: the curated per-language
+  recommendation table behind the manager's language search; each language
+  maps to a small set of suitable models with quality/speed/size trade-offs.
+- **Preset**: a named selection in `PRESETS` / `settings.model.preset` mapping
+  an engine (`funasr` | `whisper` | `auto`) to a model source. Distinct from
+  an installed model (the on-disk checkpoint): a preset may reference a
+  bundled or an installed model. _Avoid_: model (ambiguous between preset and
+  checkpoint).
+- **可寫模型目錄 (Writable models dir)**: where downloaded checkpoints live —
+  dev `.models/`, frozen build the `models/` folder next to the exe. Bundled
+  models stay in the immutable bundle root and are only *adopted* into the
+  registry, never copied.
+- **自訂 repo 安裝 (Custom repo install)**: pasting a Hugging Face repo id in
+  the 模型管理 page to install any Whisper-architecture model; runs
+  snapshot → in-app CT2 conversion → registry registration.
+- **In-app CT2 conversion**: bundled `transformers` + ctranslate2's
+  `TransformersConverter` turn a HF-format Whisper checkpoint into a local
+  CTranslate2 directory. This is what makes "re-download = identical model"
+  possible for the bundled Cantonese fine-tunes.
+- **模型刪除規則 (Model deletion rules)**: a user may delete any model,
+  bundled included (the bundle is just pre-seeded state); the currently
+  active preset and the very last remaining model are protected from
+  deletion.

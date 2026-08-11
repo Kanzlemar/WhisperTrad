@@ -21,12 +21,22 @@ funasr_datas, funasr_bins, funasr_hidden = collect_all("funasr")
 # transcribe time from faster_whisper/assets; without this the frozen build
 # dies with NoSuchFile on every vad_filter=True transcription.
 fw_datas = collect_data_files("faster_whisper")
+# In-app CT2 conversion for the 模型管理 feature (model_hub imports these
+# lazily, so static analysis alone would miss them). transformers + tokenizers
+# + safetensors must ride in the bundle or re-downloading a bundled fine-tune
+# fails on end-user machines.
+transformers_datas, transformers_bins, transformers_hidden = collect_all("transformers")
+tok_datas, tok_bins, tok_hidden = collect_all("tokenizers")
+safe_datas, safe_bins, safe_hidden = collect_all("safetensors")
 
 datas = (nvidia_datas + cudnn_datas + nvrtc_datas
-         + torch_datas + torchaudio_datas + funasr_datas + fw_datas)
+         + torch_datas + torchaudio_datas + funasr_datas + fw_datas
+         + transformers_datas + tok_datas + safe_datas)
 binaries = (nvidia_bins + cudnn_bins + nvrtc_bins
-            + torch_bins + torchaudio_bins + funasr_bins)
-hiddenimports = funasr_hidden + torchaudio_hidden
+            + torch_bins + torchaudio_bins + funasr_bins
+            + transformers_bins + tok_bins + safe_bins)
+hiddenimports = (funasr_hidden + torchaudio_hidden
+                 + transformers_hidden + tok_hidden + safe_hidden)
 
 a = Analysis(
     [os.path.join(project_root, "whispertrad.py")],

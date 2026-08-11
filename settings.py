@@ -29,6 +29,7 @@ DEFAULTS = {
         "size": "small",         # tiny | base | small | medium (legacy whisper size)
         "device": "cuda",        # cuda | cpu
         "compute_type": "float16",
+        "installed": [],         # 已安裝模型 registry (see INSTALLED_PREFIX)
     },
     "ui": {
         "theme": "system",       # system | light | dark
@@ -39,6 +40,7 @@ DEFAULTS = {
 VALID_MODEL_SIZES = ("tiny", "base", "small", "medium")
 VALID_MODEL_DEVICES = ("cuda", "cpu")
 VALID_MODEL_BACKENDS = ("whisper", "funasr", "auto")
+INSTALLED_PREFIX = "installed:"   # preset ids for 已安裝模型 registry entries
 DELIVERY_MODES = ("paste", "type")
 LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 VALID_UI_THEMES = ("system", "light", "dark")
@@ -63,6 +65,10 @@ PRESETS = {
         "engine": "whisper",
         "source": os.path.join(CT2_DIR, "whisper-small-cantonese"),
     },
+    "whisper-large-v3": {
+        "engine": "whisper",
+        "source": os.path.join(CT2_DIR, "whisper-large-v3"),
+    },
     "whisper-large-v2-cantonese": {
         "engine": "whisper",
         "source": os.path.join(CT2_DIR, "whisper-large-v2-cantonese"),
@@ -75,6 +81,7 @@ PRESET_LABELS = {
     "whisper-turbo": "Whisper large-v3-turbo",
     "whisper-small-cantonese": "Whisper small (Cantonese)",
     "whisper-large-v2-cantonese": "Whisper large-v2 (Cantonese)",
+    "whisper-large-v3": "Whisper large-v3",
 }
 
 # GUI dropdown order; the json-only `auto` preset is intentionally excluded.
@@ -84,6 +91,7 @@ PRESET_OPTIONS = (
     "whisper-turbo",
     "whisper-small-cantonese",
     "whisper-large-v2-cantonese",
+    "whisper-large-v3",
 )
 
 # Presets shipped inside the portable bundle. Everything else stays usable in
@@ -171,7 +179,8 @@ def _validate_recording(cfg):
 def _validate_model(cfg, raw=None):
     model = cfg.setdefault("model", {})
     preset = model.get("preset")
-    if preset not in PRESETS:
+    if preset is None or (preset not in PRESETS
+                          and not preset.startswith(INSTALLED_PREFIX)):
         # Legacy migration: a file that predates `preset` maps an explicit
         # legacy backend to the closest named preset. A brand-new config with
         # neither `preset` nor an explicit `backend` (i.e. not present in the
@@ -186,7 +195,12 @@ def _validate_model(cfg, raw=None):
         else:
             preset = DEFAULT_PRESET
         model["preset"] = preset
-    model["backend"] = _preset_backend(preset)
+    installed = model.setdefault("installed", [])
+    if not isinstance(installed, list):
+        model["installed"] = []
+    else:
+        model["installed"] = [e for e in installed if _valid_installed(e)]
+    model["backend"] = _preset_backend(preset, cfg)
     if model.get("size") not in VALID_MODEL_SIZES:
         model["size"] = DEFAULTS["model"]["size"]
     if model.get("device") not in VALID_MODEL_DEVICES:
@@ -195,9 +209,81 @@ def _validate_model(cfg, raw=None):
         model["compute_type"] = DEFAULTS["model"]["compute_type"]
 
 
-def _preset_backend(preset):
-    """Derive the legacy `backend` field from a preset name."""
-    return PRESETS[preset]["engine"]
+def _valid_installed(entry):
+    """An installed entry must carry the registry's minimum shape."""
+    if not isinstance(entry, dict):
+        return False
+    if not isinstance(entry.get("id"), str) or not entry["id"]:
+        return False
+    if entry.get("engine") not in ("whisper", "funasr"):
+        return False
+    if not isinstance(entry.get("repo"), str):
+        return False
+    if not isinstance(entry.get("source_dir"), str):
+        return False
+    return True
+
+
+def installed_models(cfg):
+    """The validated 已安裝模型 registry list."""
+    model = cfg.get("model") if isinstance(cfg, dict) else None
+    if not isinstance(model, dict) or not isinstance(model.get("installed"), list):
+        return []
+    return [e for e in model["installed"] if _valid_installed(e)]
+
+
+def installed_entry(cfg, model_id):
+    """Registry entry by id, or None."""
+    for entry in installed_models(cfg):
+        if entry["id"] == model_id:
+            return entry
+    return None
+
+
+def installed_for_source(cfg, source):
+    """Registry entry whose source_dir equals an absolute `source` path."""
+    if not isinstance(source, str) or not os.path.isabs(source):
+        return None
+    for entry in installed_models(cfg):
+        if entry.get("source_dir") == source:
+            return entry
+    return None
+
+
+def installed_preset_options(cfg):
+    """Preset ids for installed-but-not-builtin (= downloadable) models.
+
+    Bundled preset ids are excluded: a re-downloaded bundled model resolves
+    through the registry first (see :func:`preset_params`), so it must not
+    appear a second time under its ``installed:`` id.
+    """
+    bundled_ids = set(PRESET_OPTIONS) | set(BUNDLED_PRESETS)
+    return [INSTALLED_PREFIX + e["id"] for e in installed_models(cfg)
+            if not e.get("builtin") and e["id"] not in bundled_ids]
+
+
+def preset_options_for(cfg, frozen=None):
+    """Model-page dropdown options: bundled presets + installed models.
+
+    Adopted builtins already appear under their bundled preset id, so only
+    non-builtin installed models add an ``installed:`` option.
+    """
+    opts = list(bundled_preset_options(frozen))
+    opts.extend(installed_preset_options(cfg))
+    return tuple(opts)
+
+
+def _preset_backend(preset, cfg=None):
+    """Derive the legacy `backend` field from a preset name.
+
+    An ``installed:`` preset resolves through the 已安裝模型 registry.
+    """
+    if isinstance(preset, str) and preset.startswith(INSTALLED_PREFIX):
+        entry = installed_entry(cfg, preset[len(INSTALLED_PREFIX):]) if cfg else None
+        if entry:
+            return entry["engine"]
+        return DEFAULTS["model"]["backend"]
+    return PRESETS[preset]["engine"] if preset in PRESETS else DEFAULTS["model"]["backend"]
 
 
 def _validate_hotkey(cfg):
@@ -279,10 +365,23 @@ def preset_params(cfg):
     """
     model = cfg["model"]
     preset = model.get("preset", DEFAULT_PRESET)
-    info = PRESETS.get(preset)
-    if info is None:
-        info = PRESETS[DEFAULT_PRESET]
-    engine, source = info["engine"], info["source"]
+    if preset.startswith(INSTALLED_PREFIX):
+        entry = installed_entry(cfg, preset[len(INSTALLED_PREFIX):])
+        if entry is not None:
+            engine, source = entry["engine"], entry["source_dir"]
+        else:
+            engine, source = PRESETS[DEFAULT_PRESET]["engine"], \
+                PRESETS[DEFAULT_PRESET]["source"]
+    else:
+        info = PRESETS.get(preset)
+        if info is None:
+            info = PRESETS[DEFAULT_PRESET]
+        engine, source = info["engine"], info["source"]
+        # A reinstalled bundled model lives in the registry (writable dir);
+        # prefer its checkpoint when present.
+        entry = installed_entry(cfg, preset)
+        if entry is not None and os.path.isdir(entry.get("source_dir") or ""):
+            engine, source = entry["engine"], entry["source_dir"]
     device = model["device"]
     if device == "cpu":
         compute_type = "int8"
@@ -331,8 +430,13 @@ def engine_fallback_source():
     return "small"
 
 
-def preset_label(preset):
+def preset_label(preset, cfg=None):
     """Friendly display name for a preset id (falls back to the id itself)."""
+    if isinstance(preset, str) and preset.startswith(INSTALLED_PREFIX):
+        entry = installed_entry(cfg, preset[len(INSTALLED_PREFIX):]) if cfg else None
+        if entry and entry.get("label"):
+            return entry["label"]
+        return preset[len(INSTALLED_PREFIX):]
     return PRESET_LABELS.get(preset, preset)
 
 
@@ -348,7 +452,7 @@ def backend_label(cfg):
         return "SenseVoiceSmall (%s %s)" % (device, compute_type)
     if engine == "auto":
         return "Auto · SenseVoiceSmall + faster-whisper (%s %s)" % (device, compute_type)
-    label = preset_label(preset)
+    label = preset_label(preset, cfg)
     local = " · local" if isinstance(source, str) and os.path.isabs(source) else ""
     return "%s (%s %s%s)" % (label, device, compute_type, local)
 

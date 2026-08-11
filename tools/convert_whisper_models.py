@@ -16,6 +16,7 @@ import settings  # noqa: E402
 CONVERT = {
     "whisper-small-cantonese": "alvanlii/whisper-small-cantonese",
     "whisper-large-v2-cantonese": "simonl0909/whisper-large-v2-cantonese",
+    "whisper-large-v3": "openai/whisper-large-v3",
 }
 
 

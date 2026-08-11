@@ -42,6 +42,8 @@ def resolve_paths(root_dir=None, frozen=None):
         wav_scratch=os.path.join(user_root, "_tmp.wav"),
         log_path=os.path.join(user_root, "app.log"),
         models_dir=os.path.join(root_dir, "model" if is_frozen else ".models"),
+        user_models_dir=os.path.join(user_root,
+                                     "models" if is_frozen else ".models"),
     )
 
 
@@ -63,3 +65,12 @@ def log_path():
 
 def models_dir():
     return resolve_paths().models_dir
+
+
+def user_models_dir():
+    """Writable directory for user-installed model checkpoints.
+
+    Dev: the source `.models` dir. Frozen: a `models` folder next to the exe
+    (the bundle root under `_internal` is immutable install data).
+    """
+    return resolve_paths().user_models_dir

@@ -21,7 +21,9 @@ dist/WhisperTrad/
 ## How to build
 
 1. Use the **Python 3.10** environment that has `faster-whisper`,
-   `ctranslate2 (cuda)`, `funasr`, `torch`, `PySide6`, `opencc`, `sounddevice`.
+   `ctranslate2 (cuda)`, `funasr`, `torch`, `transformers`, `tokenizers`,
+   `PySide6`, `opencc`, `sounddevice`. (`transformers`/`tokenizers` are
+   bundled for the in-app CT2 conversion behind 模型管理 re-downloads.)
 2. `pip install pyinstaller`
 3. Prepare a local SenseVoice snapshot:
    run `tools/convert_whisper_models.py` for the two whisper checkpoints

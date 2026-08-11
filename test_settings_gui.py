@@ -5,12 +5,24 @@
 # settings and is covered in test_settings; here we only exercise the mic-test
 # control flow.
 import os
+import shutil
 import sys
+import tempfile
 import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6 import QtCore  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+# One QApplication for the whole module, created before settings_gui pulls in
+# qfluentwidgets. qfluentwidgets' module-level qconfig becomes a dangling
+# C++ object once its originating QApplication is deleted, so the app must
+# outlive every test.
+_APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+import settings_gui  # noqa: E402
 from settings_gui import _MicTest, _MicSignals  # noqa: E402
 
 
@@ -28,14 +40,12 @@ def _pump():
 
 
 def _teardown_app():
+    """Drain events only. The module-level QApplication is never deleted."""
     global _app
-    if _app is not None:
-        import shiboken6
-        app = QtCore.QCoreApplication.instance()
-        if app is not None:
-            app.processEvents()
-            shiboken6.delete(app)
-        _app = None
+    app = QtCore.QCoreApplication.instance()
+    if app is not None:
+        app.processEvents()
+    _app = None
 
 
 class FakeStream:
@@ -147,6 +157,199 @@ class MicTestChoreographyTest(unittest.TestCase):
         self.assertIn("playing", states)
         self.assertTrue(meter_values)
         self.assertEqual(errors, [])
+
+
+class FakeBackend:
+    """Copies a tiny fixture into `dest`; no network."""
+
+    def planned_size(self, spec):
+        return spec.get("size_bytes") or 1
+
+    def install(self, spec, dest, progress, cancel=None):
+        os.makedirs(dest, exist_ok=True)
+        with open(os.path.join(dest, "model.bin"), "wb") as f:
+            f.write(b"x" * 128)
+        if progress:
+            progress(1, 2, "downloading")
+            progress(2, 2, "storing")
+
+
+class RasingBackend:
+    def planned_size(self, spec):
+        return 1
+
+    def install(self, spec, dest, progress, cancel=None):
+        raise RuntimeError("network down")
+
+
+class CancelBackend:
+    def planned_size(self, spec):
+        return 1
+
+    def install(self, spec, dest, progress, cancel=None):
+        progress(1, 100, "downloading")
+        if cancel is not None:
+            cancel.set()
+        raise RuntimeError("已取消下載")
+
+
+class ModelInstallWorkerTest(unittest.TestCase):
+    SPEC = {
+        "id": "whisper-small",
+        "engine": "whisper",
+        "repo": "Systran/faster-whisper-small",
+        "convert": False,
+        "languages": ["多語言"],
+        "size_bytes": 1000,
+        "label": "Whisper Small",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg_path = os.path.join(self.tmp, "settings.json")
+
+    def tearDown(self):
+        _teardown_app()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _base_cfg(self):
+        from settings import get_settings
+        return get_settings(self.cfg_path)
+
+    def _rig(self, backend, cancel=None):
+        from settings_gui import _ModelInstallSignals
+        sig = _ModelInstallSignals()
+        got = {"done": [], "err": [], "cancel": [], "prog": []}
+        sig.done.connect(got["done"].append)
+        sig.error.connect(got["err"].append)
+        sig.cancelled.connect(lambda: got["cancel"].append(True))
+        sig.progress.connect(lambda *a: got["prog"].append(a))
+        from settings_gui import _ModelInstall
+        worker = _ModelInstall(self._base_cfg(), self.SPEC, backend,
+                               signals=sig, base_dir=self.tmp, cancel=cancel)
+        return worker, got
+
+    def test_downloads_registers_and_reports_progress(self):
+        import model_manager as mm
+        worker, got = self._rig(FakeBackend())
+        worker._run()
+        _pump()
+        self.assertEqual(got["err"], [])
+        self.assertEqual(len(got["done"]), 1)
+        self.assertTrue(got["prog"])
+        cfg = got["done"][0]
+        entry = mm.installed_entry(cfg, "whisper-small")
+        self.assertIsNotNone(entry)
+        self.assertTrue(entry["source_dir"].startswith(self.tmp))
+        self.assertTrue(os.path.isfile(
+            os.path.join(entry["source_dir"], "model.bin")))
+
+    def test_backend_error_is_reported(self):
+        worker, got = self._rig(RasingBackend())
+        worker._run()
+        _pump()
+        self.assertEqual(got["done"], [])
+        self.assertEqual(len(got["err"]), 1)
+        self.assertIn("network down", got["err"][0])
+
+    def test_cancel_during_download_is_not_an_error(self):
+        worker, got = self._rig(CancelBackend())
+        worker._run()
+        _pump()
+        self.assertEqual(got["err"], [])
+        self.assertEqual(got["cancel"], [True])
+        self.assertEqual(got["done"], [])
+
+    def test_precancelled_worker_reports_cancelled(self):
+        import threading
+        ev = threading.Event()
+        ev.set()
+        worker, got = self._rig(RasingBackend(), cancel=ev)
+        worker._run()
+        _pump()
+        self.assertEqual(got["err"], [])
+        self.assertEqual(got["cancel"], [True])
+
+    def test_reinstall_same_id_overwrites_registry(self):
+        import model_manager as mm
+        cfg = self._base_cfg()
+        for _ in range(2):
+            w, g = self._rig(FakeBackend())
+            w._run()
+            _pump()
+            cfg = g["done"][0]
+        ids = [e["id"] for e in mm.installed(cfg)]
+        self.assertEqual(ids.count("whisper-small"), 1)
+
+
+class ModelManagerPageSmokeTest(unittest.TestCase):
+    """Instantiate the real settings window offscreen; no network."""
+
+    def tearDown(self):
+        _teardown_app()
+
+    def test_window_builds_and_search_filters(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        try:
+            from settings_gui import SettingsWindow
+            win = SettingsWindow(os.path.join(tmp, "settings.json"))
+            self.assertTrue(win.models_page.rows)
+            win.models_page.search.setText("cantonese")
+            _pump()
+            self.assertIn("whisper-large-v2-cantonese",
+                          list(win.models_page.rows))
+            win.models_page.search.setText("")
+            _pump()
+            self.assertTrue(win.models_page.rows)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_catalog_install_updates_rows_and_registry(self):
+        import paths
+        import model_manager as mm
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: tmp
+        try:
+            from settings_gui import SettingsWindow
+            win = SettingsWindow(os.path.join(tmp, "settings.json"))
+            page = win.models_page
+            page._backend = FakeBackend()
+            page.search.setText("whisper-tiny")
+            _pump()
+            entry = page._entries.get("whisper-tiny")
+            self.assertIsNotNone(entry)
+            page._install_entry(entry)
+            for _ in range(100):
+                _pump()
+                import time
+                time.sleep(0.02)
+                if "whisper-tiny" not in page.installing:
+                    break
+            self.assertNotIn("whisper-tiny", page.installing)
+            self.assertIsNotNone(mm.installed_entry(win.cfg, "whisper-tiny"))
+            status = page.rows["whisper-tiny"]["status"].text()
+            self.assertEqual(status, "已安裝")
+        finally:
+            paths.user_models_dir = original
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _ensure_app():
+    global _app
+    app = QtCore.QCoreApplication.instance()
+    if isinstance(app, QtWidgets.QApplication):
+        return app
+    if app is not None:
+        import shiboken6
+        shiboken6.delete(app)
+    app = QtWidgets.QApplication([])
+    _app = app
+    return app
 
 
 if __name__ == "__main__":

@@ -105,8 +105,12 @@ class Transcriber:
     def _sensevoice_dir(self):
         """Local SenseVoice snapshot under the models dir, or "" if absent."""
         import paths
-        d = os.path.join(paths.models_dir(), "sensevoice")
-        return d if os.path.isdir(d) else ""
+        candidates = (os.path.join(paths.user_models_dir(), "sensevoice"),
+                      os.path.join(paths.models_dir(), "sensevoice"))
+        for d in candidates:
+            if os.path.isdir(d):
+                return d
+        return ""
 
     def _default_whisper_loader(self, source, device, compute_type):
         for _d in nvidia_bin_dirs():
@@ -149,6 +153,11 @@ class Transcriber:
         if source is None:
             source = self._settings.engine_fallback_source()
         source = self._settings.resolve_whisper_source(source)
+        if isinstance(source, str) and os.path.isabs(source) \
+                and not os.path.isdir(source):
+            # The configured checkpoint is gone (deleted out-of-band); let the
+            # router fall back to bundled SenseVoice instead of dying.
+            raise FileNotFoundError("whisper checkpoint missing at " + source)
         model = self._get_whisper(source, device, compute_type)
         try:
             segments, info = model.transcribe(path, vad_filter=True)
@@ -192,14 +201,26 @@ class Transcriber:
                 transcript = self._transcribe_funasr(wav_path, cfg)
                 if transcript.language.startswith("en") and transcript.text:
                     self._log("auto: en detected, routing to whisper")
-                    return self._transcribe_whisper(
-                        wav_path, cfg, self._settings.engine_fallback_source())
+                    try:
+                        return self._transcribe_whisper(
+                            wav_path, cfg, self._settings.engine_fallback_source())
+                    except FileNotFoundError as e:
+                        self._log("auto: en whisper unavailable, keeping "
+                                  "SenseVoice: " + str(e))
+                        return transcript
                 return transcript
             except Exception as e:
                 self._log("auto funasr failed: " + repr(e))
             return self._transcribe_whisper(
                 wav_path, cfg, self._settings.engine_fallback_source())
-        return self._transcribe_whisper(wav_path, cfg, source)
+        try:
+            return self._transcribe_whisper(wav_path, cfg, source)
+        except FileNotFoundError as e:
+            # The configured whisper model is gone (deleted out-of-band):
+            # fall back to bundled SenseVoice so dictation never dies.
+            self._log("whisper model unavailable, routing to SenseVoice: "
+                      + str(e))
+            return self._transcribe_funasr(wav_path, cfg)
 
     def warmup(self, cfg):
         """Preload the active preset's model(s) so the first dictation skips
