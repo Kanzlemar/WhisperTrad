@@ -5,6 +5,7 @@
 # settings and is covered in test_settings; here we only exercise the mic-test
 # control flow.
 import os
+import queue
 import shutil
 import sys
 import tempfile
@@ -438,6 +439,83 @@ sys.exit(0 if ok else 1)
             "reopen fixture failed:\nstdout:\n%s\nstderr:\n%s"
             % (proc.stdout, proc.stderr))
         self.assertIn("RESULT: PASS", proc.stdout)
+
+
+class LogViewerTest(unittest.TestCase):
+    """Ticket 03 seams: LogTailer (pure tail logic) + _drain_reqs tag dispatch."""
+
+    def tearDown(self):
+        _teardown_app()
+
+    def test_tailer_reads_full_file_from_scratch(self):
+        tmp = tempfile.mkdtemp()
+        log_path = os.path.join(tmp, "app.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("first\nsecond\n")
+        t = settings_gui.LogTailer(log_path)
+        self.assertEqual(t.read_new(), "first\nsecond\n")
+        self.assertEqual(t.read_new(), "")
+
+    def test_tailer_returns_only_appended_lines(self):
+        tmp = tempfile.mkdtemp()
+        log_path = os.path.join(tmp, "app.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("first\n")
+        t = settings_gui.LogTailer(log_path)
+        self.assertEqual(t.read_new(), "first\n")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("second\n")
+        self.assertEqual(t.read_new(), "second\n")
+        self.assertEqual(t.read_new(), "")
+
+    def test_tailer_survives_missing_file(self):
+        tmp = tempfile.mkdtemp()
+        log_path = os.path.join(tmp, "missing.log")
+        t = settings_gui.LogTailer(log_path)
+        self.assertEqual(t.read_new(), "")
+
+    def test_tailer_survives_truncated_file(self):
+        tmp = tempfile.mkdtemp()
+        log_path = os.path.join(tmp, "app.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("longer first line\n")
+        t = settings_gui.LogTailer(log_path)
+        self.assertEqual(t.read_new(), "longer first line\n")
+        # simulate the log being rewritten shorter
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("short\n")
+        self.assertEqual(t.read_new(), "short\n")
+
+    def test_drain_reqs_log_tag_opens_viewer(self):
+        tmp = tempfile.mkdtemp()
+        log_path = os.path.join(tmp, "app.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("history line\n")
+        q = queue.Queue()
+        q.put(("log", log_path, None))
+        settings_gui._drain_reqs(q)
+        self.assertEqual(len(settings_gui._open_windows), 1)
+        win = settings_gui._open_windows[0]
+        self.assertIsInstance(win, settings_gui.LogViewerWindow)
+        self.assertIn("history line", win.text.toPlainText())
+        win.close()
+        _pump()
+
+    def test_drain_reqs_settings_tag_still_opens_settings(self):
+        tmp = tempfile.mkdtemp()
+        cfg_path = os.path.join(tmp, "settings.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write("{}")
+        q = queue.Queue()
+        closed = []
+        q.put(("settings", cfg_path, lambda: closed.append(True)))
+        settings_gui._drain_reqs(q)
+        self.assertEqual(len(settings_gui._open_windows), 1)
+        win = settings_gui._open_windows[0]
+        self.assertIsInstance(win, settings_gui.SettingsWindow)
+        win.close()
+        _pump()
+        self.assertEqual(closed, [True])
 
 
 if __name__ == "__main__":

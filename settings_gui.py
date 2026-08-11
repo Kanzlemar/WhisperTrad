@@ -909,6 +909,73 @@ if _HAS_GUI:
                             % entry_id, parent=self,
                             position=InfoBarPosition.TOP)
 
+    class LogViewerWindow(QtWidgets.QWidget):
+        """Read-only live tail of the debug log (app.log).
+
+        Loads the whole history on open, then a QTimer polls the file and
+        appends new lines. Auto-scrolls to the newest line unless the user
+        scrolls up (a 跟到尾 checkbox tracks that). Has a Copy button.
+        """
+
+        POLL_MS = 500
+
+        def __init__(self, log_path, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("WhisperTrad Debug Log")
+            self.resize(760, 480)
+            self._tailer = LogTailer(log_path)
+            self._follow = True
+
+            self.text = QtWidgets.QPlainTextEdit(self)
+            self.text.setReadOnly(True)
+            self.text.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+
+            self.copy_button = QtWidgets.QPushButton("Copy", self)
+            self.copy_button.clicked.connect(self.text.copy)
+
+            self.follow_check = QtWidgets.QCheckBox("跟到尾", self)
+            self.follow_check.setChecked(True)
+            self.follow_check.toggled.connect(self._set_follow)
+            self.text.verticalScrollBar().valueChanged.connect(self._on_scrolled)
+
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(self.follow_check)
+            row.addStretch(1)
+            row.addWidget(self.copy_button)
+
+            lay = QtWidgets.QVBoxLayout(self)
+            lay.addLayout(row)
+            lay.addWidget(self.text, 1)
+
+            self._timer = QtCore.QTimer(self)
+            self._timer.timeout.connect(self._refresh)
+            self._timer.start(self.POLL_MS)
+            self._refresh()
+
+        def _set_follow(self, checked):
+            self._follow = checked
+
+        def _on_scrolled(self, value):
+            # user scrolled up -> stop forcing the tail; scrolling back to the
+            # bottom re-enables it (matching the checkbox).
+            sb = self.text.verticalScrollBar()
+            at_bottom = value >= sb.maximum() - 1
+            if at_bottom:
+                self.follow_check.setChecked(True)
+            else:
+                self._follow = False
+                self.follow_check.setChecked(False)
+
+        def _refresh(self):
+            new = self._tailer.read_new()
+            if not new:
+                return
+            sb = self.text.verticalScrollBar()
+            at_bottom = sb.value() >= sb.maximum() - 1
+            self.text.appendPlainText(new.rstrip("\n"))
+            if self._follow or (at_bottom and self.follow_check.isChecked()):
+                sb.setValue(sb.maximum())
+
 
 def _fmt_size(n):
     if not n:
@@ -918,6 +985,38 @@ def _fmt_size(n):
     if n >= 1e6:
         return "%.0f MB" % (n / 1e6)
     return "%.0f KB" % (n / 1e3)
+
+
+class LogTailer:
+    """Incrementally reads a growing log file from its last-read offset.
+
+    Each ``read_new()`` returns only the bytes appended since the previous
+    call, so the viewer can replay the whole file on open (offset 0) and then
+    live-tail. Missing files return ""; a file rewritten shorter than the last
+    offset is treated as a fresh file.
+    """
+
+    def __init__(self, path):
+        self._path = path
+        self._pos = 0
+
+    def read_new(self):
+        try:
+            size = os.path.getsize(self._path)
+        except OSError:
+            self._pos = 0
+            return ""
+        if size < self._pos:
+            self._pos = 0  # rewritten/truncated -> re-read from the top
+        try:
+            with open(self._path, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(self._pos)
+                text = f.read()
+                self._pos = f.tell()
+                return text
+        except OSError:
+            self._pos = 0
+            return ""
 
 
 _open_windows = []  # Python refs: GC of the wrapper would destroy the widget
@@ -930,8 +1029,9 @@ def serve(req_queue, ready):
     this same thread (see module import + whispertrad's boot thread), so its
     module-level QObjects and the QApplication share one thread — mixing them
     across threads hard-crashes on open. Runs the event loop until the process
-    ends, serving window-open requests from ``req_queue`` (each an
-    ``(cfg_path, on_close)`` tuple) and setting ``ready`` once the app exists.
+    ends, serving window-open requests from ``req_queue`` (each a tagged tuple
+    ``("settings", cfg_path, on_close)`` or ``("log", log_path, on_close)``)
+    and setting ``ready`` once the app exists.
     """
     if not _HAS_GUI:
         print("PySide6 + PyQt-Fluent-Widgets required: "
@@ -951,10 +1051,13 @@ def _drain_reqs(req_queue):
     """Pop window requests onto the GUI thread (called from its event loop)."""
     while True:
         try:
-            cfg_path, on_close = req_queue.get_nowait()
+            tag, arg, on_close = req_queue.get_nowait()
         except queue.Empty:
             return
-        win = SettingsWindow(cfg_path)
+        if tag == "log":
+            win = LogViewerWindow(arg)
+        else:
+            win = SettingsWindow(arg)
         win.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
         win.destroyed.connect(lambda: _window_closed(win, on_close))
         _open_windows.append(win)

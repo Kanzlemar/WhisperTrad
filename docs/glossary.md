@@ -30,13 +30,23 @@ Terms used across the WhisperTrad docs and design notes.
   shows a live level metre, and plays the take back through the system default
   output.
 - **Tray menu**: the pystray right-click menu. Actions: Settings, 暫停錄音
-  (pause/resume the hotkey), 開啟 Console (open a live console via
-  `AllocConsole`), 退出 (quit).
+  (pause/resume the hotkey), 開啟 Debug Log (open the debug log viewer), 退出
+  (quit).
 - **Pause**: the tray toggle that lets the hotkey stop triggering recording
   without quitting the app.
-- **App console**: the console window. Modernised build sets it `console=False`
-  (PyInstaller), so no console pops at startup; the tray's 開啟 Console action
-  allocates a live one at runtime. Diagnostics also always go to `app.log`.
+- **Debug log**: `app.log`, the single sink for every diagnostic — `log()`
+  lines, redirected stdout/stderr (catches third-party library warnings), and
+  unhandled-exception tracebacks via `excepthook`/`threading.excepthook`. The
+  windowed build sets `console=False` (PyInstaller) and redirects
+  stdout/stderr to it, so no console pops at startup and nothing `print()`s
+  into the void.
+- **Debug log viewer**: the Qt window opened from the tray's 開啟 Debug Log
+  action. Loads the full `app.log` history on open, then live-tails new lines
+  (auto-scroll follows unless the user scrolls up); copy + follow-the-tail
+  toggle. Runs on the settings-GUI thread.
+- **退出 (Quit)**: the tray action that posts `WM_QUIT` to the main message
+  loop and stops the tray icon, so the process exits cleanly (unhooks the
+  keyboard hook).
 
 ## 模型管理 (Model manager)
 

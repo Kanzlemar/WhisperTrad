@@ -1,4 +1,4 @@
-# PyInstaller spec for WhisperTrad portable (onedir, console).
+# PyInstaller spec for WhisperTrad portable (onedir, windowed).
 # Generated-style spec kept explicit so the build is one reproducible command:
 #     pyinstaller packaging/WhisperTrad.spec --distpath dist --workpath build
 #
@@ -61,7 +61,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
 )
 coll = COLLECT(

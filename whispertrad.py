@@ -6,8 +6,10 @@
 # Requires Python 3.10 with: faster-whisper, ctranslate2 (cuda), sounddevice, numpy
 import time
 import struct
+import sys
 import threading
 import queue
+import traceback
 import ctypes
 import ctypes.wintypes as wt
 
@@ -133,6 +135,8 @@ USER32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 USER32.GetWindowRect.restype = wt.BOOL
 USER32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 USER32.GetCursorPos.restype = wt.BOOL
+USER32.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
+USER32.PostThreadMessageW.restype = wt.BOOL
 USER32.GetSystemMetrics.argtypes = [ctypes.c_int]
 USER32.GetSystemMetrics.restype = ctypes.c_int
 USER32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
@@ -155,6 +159,52 @@ def log(msg):
         pass
 
 
+def redirect_stdio(log_path):
+    """Return append-mode stdout/stderr handles on the given log file.
+
+    Replaces the process's print/error streams (used by main() so that in a
+    windowed build — no console — everything print()s into app.log instead of
+    into the void, and third-party warnings are captured too). Returns
+    (out_handle, err_handle).
+    """
+    out = open(log_path, "a", encoding="utf-8", buffering=1)
+    err = open(log_path, "a", encoding="utf-8", buffering=1)
+    return out, err
+
+
+def _safe_format_exc(etype, value, tb):
+    """Format an exception traceback to a single string, never raising."""
+    try:
+        return "".join(traceback.format_exception(etype, value, tb)).rstrip()
+    except Exception:
+        return ""
+
+
+def install_excepthooks(log_fn):
+    """Install excepthooks that route tracebacks to ``log_fn``.
+
+    Covers both the main thread (sys.excepthook) and worker threads
+    (threading.excepthook), so crashes in a windowed build are never silent.
+    Returns the installed callables so tests can drive them directly.
+    """
+    def main_hook(etype, value, tb):
+        try:
+            log_fn(_safe_format_exc(etype, value, tb))
+        except Exception:
+            pass
+
+    def thread_hook(args):
+        try:
+            log_fn(_safe_format_exc(
+                args.exc_type, args.exc_value, args.exc_traceback))
+        except Exception:
+            pass
+
+    sys.excepthook = main_hook
+    threading.excepthook = thread_hook
+    return main_hook, thread_hook
+
+
 import audio_io
 import converter
 import delivery
@@ -167,12 +217,15 @@ from transcriber import Transcriber
 # ---------------- AppState -> session state ----------------
 _balloon_available = False
 _tray_icon = None
+_paused = False
+_main_thread_id = None
 _hook_cb_ref = None
 _gesture = None
 _transcriber = None
 _session = None
 _bubble = None
 _settings_win = None
+_log_win = None
 _settings_win_lock = threading.Lock()
 _settings_gui_reqs = queue.Queue()
 _settings_gui_ready = threading.Event()
@@ -750,6 +803,29 @@ def tray_status():
 
 
 # ---------------- Hotkey handling ----------------
+def hotkey_allowed(paused):
+    """Whether the hotkey may trigger the gesture (False while paused)."""
+    return not paused
+
+
+def toggle_pause():
+    """Flip the pause flag; True after the call means the hotkey is muted."""
+    global _paused
+    _paused = not _paused
+    return _paused
+
+
+def quit_app():
+    """Cleanly exit: stop the tray icon and post WM_QUIT to the main loop."""
+    if _tray_icon is not None:
+        try:
+            _tray_icon.stop()
+        except Exception:
+            pass
+    if _main_thread_id is not None:
+        USER32.PostThreadMessageW(_main_thread_id, WM_QUIT, 0, 0)
+
+
 def _enter_locked():
     """Double-tap: drop the trial tap's audio and run a fresh locked stream."""
     _session.discard()
@@ -775,14 +851,14 @@ def hook_proc(nCode, wParam, lParam):
             _hotkey_state["shift"] = bool(down)
 
         hk = current_settings()["hotkey"]
-        if down and _gesture is not None:
+        if down and _gesture is not None and hotkey_allowed(_paused):
             if settings_mod.hotkey_match(hk, _hotkey_state, vk):
                 if _session is not None and _session.busy:
                     notify("Still processing, please wait...")
                     return 1  # swallow so it doesn't open Start menu
                 _gesture.press_down()
                 return 1  # swallow so it doesn't open Start menu
-        elif up and _gesture is not None and vk == hk["vk"]:
+        elif up and _gesture is not None and hotkey_allowed(_paused) and vk == hk["vk"]:
             _gesture.press_up()
 
     return USER32.CallNextHookEx(None, nCode, wParam, lParam)
@@ -806,7 +882,7 @@ def open_settings_gui():
         _settings_win = threading.Event()
     try:
         _ensure_settings_gui()
-        _settings_gui_reqs.put((paths.settings_file(), _settings_closed))
+        _settings_gui_reqs.put(("settings", paths.settings_file(), _settings_closed))
     except Exception as e:
         with _settings_win_lock:
             _settings_win = None
@@ -818,6 +894,29 @@ def _settings_closed():
     global _settings_win
     with _settings_win_lock:
         _settings_win = None
+
+
+def open_log_viewer():
+    """Open the debug log viewer on the settings-GUI thread (single instance)."""
+    global _log_win
+    with _settings_win_lock:
+        if _log_win is not None:
+            return  # a log viewer is already open
+        _log_win = threading.Event()
+    try:
+        _ensure_settings_gui()
+        _settings_gui_reqs.put(("log", paths.log_path(), _log_closed))
+    except Exception as e:
+        with _settings_win_lock:
+            _log_win = None
+        log("open log viewer failed: " + repr(e))
+
+
+def _log_closed():
+    """Called on the GUI thread when the log viewer window closes."""
+    global _log_win
+    with _settings_win_lock:
+        _log_win = None
 
 
 def _ensure_settings_gui():
@@ -851,10 +950,14 @@ def _settings_gui_boot():
     finally:
         with _settings_win_lock:
             _settings_win = None
+            _log_win = None
 
 
 def _start_tray():
-    """Optional pystray tray icon with a 'Settings' action; no-op without pystray."""
+    """Optional pystray tray icon: Settings / 暫停錄音 / 開啟 Debug Log / 退出.
+
+    No-op without pystray.
+    """
     global _tray_icon
     try:
         import pystray
@@ -865,7 +968,16 @@ def _start_tray():
         img = Image.new("RGB", (64, 64), (34, 210, 255))
         d = ImageDraw.Draw(img)
         d.ellipse((16, 16, 48, 48), fill=(255, 255, 255))
-        menu = pystray.Menu(pystray.MenuItem("Settings", lambda: open_settings_gui()))
+        menu = pystray.Menu(
+            pystray.MenuItem("設定", lambda: open_settings_gui()),
+            pystray.MenuItem(
+                lambda item: "恢復錄音" if _paused else "暫停錄音",
+                lambda icon, item: (toggle_pause(), icon.update_menu()),
+                checked=lambda item: _paused,
+            ),
+            pystray.MenuItem("開啟 Debug Log", lambda: open_log_viewer()),
+            pystray.MenuItem("退出", lambda: quit_app()),
+        )
         icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "
                             + _transcriber.backend_detail(current_settings()), menu)
         threading.Thread(target=icon.run, daemon=True).start()
@@ -876,20 +988,19 @@ def _start_tray():
 
 def _warmup_models():
     """Preload the current model so the first dictation skips the cold-load
-    cost. Runs synchronously and prints progress to the console, so the
-    launcher window shows exactly what is loading and how long it took."""
+    cost. Runs synchronously and logs progress, so the debug log shows exactly
+    what is loading and how long it took."""
     label = _transcriber.backend_detail(current_settings())
-    print("Preloading model: %s ..." % label, flush=True)
+    log("Preloading model: %s ..." % label)
     t0 = time.time()
     try:
         _transcriber.warmup(current_settings())
-        print("Model ready in %.1fs — first dictation will be fast."
-              % (time.time() - t0), flush=True)
+        log("Model ready in %.1fs — first dictation will be fast."
+            % (time.time() - t0))
     except Exception as e:
-        print("Model preload FAILED: %r (first dictation will load on demand)"
-              % (e,), flush=True)
+        log("Model preload FAILED: %r (first dictation will load on demand)"
+            % (e,))
         log("warmup failed: " + repr(e))
-        import traceback
         log("warmup traceback:\n" + traceback.format_exc())
 
 
@@ -913,7 +1024,14 @@ def _set_dpi_aware():
 
 def main():
     global _balloon_available, _tray_icon, _gesture
-    global _transcriber, _session, _bubble
+    global _transcriber, _session, _bubble, _main_thread_id
+
+    _main_thread_id = KERNEL32.GetCurrentThreadId()
+
+    # No console in a windowed build: send everything to app.log instead.
+    out, err = redirect_stdio(paths.log_path())
+    sys.stdout, sys.stderr = out, err
+    install_excepthooks(log)
 
     _set_dpi_aware()
 
@@ -959,11 +1077,11 @@ def main():
     _hook_cb_ref = hook_proc_cb
     hook = USER32.SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc_cb, None, 0)
     if not hook:
-        print("SetWindowsHookEx failed:", ctypes.get_last_error())
+        log("SetWindowsHookEx failed: " + str(ctypes.get_last_error()))
         return
-    print("WhisperTrad running. Press Ctrl+Win to talk.")
-    print("Model:", _transcriber.backend_detail(current_settings()))
-    print("Hook:", hex(hook))
+    log("WhisperTrad running. Press Ctrl+Win to talk.")
+    log("Model: " + _transcriber.backend_detail(current_settings()))
+    log("Hook: " + hex(hook))
 
     msg = wt.MSG()
     while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
