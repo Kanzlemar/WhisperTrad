@@ -7,6 +7,7 @@
 import time
 import struct
 import threading
+import queue
 import ctypes
 import ctypes.wintypes as wt
 
@@ -173,6 +174,11 @@ _session = None
 _bubble = None
 _settings_win = None
 _settings_win_lock = threading.Lock()
+_settings_gui_reqs = queue.Queue()
+_settings_gui_ready = threading.Event()
+_settings_gui_boot_error = None
+_settings_gui_thread = None
+_settings_gui_lock = threading.Lock()
 
 
 def _timer_schedule(delay, fn):
@@ -785,12 +791,13 @@ def hook_proc(nCode, wParam, lParam):
 # ---------------- Main ----------------
 
 def open_settings_gui():
-    """Open the PySide6 settings window in-process on a dedicated thread.
+    """Open the settings window in-process on a dedicated GUI thread.
 
-    A fresh QApplication + its event loop run in a daemon thread, kept separate
-    from the Win32 GetMessageW hotkey loop so dictation keeps working while the
-    settings window is open. PySide6 is only imported once the GUI is actually
-    requested, keeping the main hotkey path light. No subprocess, no python.exe.
+    The settings GUI (qfluentwidgets + QApplication) lives for the whole process
+    on a daemon thread that imports settings_gui itself, so qfluentwidgets'
+    module-level QObjects and the QApplication share one thread (mixing them
+    across threads hard-crashes on open). The hotkey loop keeps running so
+    dictation still works while the window is open. No subprocess, no python.exe.
     """
     global _settings_win
     with _settings_win_lock:
@@ -798,21 +805,49 @@ def open_settings_gui():
             return  # a settings window is already open
         _settings_win = threading.Event()
     try:
-        t = threading.Thread(target=_run_settings_gui, args=(_settings_win,),
-                             daemon=True)
-        t.start()
+        _ensure_settings_gui()
+        _settings_gui_reqs.put((paths.settings_file(), _settings_closed))
     except Exception as e:
-        _settings_win = None
+        with _settings_win_lock:
+            _settings_win = None
         log("open settings gui failed: " + repr(e))
 
 
-def _run_settings_gui(win_event):
+def _settings_closed():
+    """Called on the GUI thread when the settings window closes."""
     global _settings_win
+    with _settings_win_lock:
+        _settings_win = None
+
+
+def _ensure_settings_gui():
+    """Start the settings GUI thread once, then wait until it is booted."""
+    global _settings_gui_thread, _settings_gui_boot_error
+    with _settings_gui_lock:
+        if (_settings_gui_thread is None
+                or not _settings_gui_thread.is_alive()):
+            _settings_gui_ready.clear()
+            _settings_gui_boot_error = None
+            _settings_gui_thread = threading.Thread(
+                target=_settings_gui_boot, daemon=True,
+                name="whispertrad-settings-gui")
+            _settings_gui_thread.start()
+    if not _settings_gui_ready.wait(20):
+        raise RuntimeError("settings GUI did not start")
+    if _settings_gui_boot_error is not None:
+        raise _settings_gui_boot_error
+
+
+def _settings_gui_boot():
+    global _settings_gui_boot_error
     try:
+        # Imported HERE, on the GUI thread, so qfluentwidgets' module-level
+        # QObjects get this thread's affinity before the QApplication exists.
         import settings_gui
-        settings_gui.main(cfg_path=paths.settings_file())
+        settings_gui.serve(_settings_gui_reqs, _settings_gui_ready)
     except Exception as e:
-        log("settings gui error: " + repr(e))
+        _settings_gui_boot_error = e
+        _settings_gui_ready.set()
     finally:
         with _settings_win_lock:
             _settings_win = None

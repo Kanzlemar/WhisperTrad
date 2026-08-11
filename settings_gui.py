@@ -4,6 +4,7 @@
 # by the main app (which avoids the PySide6 dependency); run standalone, e.g.
 #   python settings_gui.py [path-to-settings.json]
 import os
+import queue
 import sys
 import threading
 
@@ -917,6 +918,55 @@ def _fmt_size(n):
     if n >= 1e6:
         return "%.0f MB" % (n / 1e6)
     return "%.0f KB" % (n / 1e3)
+
+
+_open_windows = []  # Python refs: GC of the wrapper would destroy the widget
+
+
+def serve(req_queue, ready):
+    """Boot the process-wide settings GUI on the calling thread.
+
+    Called from the dedicated GUI thread. The qfluentwidgets import happened on
+    this same thread (see module import + whispertrad's boot thread), so its
+    module-level QObjects and the QApplication share one thread — mixing them
+    across threads hard-crashes on open. Runs the event loop until the process
+    ends, serving window-open requests from ``req_queue`` (each an
+    ``(cfg_path, on_close)`` tuple) and setting ``ready`` once the app exists.
+    """
+    if not _HAS_GUI:
+        print("PySide6 + PyQt-Fluent-Widgets required: "
+              "pip install PySide6-Fluent-Widgets")
+        return
+    from PySide6 import QtCore, QtWidgets
+    app = QtWidgets.QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    poll = QtCore.QTimer()
+    poll.timeout.connect(lambda: _drain_reqs(req_queue))
+    poll.start(50)
+    ready.set()
+    app.exec()
+
+
+def _drain_reqs(req_queue):
+    """Pop window requests onto the GUI thread (called from its event loop)."""
+    while True:
+        try:
+            cfg_path, on_close = req_queue.get_nowait()
+        except queue.Empty:
+            return
+        win = SettingsWindow(cfg_path)
+        win.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        win.destroyed.connect(lambda: _window_closed(win, on_close))
+        _open_windows.append(win)
+        win.show()
+
+
+def _window_closed(win, on_close):
+    if win in _open_windows:
+        _open_windows.remove(win)
+    if on_close is not None:
+        on_close()
+
 
 
 def main(argv=None, cfg_path=None):

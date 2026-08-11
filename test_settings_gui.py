@@ -352,5 +352,93 @@ def _ensure_app():
     return app
 
 
+class SettingsReopenTest(unittest.TestCase):
+    """Settings must reopen after close (regression for the QApplication
+    singleton bug: a fresh QApplication per open threw on the second open).
+
+    Runs in a subprocess with a clean QApplication lifecycle: the module-level
+    QApplication above would otherwise occupy the singleton and mask the bug.
+    Drives the real user-facing seam (whispertrad.open_settings_gui -> close
+    -> reopen) and asserts each open shows a window and each close clears the
+    already-open guard. settings_gui must NOT be imported on the main thread
+    first: qfluentwidgets' module-level QObjects must be created on the same
+    thread as the QApplication, so the fixture reads window state via the
+    cached module only after the GUI thread has booted it.
+    """
+
+    _FIXTURE = r'''
+import os
+import sys
+import tempfile
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, {repo!r})
+
+import paths
+
+paths.settings_file = lambda: os.path.join(
+    tempfile.mkdtemp(), "settings.json")
+
+import whispertrad
+
+
+def wait(cond, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def open_close(n):
+    whispertrad.open_settings_gui()
+    # settings_gui is imported lazily on the GUI thread; importing it here is a
+    # cache hit (no re-init), only to read window state.
+    import settings_gui
+    if not wait(lambda: bool(settings_gui._open_windows)):
+        print("open #%d: no window" % n, flush=True)
+        return False
+    win = settings_gui._open_windows[0]
+    from PySide6 import QtCore
+    QtCore.QMetaObject.invokeMethod(win, "close",
+                                    QtCore.Qt.QueuedConnection)
+    if not wait(lambda: whispertrad._settings_win is None):
+        print("open #%d: guard not cleared" % n, flush=True)
+        return False
+    print("open #%d: ok" % n, flush=True)
+    return True
+
+
+ok = True
+for i in range(1, 4):
+    ok = open_close(i) and ok
+print("RESULT:", "PASS" if ok else "FAIL", flush=True)
+sys.exit(0 if ok else 1)
+'''
+
+    def test_settings_window_reopens_after_close(self):
+        import subprocess
+        repo = os.path.dirname(os.path.abspath(__file__))
+        fd, script = tempfile.mkstemp(suffix=".py")
+        os.close(fd)
+        with open(script, "w") as f:
+            f.write(self._FIXTURE.format(repo=repo))
+        try:
+            env = dict(os.environ)
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            proc = subprocess.run(
+                [sys.executable, script], env=env, capture_output=True,
+                text=True, timeout=120)
+        finally:
+            os.unlink(script)
+        self.assertEqual(
+            proc.returncode, 0,
+            "reopen fixture failed:\nstdout:\n%s\nstderr:\n%s"
+            % (proc.stdout, proc.stderr))
+        self.assertIn("RESULT: PASS", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
