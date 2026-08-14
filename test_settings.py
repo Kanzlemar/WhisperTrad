@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 
 from settings import (
@@ -523,3 +524,97 @@ class SettingsPathTest(unittest.TestCase):
         """settings_path uses a 'flag' to name the file under a directory."""
         self.assertEqual(
             settings_path("C:/x", "myflag"), os.path.join("C:/x", "myflag.json"))
+
+
+class AtomicSaveTest(unittest.TestCase):
+    """save_settings must never hand a partial file to a concurrent reader."""
+
+    @staticmethod
+    def _distinct_cfgs():
+        a = copy.deepcopy(DEFAULTS)
+        a["language"] = "zh-CN"
+        a["delivery_mode"] = "type"
+        a["model"]["device"] = "cpu"
+        b = copy.deepcopy(DEFAULTS)
+        b["language"] = "en"
+        b["delivery_mode"] = "paste"
+        b["model"]["device"] = "cuda"
+        b["recording"]["device"] = "Mic"
+        return a, b
+
+    def test_reader_never_observes_partial_or_default_cfg(self):
+        """A writer loop + reader loop: every read is the full old or full new
+        config, never a merged default or a partial JSON."""
+        a, b = self._distinct_cfgs()
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            save_settings(p, a)
+            stop = threading.Event()
+            errors = []
+            seen = []
+
+            def writer():
+                for i in range(150):
+                    save_settings(p, a if i % 2 else b)
+
+            def reader():
+                while not stop.is_set():
+                    try:
+                        cfg = load_settings(p)
+                    except Exception as e:  # a partial JSON must never raise
+                        errors.append(e)
+                        return
+                    if cfg["model"]["device"] not in ("cuda", "cpu"):
+                        errors.append(ValueError("stale default observed"))
+                        return
+                    seen.append((cfg["language"], cfg["delivery_mode"],
+                                 cfg["model"]["device"]))
+                    if cfg["model"]["device"] == "cpu":
+                        ok = (cfg["language"], cfg["delivery_mode"]) == ("zh-CN", "type")
+                    else:
+                        ok = (cfg["language"], cfg["delivery_mode"]) == ("en", "paste")
+                    if not ok:
+                        errors.append(ValueError("mixed config observed"))
+                        return
+
+            t = threading.Thread(target=writer)
+            r = threading.Thread(target=reader)
+            t.start(); r.start()
+            t.join()
+            stop.set()
+            r.join()
+        self.assertEqual(errors, [])
+        self.assertTrue(seen)
+
+    def test_crash_between_write_and_replace_keeps_old_file(self):
+        """A failure after the temp write must leave the old settings intact."""
+        import settings as settings_mod
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            save_settings(p, self._distinct_cfgs()[0])
+            before = open(p, encoding="utf-8").read()
+            original_replace = os.replace
+
+            def boom(src, dst):
+                raise OSError("simulated crash")
+
+            os.replace = boom
+            try:
+                with self.assertRaises(OSError):
+                    save_settings(p, self._distinct_cfgs()[1])
+            finally:
+                os.replace = original_replace
+            after = open(p, encoding="utf-8").read()
+            leftovers = [n for n in os.listdir(d) if n != "settings.json"]
+        self.assertEqual(after, before)
+        self.assertEqual(leftovers, [])  # temp file cleaned up
+
+    def test_save_never_leaves_temp_files_behind(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            for i in range(10):
+                cfg = copy.deepcopy(DEFAULTS)
+                cfg["language"] = "en" if i % 2 else "yue"
+                save_settings(p, cfg)
+            leftovers = [n for n in os.listdir(d) if n != "settings.json"]
+        self.assertEqual(leftovers, [])

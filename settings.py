@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import sys
+import tempfile
 
 from paths import models_dir as _models_dir
 
@@ -146,8 +147,27 @@ def load_settings(cfg_path):
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:
             loaded = json.load(f)
+    except FileNotFoundError:
+        loaded = {}   # absent file = factory defaults, no retry cost
     except (OSError, ValueError):
-        loaded = {}
+        # A cold reader can transiently hit a file that is mid-replace
+        # (Windows renames over an open file in two phases) and must never
+        # fall back to defaults for a keystroke that landed in that window;
+        # retry briefly before treating the file as genuinely bad.
+        import time
+        deadline = time.time() + 0.2
+        while True:
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                break
+            except FileNotFoundError:
+                loaded = {}
+                break
+            except (OSError, ValueError):
+                if time.time() >= deadline:
+                    break
+                time.sleep(0.001)
     if not isinstance(loaded, dict):
         loaded = {}
     raw_model = loaded.get("model")
@@ -160,9 +180,43 @@ def load_settings(cfg_path):
 
 
 def save_settings(cfg_path, cfg):
-    """Persist the full settings dict to a JSON file at cfg_path."""
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    """Persist the full settings dict to a JSON file at cfg_path.
+
+    Atomic: the config is written to a temp file in the same directory,
+    flushed and fsynced, then moved over the target with ``os.replace`` — so
+    a cold reader (the hook cold-reads this file on every keydown) can only
+    ever see the complete old or the complete new configuration, never a
+    partially-written one. A failure between write and replace leaves the old
+    settings.json fully intact; the temp file is removed on failure.
+
+    Windows quirk: a reader that happens to hold the file open blocks the
+    rename with a transient ``PermissionError`` (no FILE_SHARE_DELETE on a
+    plain ``open``), so the replace is retried briefly before giving up.
+    """
+    import time
+    directory = os.path.dirname(os.path.abspath(cfg_path))
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=os.path.basename(cfg_path) + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        deadline = time.time() + 0.5
+        while True:
+            try:
+                os.replace(tmp_path, cfg_path)
+                break
+            except PermissionError:
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.001)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _validate_recording(cfg):
