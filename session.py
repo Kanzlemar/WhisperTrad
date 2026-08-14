@@ -3,15 +3,17 @@
 # Gesture events drive it: ``start()`` on press, ``stop_and_deliver()`` at the
 # end of a hold (or a locked-mode stop), ``discard()`` for a stray tap. The
 # dependencies (recorder, transcriber, converter, deliver, notifier) arrive as
-# injected adapters so the orchestration is unit-testable; the tough global
-# state it used to drag around now concentrates here.
+# injected adapters so the orchestration is unit-testable; the settings
+# decisions it applies — the recording device/sample rate, whether to convert
+# to Traditional, and the delivery mode — arrive as injected policy callables
+# through the same seam. The tough global state it used to drag around now
+# concentrates here.
 import threading
-
-import settings as settings_mod
 
 
 class Session:
     def __init__(self, recorder, transcriber, converter, deliver, settings_getter,
+                 recording_params, should_convert, delivery_mode,
                  log=None, bubble=None, hide_bubble=None, wav_scratch="",
                  run_in_background=None):
         self._recorder = recorder
@@ -19,6 +21,9 @@ class Session:
         self._converter = converter
         self._deliver = deliver
         self._get_settings = settings_getter
+        self._recording_params = recording_params
+        self._should_convert = should_convert
+        self._delivery_mode = delivery_mode
         self._log = log or (lambda msg: None)
         self._bubble = bubble or (lambda mode, text="", hold_s=0: None)
         self._hide_bubble = hide_bubble or (lambda: None)
@@ -37,7 +42,7 @@ class Session:
         if self.busy:
             return False
         cfg = self._get_settings()
-        device, sample_rate = settings_mod.recording_params(cfg)
+        device, sample_rate = self._recording_params(cfg)
         try:
             self._recorder.start(device=device, sample_rate=sample_rate)
         except Exception as e:
@@ -79,10 +84,10 @@ class Session:
                     self._bubble("error", hold_s=2.5)
                     return
                 text = transcript.text
-                if settings_mod.should_convert(cfg, transcript.language or ""):
+                if self._should_convert(cfg, transcript.language or ""):
                     text = self._converter.convert(text)
                     self._log("converted=[" + text + "]")
-                used = self._deliver(text, settings_mod.delivery_mode(cfg))
+                used = self._deliver(text, self._delivery_mode(cfg))
                 self._log("delivered mode=%s" % used)
                 done_label = "已輸入" if used == "type" else "已貼入"
                 self._bubble("done", text=done_label + " · " + backend, hold_s=1.8)

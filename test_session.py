@@ -1,9 +1,10 @@
 # Tests for the session module. The record->deliver orchestration is exercised
-# through its public interface with fake adapters — no audio, no win32.
+# through its public interface with fake adapters — no audio, no win32, and no
+# real settings module (every policy decision is an explicit fake).
 import copy
 import unittest
 
-import settings as settings_mod
+import settings as settings_mod  # only for building cfg fixtures
 from session import Session
 from transcriber import Transcript
 
@@ -14,6 +15,30 @@ def make_cfg(preset="whisper-small", language="en", convert=True):
     cfg["language"] = language
     cfg["convert_to_traditional"] = convert
     return cfg
+
+
+class FakePolicy:
+    """A policy callable that records every invocation and answers via `fn`."""
+
+    def __init__(self, fn):
+        self._fn = fn
+        self.calls = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self._fn(*args)
+
+
+def make_default_policies(cfg):
+    """Trivial passthroughs over the cfg fixture (not the settings module)."""
+    return {
+        "recording_params": FakePolicy(
+            lambda c: (c["recording"]["device"], c["recording"]["sample_rate"])),
+        "should_convert": FakePolicy(
+            lambda c, lang: bool(c["convert_to_traditional"] and lang)
+            and (lang.startswith("zh") or lang.startswith("yue"))),
+        "delivery_mode": FakePolicy(lambda c: c.get("delivery_mode", "paste")),
+    }
 
 
 class FakeRecorder:
@@ -86,7 +111,7 @@ class Notifier:
 
 class Rig:
     def __init__(self, recorder=None, transcriber=None, converter=None,
-                 cfg=None, runner=None):
+                 cfg=None, runner=None, policies=None):
         self.recorder = recorder or FakeRecorder()
         self.transcriber = transcriber or FakeTranscriber()
         self.converter = converter or FakeConverter()
@@ -94,12 +119,16 @@ class Rig:
         self.deliver = FakeDeliver()
         self.cfg = cfg or make_cfg()
         self.runner = runner
+        self.policies = policies or make_default_policies(self.cfg)
         self.session = Session(
             recorder=self.recorder,
             transcriber=self.transcriber,
             converter=self.converter,
             deliver=self.deliver.deliver,
             settings_getter=lambda: self.cfg,
+            recording_params=self.policies["recording_params"],
+            should_convert=self.policies["should_convert"],
+            delivery_mode=self.policies["delivery_mode"],
             log=self.notifier.log,
             bubble=self.notifier.bubble,
             hide_bubble=self.notifier.hide_bubble,
@@ -115,11 +144,17 @@ class StartStopTest(unittest.TestCase):
         self.assertTrue(r.session.recording)
         self.assertEqual(r.recorder.started, [("default", 16000)])
 
+    def test_start_asks_the_injected_recording_policy(self):
+        r = Rig()
+        r.session.start()
+        self.assertEqual(r.policies["recording_params"].calls, [(r.cfg,)])
+
     def test_start_passes_configured_device_and_rate(self):
-        cfg = make_cfg()
-        cfg["recording"]["device"] = "Mic"
-        cfg["recording"]["sample_rate"] = 44100
-        r = Rig(cfg=cfg)
+        r = Rig(policies={
+            "recording_params": FakePolicy(lambda c: ("Mic", 44100)),
+            "should_convert": FakePolicy(lambda c, lang: False),
+            "delivery_mode": FakePolicy(lambda c: "paste"),
+        })
         r.session.start()
         self.assertEqual(r.recorder.started, [("Mic", 44100)])
 
@@ -172,11 +207,33 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(r.converter.calls, ["简体"])
         self.assertEqual(r.deliver.calls, [("conv:简体", "paste")])
 
+    def test_convert_policy_false_skips_converter(self):
+        """The injected should_convert decides the route, not the language."""
+        t = Transcript("简体", "zh", "SenseVoice")
+        r = Rig(transcriber=FakeTranscriber(transcript=t),
+                policies={
+                    "recording_params": FakePolicy(lambda c: ("default", 16000)),
+                    "should_convert": FakePolicy(lambda c, lang: False),
+                    "delivery_mode": FakePolicy(lambda c: "paste"),
+                })
+        r.session.start()
+        r.session.stop_and_deliver()
+        self.assertEqual(r.converter.calls, [])
+        self.assertEqual(r.deliver.calls, [("简体", "paste")])
+
+    def test_convert_policy_sees_language_and_cfg(self):
+        t = Transcript("简体", "zh", "SenseVoice")
+        r = Rig(transcriber=FakeTranscriber(transcript=t))
+        r.session.start()
+        r.session.stop_and_deliver()
+        self.assertEqual(r.policies["should_convert"].calls, [(r.cfg, "zh")])
+
     def test_english_skips_converter(self):
         r = Rig()
         r.session.start()
         r.session.stop_and_deliver()
         self.assertEqual(r.converter.calls, [])
+        self.assertEqual(r.policies["should_convert"].calls, [(r.cfg, "en")])
 
     def test_transcribe_error_bubbles_and_clears_busy(self):
         r = Rig(transcriber=FakeTranscriber(error=RuntimeError("boom")))
@@ -188,9 +245,12 @@ class PipelineTest(unittest.TestCase):
 
     def test_type_mode_forwards_text_untouched_with_type(self):
         t = Transcript("你好\n世界\r", "yue", "SenseVoice")
-        cfg = make_cfg(language="yue")
-        cfg["delivery_mode"] = "type"
-        r = Rig(transcriber=FakeTranscriber(transcript=t), cfg=cfg)
+        r = Rig(transcriber=FakeTranscriber(transcript=t),
+                policies={
+                    "recording_params": FakePolicy(lambda c: ("default", 16000)),
+                    "should_convert": FakePolicy(lambda c, lang: True),
+                    "delivery_mode": FakePolicy(lambda c: "type"),
+                })
         r.session.start()
         r.session.stop_and_deliver()
         self.assertEqual(r.deliver.calls, [("conv:你好\n世界\r", "type")])
@@ -199,12 +259,21 @@ class PipelineTest(unittest.TestCase):
 
     def test_paste_mode_keeps_newlines_untouched(self):
         t = Transcript("你好\n世界", "yue", "SenseVoice")
-        cfg = make_cfg(language="yue")
-        cfg["delivery_mode"] = "paste"
-        r = Rig(transcriber=FakeTranscriber(transcript=t), cfg=cfg)
+        r = Rig(transcriber=FakeTranscriber(transcript=t))
         r.session.start()
         r.session.stop_and_deliver()
         self.assertEqual(r.deliver.calls, [("conv:你好\n世界", "paste")])
+
+    def test_delivery_mode_fake_controls_delivery(self):
+        r = Rig(policies={
+            "recording_params": FakePolicy(lambda c: ("default", 16000)),
+            "should_convert": FakePolicy(lambda c, lang: False),
+            "delivery_mode": FakePolicy(lambda c: "type"),
+        })
+        r.session.start()
+        r.session.stop_and_deliver()
+        self.assertEqual(r.policies["delivery_mode"].calls, [(r.cfg,)])
+        self.assertEqual(r.deliver.calls, [("hello", "type")])
 
 
 class BusyGuardTest(unittest.TestCase):
