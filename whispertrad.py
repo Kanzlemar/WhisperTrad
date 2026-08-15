@@ -12,6 +12,7 @@ import queue
 import traceback
 import ctypes
 import ctypes.wintypes as wt
+import collections
 
 APP_TITLE = "WhisperTrad"
 
@@ -22,16 +23,6 @@ WM_KEYUP = 0x0101
 WM_SYSKEYDOWN = 0x0104
 WM_SYSKEYUP = 0x0105
 WM_QUIT = 0x0012
-
-VK_CONTROL = 0x11
-VK_LCONTROL = 0xA2
-VK_RCONTROL = 0xA3
-VK_LWIN = 0x5B
-VK_RWIN = 0x5C
-VK_MENU = 0x12
-VK_LMENU = 0xA4
-VK_RMENU = 0xA5
-VK_SHIFT = 0x10
 
 USER32 = ctypes.WinDLL("user32", use_last_error=True)
 KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -208,6 +199,7 @@ def install_excepthooks(log_fn):
 import audio_io
 import converter
 import delivery
+import hotkey_decision
 import paths
 import settings as settings_mod
 from gestures import GestureDetector
@@ -280,6 +272,13 @@ def _segment_dist(px, py, ax, ay, bx, by):
     return ((px - (ax + vx * t)) ** 2 + (py - (ay + vy * t)) ** 2) ** 0.5
 
 
+# The painter's view of the bubble at one instant: every mutable field it
+# reads, captured together under _anim_lock so a rendered frame can never mix
+# state from two mode transitions.
+_BubbleSnap = collections.namedtuple(
+    "_BubbleSnap", "mode text phase shake cnv_w cnv_h x y")
+
+
 class Bubble:
     """Always-on-top rounded mic bubble (Wispr Flow style).
 
@@ -342,9 +341,11 @@ class Bubble:
         self._shown = False
         self._hide_timer = None
         self._anim_thread = None
+        self._anim_token = 0
         self._anim_stop = threading.Event()
         self._anim_lock = threading.Lock()
         self._phase = 0.0
+        self._shake = 0.0
         self._mode = "text"
         self._text = ""
         self._cnv_w = 0
@@ -480,13 +481,16 @@ class Bubble:
         return w, h
 
     # ---- raster to premultiplied BGRA buffer ----
-    def _static(self, mode):
-        """Build the body + shadow + icon once per mode; cached."""
-        key = (mode, self._cnv_w, self._cnv_h)
+    def _static(self, mode, cnv_w, cnv_h):
+        """Build the body + shadow + icon once per mode; cached.
+
+        Pure in the canvas dimensions: the cache key includes ``cnv_w/cnv_h``
+        so the layer can never be reused for a different-size transition.
+        """
+        key = (mode, cnv_w, cnv_h)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
-        cnv_w, cnv_h = self._cnv_w, self._cnv_h
         R = self.R
         cxc, cyc = cnv_w / 2.0, cnv_h / 2.0
         hw = (cnv_w - self.SHADOW * 2) / 2.0
@@ -554,15 +558,14 @@ class Bubble:
         self._cache[key] = buf
         return buf
 
-    def _render(self, mode, text, phase, shake):
+    def _render(self, mode, text, phase, shake, cnv_w, cnv_h):
         import math
-        cnv_w, cnv_h = self._cnv_w, self._cnv_h
         cxc, cyc = cnv_w / 2.0, cnv_h / 2.0
         R = self.R
         hw = (cnv_w - self.SHADOW * 2) / 2.0
         hh = (cnv_h - self.SHADOW * 2) / 2.0
 
-        buf = bytearray(self._static(mode))   # fast copy of cached static layer
+        buf = bytearray(self._static(mode, cnv_w, cnv_h))  # cached static layer
 
         # error shake: nudge pixels horizontally
         if mode == "error" and shake:
@@ -611,7 +614,7 @@ class Bubble:
                         buf[idx + 3] = min(255, int(a0 + ring * 120)) & 255
         return buf, cnv_w, cnv_h
 
-    def _overlay_text(self, buf, mode, text):
+    def _overlay_text(self, buf, mode, text, cnv_w, cnv_h):
         """Draw the label text over the rendered body (done/text modes).
 
         GDI DrawTextW writes glyph pixels into a 32bpp DIB with the alpha byte
@@ -624,7 +627,6 @@ class Bubble:
         import struct as _st
         if mode not in ("done", "text") or not text:
             return buf
-        cnv_w, cnv_h = self._cnv_w, self._cnv_h
         hdc = USER32.GetDC(self._hwnd)
         mem = GDI32.CreateCompatibleDC(hdc)
         bi = _st.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
@@ -669,36 +671,45 @@ class Bubble:
             USER32.ReleaseDC(self._hwnd, hdc)
 
     # ---- window paint (draw buf into layered window, optional text) ----
-    def _paint(self):
+    def _paint(self, snap):
         import struct
-        try:
-            buf, cnv_w, cnv_h = self._render(
-                self._mode, self._text, self._phase, self._shake)
-            buf = self._overlay_text(buf, self._mode, self._text)
-            hdc = USER32.GetDC(self._hwnd)
-            mem = GDI32.CreateCompatibleDC(hdc)
-            bi = struct.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
-            bits = ctypes.c_void_p()
-            hbmp = GDI32.CreateDIBSection(hdc, bi, 0, ctypes.byref(bits), None, 0)
-            old = GDI32.SelectObject(mem, hbmp)
+        with self._anim_lock:
             try:
-                ctypes.memmove(bits, bytes(buf), len(buf))
+                cnv_w, cnv_h = snap.cnv_w, snap.cnv_h
+                buf, w, h = self._render(
+                    snap.mode, snap.text, snap.phase, snap.shake, cnv_w, cnv_h)
+                buf = self._overlay_text(buf, snap.mode, snap.text, cnv_w, cnv_h)
+                hdc = USER32.GetDC(self._hwnd)
+                mem = GDI32.CreateCompatibleDC(hdc)
+                bi = struct.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
+                bits = ctypes.c_void_p()
+                hbmp = GDI32.CreateDIBSection(hdc, bi, 0, ctypes.byref(bits), None, 0)
+                old = GDI32.SelectObject(mem, hbmp)
+                try:
+                    ctypes.memmove(bits, bytes(buf), len(buf))
 
-                bf = struct.pack("<BBBB", 0, 0, 255, 1)  # premultiplied
-                pt_src = wt.POINT(0, 0)
-                sz = wt.SIZE(cnv_w, cnv_h)
-                pt_dst = wt.POINT(self._x, self._y)
-                USER32.UpdateLayeredWindow(
-                    self._hwnd, hdc, ctypes.byref(pt_dst), ctypes.byref(sz),
-                    mem, ctypes.byref(pt_src), 0, bf, self.ULW_ALPHA)
-            finally:
-                GDI32.SelectObject(mem, old)
-            if hbmp:
-                GDI32.DeleteObject(hbmp)
-            GDI32.DeleteDC(mem)
-            USER32.ReleaseDC(self._hwnd, hdc)
-        except Exception as e:
-            log("bubble paint error: " + repr(e))
+                    bf = struct.pack("<BBBB", 0, 0, 255, 1)  # premultiplied
+                    pt_src = wt.POINT(0, 0)
+                    sz = wt.SIZE(cnv_w, cnv_h)
+                    pt_dst = wt.POINT(snap.x, snap.y)
+                    USER32.UpdateLayeredWindow(
+                        self._hwnd, hdc, ctypes.byref(pt_dst), ctypes.byref(sz),
+                        mem, ctypes.byref(pt_src), 0, bf, self.ULW_ALPHA)
+                finally:
+                    GDI32.SelectObject(mem, old)
+                if hbmp:
+                    GDI32.DeleteObject(hbmp)
+                GDI32.DeleteDC(mem)
+                USER32.ReleaseDC(self._hwnd, hdc)
+            except Exception as e:
+                log("bubble paint error: " + repr(e))
+
+    # ---- snapshot: one lock guards every field the painter reads ----
+    def _snapshot_locked(self):
+        """Returns the fields the painter reads; caller must hold ``_anim_lock``."""
+        return _BubbleSnap(self._mode, self._text, self._phase,
+                           self._shake, self._cnv_w, self._cnv_h,
+                           self._x, self._y)
 
     # ---- public state API ----
     def set_mode(self, mode, text="", hold_s=0):
@@ -706,17 +717,19 @@ class Bubble:
         if self._hide_timer:
             self._hide_timer.cancel(); self._hide_timer = None
         with self._anim_lock:
+            cnv_w, cnv_h = self._canvas_size(mode, text)
             self._mode = mode
             self._text = text
             self._phase = 0.0
             self._shake = 2.0 if mode == "error" else 0.0
-        self._cnv_w, self._cnv_h = self._canvas_size(mode, text)
-        # layout the window
-        x, y = _bubble_position(self._cnv_w, self._cnv_h)
-        self._x, self._y = x, y
-        self._paint()
+            self._cnv_w, self._cnv_h = cnv_w, cnv_h
+            self._x, self._y = _bubble_position(cnv_w, cnv_h)
+            snap = self._snapshot_locked()
+        # paint from the one consistent snapshot; _paint takes the lock itself
+        self._paint(snap)
+        x, y, cnv_w, cnv_h = snap.x, snap.y, snap.cnv_w, snap.cnv_h
         USER32.SetWindowPos(self._hwnd, HWND_TOPMOST,
-                            x, y, self._cnv_w, self._cnv_h,
+                            x, y, cnv_w, cnv_h,
                             0x0002 | 0x0010)  # NOACTIVATE|SHOWWINDOW
         USER32.ShowWindow(self._hwnd, 4)  # SW_SHOWNOACTIVATE
         self._shown = True
@@ -724,7 +737,9 @@ class Bubble:
         anim = mode in ("recording", "processing", "error", "locked")
         if anim:
             self._anim_stop.clear()
-            self._anim_thread = threading.Thread(target=self._anim_loop, daemon=True)
+            self._anim_token += 1
+            self._anim_thread = threading.Thread(
+                target=self._anim_loop, args=(self._anim_token,), daemon=True)
             self._anim_thread.start()
         elif self._anim_thread is not None:
             self._anim_thread = None
@@ -734,7 +749,7 @@ class Bubble:
             self._hide_timer.daemon = True
             self._hide_timer.start()
 
-    def _anim_loop(self):
+    def _anim_loop(self, token):
         import time as _t
         while not self._anim_stop.is_set():
             _t.sleep(1.0 / 30.0)
@@ -743,7 +758,12 @@ class Bubble:
                     self._phase += 1.0 / 30.0
                 else:  # error -> dampen shake
                     self._shake = max(0.0, self._shake - 2.0 / 30.0)
-            self._paint()
+                snap = self._snapshot_locked()
+            # a newer set_mode may have re-cleared the shared stop event:
+            # the token bumps retire superseded loops
+            if (self._anim_stop.is_set() or token != self._anim_token):
+                break
+            self._paint(snap)
 
     def hide(self):
         self._anim_stop.set()
@@ -833,34 +853,56 @@ def _enter_locked():
         bubble_mode("locked")
 
 
+def handle_event(kind, vk):
+    """Decode-free adapter: cold-read settings, decide, apply.
+
+    Returns True when the key must be swallowed (the hook returns 1 so the
+    matched chord — e.g. the Win key opening the Start menu — never reaches
+    the OS). The modifier-state storage lives here, between events; the
+    decision module itself is pure.
+    """
+    global _hotkey_state
+    cfg = current_settings()
+    hk = cfg["hotkey"]
+    busy = _session is not None and _session.busy
+    action, updated = hotkey_decision.decide(
+        kind, vk, _hotkey_state, hk, busy, _paused)
+    _hotkey_state = updated
+    return _dispatch(action)
+
+
+def _dispatch(action):
+    """Apply a decision-module action to the gesture/session/bubble."""
+    if action == hotkey_decision.ACTION_PRESS_DOWN:
+        if _gesture is not None:
+            _gesture.press_down()
+            return True
+        return False
+    if action == hotkey_decision.ACTION_PRESS_UP:
+        if _gesture is not None:
+            _gesture.press_up()
+        return False
+    if action == hotkey_decision.ACTION_SWALLOW:
+        if _gesture is not None:
+            notify(hotkey_decision.BUSY_NOTIFY)
+            return True
+        return False
+    return False  # ACTION_IGNORE
+
+
 def hook_proc(nCode, wParam, lParam):
+    """Thin Win32 adapter: decode the event, then delegate to handle_event."""
     if nCode >= 0:
         kbd = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         vk = kbd.vkCode
-        msg = wParam
-        down = msg in (WM_KEYDOWN, WM_SYSKEYDOWN)
-        up = msg in (WM_KEYUP, WM_SYSKEYUP)
-
-        if vk in (VK_CONTROL, VK_LCONTROL, VK_RCONTROL):
-            _hotkey_state["ctrl"] = bool(down)
-        elif vk in (VK_LWIN, VK_RWIN):
-            _hotkey_state["win"] = bool(down)
-        elif vk in (VK_MENU, VK_LMENU, VK_RMENU):
-            _hotkey_state["alt"] = bool(down)
-        elif vk == VK_SHIFT:
-            _hotkey_state["shift"] = bool(down)
-
-        hk = current_settings()["hotkey"]
-        if down and _gesture is not None and hotkey_allowed(_paused):
-            if settings_mod.hotkey_match(hk, _hotkey_state, vk):
-                if _session is not None and _session.busy:
-                    notify("Still processing, please wait...")
-                    return 1  # swallow so it doesn't open Start menu
-                _gesture.press_down()
-                return 1  # swallow so it doesn't open Start menu
-        elif up and _gesture is not None and hotkey_allowed(_paused) and vk == hk["vk"]:
-            _gesture.press_up()
-
+        if wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
+            kind = "down"
+        elif wParam in (WM_KEYUP, WM_SYSKEYUP):
+            kind = "up"
+        else:
+            kind = None
+        if kind is not None and handle_event(kind, vk):
+            return 1  # swallow so it doesn't reach the OS
     return USER32.CallNextHookEx(None, nCode, wParam, lParam)
 
 

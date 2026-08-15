@@ -23,11 +23,23 @@ class HubBackend:
 
 
 class HuggingFaceHub(HubBackend):
-    """Default backend: Hugging Face snapshot downloads + in-app CT2 conversion."""
+    """Default backend: Hugging Face snapshot downloads + in-app CT2 conversion.
 
-    def __init__(self, user_dir=None, log=None):
+    The two grey-zone pieces are injectable so the hub's own risky logic can
+    run offline in tests: ``model_info`` (the HfApi sibling/byte listing),
+    ``download_file`` (a single repo file -> local_dir) and
+    ``convert_checkpoint`` (a staged HF snapshot -> CT2). The defaults are the
+    real lazy imports; tests substitute whichever seam is under test and
+    exercise everything downstream with fake file trees.
+    """
+
+    def __init__(self, user_dir=None, log=None, model_info=None,
+                 download_file=None, convert_checkpoint=None):
         self._user_dir = user_dir
         self._log = log or (lambda msg: None)
+        self._model_info = model_info or self._real_model_info
+        self._download_file = download_file or self._real_download_file
+        self._convert_checkpoint = convert_checkpoint or self._real_convert_checkpoint
 
     # ---- public ----
     def planned_size(self, spec):
@@ -62,7 +74,7 @@ class HuggingFaceHub(HubBackend):
             self._download_repo(repo, dest_dir, progress, cancel)
 
     # ---- helpers ----
-    def _model_info(self, repo):
+    def _real_model_info(self, repo):
         from huggingface_hub import HfApi
         info = HfApi().model_info(repo, files_metadata=True)
         total = sum((getattr(s, "size", None) or 0) for s in
@@ -95,10 +107,21 @@ class HuggingFaceHub(HubBackend):
             base = paths.user_models_dir()
         return os.path.join(base, ".hub-cache")
 
-    def _download_repo(self, repo, dest_dir, progress, cancel):
+    def _real_download_file(self, repo, filename, dest_dir, cache_dir, on_byte):
+        """Download one repo file into `dest_dir`, piping tqdm's byte updates
+        into the accumulator (`on_byte`)."""
         from huggingface_hub import hf_hub_download
         from tqdm.auto import tqdm
 
+        class _Bar(tqdm):
+            def update(self, n=1):
+                on_byte(n)
+                return super().update(n)
+
+        hf_hub_download(repo, filename, local_dir=dest_dir,
+                        tqdm_class=_Bar, cache_dir=cache_dir)
+
+    def _download_repo(self, repo, dest_dir, progress, cancel):
         info = self._model_info(repo)
         files = info["siblings"]
         if not files:
@@ -106,38 +129,37 @@ class HuggingFaceHub(HubBackend):
         total = info["total_bytes"] or len(files)
         acc = _Accumulator(total, progress, cancel)
 
-        class _Bar(tqdm):
-            def update(self, n=1):
-                acc.step(n)
-                return super().update(n)
-
         os.makedirs(dest_dir, exist_ok=True)
         cache_dir = self._cache_dir()
         for f in files:
             if cancel is not None and cancel.is_set():
                 raise RuntimeError("已取消下載")
-            hf_hub_download(repo, f.rfilename, local_dir=dest_dir,
-                            tqdm_class=_Bar, cache_dir=cache_dir)
+            self._download_file(
+                repo, f.rfilename, dest_dir, cache_dir, acc.step)
 
-    def _install_converted(self, repo, dest_dir, progress, cancel):
-        """Stage the HF snapshot, convert to CTranslate2, then tidy up."""
+    def _real_convert_checkpoint(self, staging, dest_dir):
+        """Convert a staged HF-format snapshot into a CT2 checkpoint."""
         import transformers  # noqa: F401  (dependency gate: bundle ships it)
         from ctranslate2.converters import TransformersConverter
 
+        copy_files = [f for f in ("preprocessor_config.json",
+                                  "generation_config.json")
+                      if os.path.isfile(os.path.join(staging, f))]
+        os.makedirs(dest_dir, exist_ok=True)
+        TransformersConverter(staging, low_cpu_mem_usage=True,
+                              copy_files=copy_files or None
+                              ).convert(dest_dir, force=True,
+                                        quantization=None)
+
+    def _install_converted(self, repo, dest_dir, progress, cancel):
+        """Stage the HF snapshot, convert to CTranslate2, then tidy up."""
         cache_dir = self._cache_dir()
         staging = dest_dir + ".hfsrc"
         shutil.rmtree(staging, ignore_errors=True)
         try:
             self._download_repo(repo, staging, progress, cancel)
             progress(0, 0, "converting")
-            copy_files = [f for f in ("preprocessor_config.json",
-                                      "generation_config.json")
-                          if os.path.isfile(os.path.join(staging, f))]
-            os.makedirs(dest_dir, exist_ok=True)
-            TransformersConverter(staging, low_cpu_mem_usage=True,
-                                  copy_files=copy_files or None
-                                  ).convert(dest_dir, force=True,
-                                            quantization=None)
+            self._convert_checkpoint(staging, dest_dir)
             progress(1, 1, "converting")
         finally:
             shutil.rmtree(staging, ignore_errors=True)
