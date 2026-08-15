@@ -4,7 +4,19 @@
 
 **Blocked by:** 02 — Audio I/O module; 03 — Transcriber module.
 
-**Status:** ready-for-agent
+**Status:** resolved
+
+## Answer
+
+Done. `session.py::Session` envelopes the record→convert→deliver choreography from `transcribe_and_configure`, with collaborators injected: a `Recorder`, a `Transcriber`, a converter/delivery function, transport-free policy callables (`recording_params`, `should_convert`, `delivery_mode`, `settings_getter`) and adapters (`run_in_background`, `notifier`). Its methods `start`/`stop_and_deliver`/`discard` carry the busy guard, no-audio → error bubble, non-Cantonese error, paste-newlines ordering, and build the done bubble with the transcript's `backend_label`. `test_session.py` pins exactly-once delivery + label, no-audio, empty-text, convert on/off and language-dependent convert policy, English non-conversion, transcribe-error bubbling + busy clear, type vs paste modes, fake delivery injection, and the busy preserve-noop.
+
+## Comments
+
+- [x] Exactly-once stop-delivery of one recording; behavior preserved
+- [x] Busy-guard; half-recorded behavior defined and tested
+- [x] no-audio/empty-text error paths tested
+- [x] Session consumes the recorder/transcriber/config via seams; result label from the transcript
+- [x] Uses its own recording-convert-deliver config; converter/delivery factored for tests; public API surface is minimal
 
 - [ ] `stop_and_paste` runs save → transcribe → (conditional convert) → clipboard → paste → done-bubble, exactly once, in that order.
 - [ ] No-audio yields an error bubble, not a paste.

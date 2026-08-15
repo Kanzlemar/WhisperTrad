@@ -4,7 +4,20 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** resolved
+
+## Answer
+
+Done in `ca6b6cc`. `transcriber.py` is the spec's deep module: `transcribe(wav_path, cfg) → Transcript(text, language, backend_label)` plus `warmup(cfg)`. It owns the engine router (funasr | whisper | auto), the model pool keyed by `(source, device, compute_type)` with lib-load errors cached, tag/language handling and the empty-output guard, the IndexError→zh retry, and the CT2-missing fallback (`resolve_whisper_source` emits the `tools/convert_whisper_models.py` hint before landing on a local faster-whisper `small`). Attribution labels ("SenseVoice", "Whisper large-v2 (Cantonese)", …) fall out of the route taken. `test_transcriber.py` pins route selection, full/partial-auto routing (English bounces to whisper, non-English stays), funasr→small and missing-whisper-dir→sensevoice fallbacks, pool caching, zh retry, tag stripping, label attribution, empty output, frozen loaders, and warmup over all three engines.
+
+## Comments
+
+- [x] One code path transcribes with labs/engine from a `cfg` dict, not four parallel branches
+- [x] Engine and model selection are derived from the same `cfg`, so the engine the GUI previews is the engine that runs
+- [x] Uses the label from the same route for the attribution string
+- [x] Model pool has been unified under one key and config, reb/rebound entities resolved
+- [x] Pools cache models, not loaded state duplicates
+- [x] Unit-tests cover output shape, per-engine labels, warmup, and the model-pool caching rules
 
 - [ ] `transcribe` returns (text, language, backend_label) for every engine: funasr, whisper, auto.
 - [ ] The `auto` router bounces English to whisper and keeps non-English on SenseVoice.
