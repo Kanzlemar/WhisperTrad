@@ -70,3 +70,15 @@ WhisperTrad 嘅 GUI 部分唔現代、而且有幾個功能空缺:
 - `settings.json` in the repo still carries the legacy `output_mode` key (`"type"`), which the code no longer reads (`delivery_mode` took over in `6587893`). The app currently runs `paste` regardless. Fixing this is a side bug worth folding into the settings rework (the GUI already saves `delivery_mode`; the stale file key will be dropped on next save).
 - The settings GUI runs on a daemon QApplication thread from `whispertrad.py:open_settings_gui`; the rework must preserve that threading model and the single-window guard.
 - `_HAS_PYSIDE` fallback in `settings_gui.py` must remain so importing the module never requires PySide6/qfluentwidgets at import time.
+
+## Resolution
+
+Fulfilled on `main` — the spec was written alongside the implementation and shipped without tickets. Every user story landed:
+
+- **Fluent sidebar GUI** (`667b0ad`): `settings_gui.py` rebuilt on PyQt-Fluent-Widgets with the six-page sidebar (一般 / 錄音 / 熱鍵 / 語言 / 模型 / 外觀), `ui` section (`theme` system|light|dark, `accent`) with defaults/validation + round-trip/fallback tests, standalone `python settings_gui.py` run, no `transcriber` import (status built from `settings.backend_label`/`preset_params`), HotkeyCapture restyled inside the 熱鍵 page, Cantonese labels throughout.
+- **Start at login** (`667b0ad` seam + `181fc4e` real switch): HKCU Run-key seam (`autostart.py`, fake-registry tests, frozen vs dev command) with the 一般-page toggle driving `apply_intent` on save; initial state reflects the applied registry state (`.scratch/autostart-switch`).
+- **Test mic** (`667b0ad`): 3-second `InputStream` capture, live RMS metre on the 錄音 page, payback through the system default output; no wav, no `Recorder` disturbance.
+- **Backend/model status** (`667b0ad`): `status_label` on the 模型 page shows the effective `backend_label(cfg)` (engine + device + compute type).
+- **Windowed exe + tray** (`ae67230`): `packaging/WhisperTrad.spec` `console=False`; tray menu gains 暫停錄音 (module-level pause guard consulted by the hotkey path), 開啟 Console (`AllocConsole` + stdout/stderr redirect to the live console; diagnostics also go to `app.log`), and 退出 (posts `WM_QUIT` to the hotkey loop, stops the tray icon).
+- **Side bug from Further Notes**: `delivery_mode` replaces `output_mode` in the save path; the stale `output_mode` key in the repo's `settings.json` is dropped on the next save.
+- **Out-of-scope unchanged**: bubble stays Win32 layered (ADR-0003) — the Qt migration is untouched, as the spec carved out.
