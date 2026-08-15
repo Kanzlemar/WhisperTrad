@@ -216,23 +216,6 @@ class WarmupTest(unittest.TestCase):
             loaded, [(settings_mod.engine_fallback_source(), "cuda", "float16")])
 
 
-class BackendDetailTest(unittest.TestCase):
-    def test_funasr_detail(self):
-        tr, _, _ = make_transcriber()
-        self.assertEqual(tr.backend_detail(make_cfg("sensevoice")),
-                         "SenseVoiceSmall (cuda float16)")
-
-    def test_auto_detail(self):
-        tr, _, _ = make_transcriber()
-        self.assertEqual(tr.backend_detail(make_cfg("auto")),
-                         "Auto · SenseVoiceSmall + faster-whisper (cuda float16)")
-
-    def test_whisper_detail_carries_preset_label(self):
-        tr, _, _ = make_transcriber()
-        self.assertEqual(tr.backend_detail(make_cfg("whisper-turbo")),
-                         "Whisper large-v3-turbo (cuda float16)")
-
-
 class NvidiaBinDirsTest(unittest.TestCase):
     def test_dev_points_at_site_packages_nvidia(self):
         """Dev DLL dirs live under sys.base_prefix/site-packages/nvidia."""

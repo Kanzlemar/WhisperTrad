@@ -232,6 +232,7 @@ class ModelInstallWorkerTest(unittest.TestCase):
 
     def test_downloads_registers_and_reports_progress(self):
         import model_manager as mm
+        import settings as settings_mod
         worker, got = self._rig(FakeBackend())
         worker._run()
         _pump()
@@ -239,7 +240,7 @@ class ModelInstallWorkerTest(unittest.TestCase):
         self.assertEqual(len(got["done"]), 1)
         self.assertTrue(got["prog"])
         cfg = got["done"][0]
-        entry = mm.installed_entry(cfg, "whisper-small")
+        entry = settings_mod.installed_entry(cfg, "whisper-small")
         self.assertIsNotNone(entry)
         self.assertTrue(entry["source_dir"].startswith(self.tmp))
         self.assertTrue(os.path.isfile(
@@ -273,13 +274,14 @@ class ModelInstallWorkerTest(unittest.TestCase):
 
     def test_reinstall_same_id_overwrites_registry(self):
         import model_manager as mm
+        import settings as settings_mod
         cfg = self._base_cfg()
         for _ in range(2):
             w, g = self._rig(FakeBackend())
             w._run()
             _pump()
             cfg = g["done"][0]
-        ids = [e["id"] for e in mm.installed(cfg)]
+        ids = [e["id"] for e in settings_mod.installed_models(cfg)]
         self.assertEqual(ids.count("whisper-small"), 1)
 
 
@@ -310,6 +312,7 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
     def test_catalog_install_updates_rows_and_registry(self):
         import paths
         import model_manager as mm
+        import settings as settings_mod
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         _ensure_app()
         tmp = tempfile.mkdtemp()
@@ -332,7 +335,7 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
                 if "whisper-tiny" not in page.installing:
                     break
             self.assertNotIn("whisper-tiny", page.installing)
-            self.assertIsNotNone(mm.installed_entry(win.cfg, "whisper-tiny"))
+            self.assertIsNotNone(settings_mod.installed_entry(win.cfg, "whisper-tiny"))
             status = page.rows["whisper-tiny"]["status"].text()
             self.assertEqual(status, "已安裝")
         finally:

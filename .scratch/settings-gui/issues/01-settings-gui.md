@@ -4,7 +4,21 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** resolved
+
+## Answer
+
+Implemented on `main`, though the fluent GUI drops a piece of the original ask. A settings module (`settings.py`) owns load/save/validation with factory defaults and safe fallbacks (`test_settings.py` pins default/absent load, round-trip, invalid-value fallback); the main app cold-reads it at each recording/transcribe/hotkey decision point instead of module-level constants; a PySide6 + PyQt-Fluent-Widgets settings window (`settings_gui.py`) opens from the tray menu and writes the shared `settings.json`. Exposed controls: recording device, capture-style hotkey, language (auto/override), Simplify→Traditional toggle, model preset, compute device. Because the app cold-reads settings per event, hotkey and device/language changes apply live with no hook rebuild; restart-required model/compute changes surface via an in-window InfoBar (not a tray balloon). The converter's Python path selector that the original spec listed is **not** present in the Fluent GUI (the converter is inlined as a bundled tool). See commits `667b0ad` (Win11 Fluent GUI) and `77a38b1` (window reopen fix).
+
+## Comments
+
+- [x] Settings module: load/save/validation, factory defaults, safe fallback for absent/invalid values
+- [x] Main app cold-reads the settings module at each decision point instead of module-level constants
+- [x] Settings GUI bound to the shared file, opened from the tray
+- [x] Controls present: recording device, capture-style hotkey, language (auto/override), trad toggle, model preset, compute device
+- [x] Apply semantics: live via per-event cold-read; restart-required model/compute notify via in-window InfoBar
+- [ ] Converter Python-path control (dropped in the Fluent GUI)
+- [x] First automated tests (stdlib unittest) on the settings-module seam, plus GUI smoke tests in `test_settings_gui.py`
 
 Spec at `.scratch/settings-gui/spec.md`.
 

@@ -20,9 +20,12 @@ from settings import (
     VALID_UI_THEMES,
     backend_label,
     get_settings,
+    installed_entry,
+    is_installed,
     preset_label,
     preset_options_for,
     save_settings,
+    start_at_login,
     ui_accent,
     ui_theme,
 )
@@ -241,9 +244,8 @@ if _HAS_GUI:
     class _GeneralPage(_Page):
         def __init__(self, win):
             super().__init__("一般", win)
-            import autostart
             self.autostart = SwitchButton()
-            self.autostart.setChecked(autostart.is_enabled())
+            self.autostart.setChecked(start_at_login(win.cfg))
             self.add_row("開機自啟動", self.autostart, row=0,
                          hint="登入 Windows 時自動開 WhisperTrad")
             self._root.addWidget(self._card)
@@ -456,9 +458,18 @@ if _HAS_GUI:
             cfg["model"]["device"] = self.model_page.compute.currentText()
             cfg["ui"]["theme"] = self.appearance_page.theme.currentText()
             cfg["ui"]["accent"] = self.appearance_page.accent_button.color.name().upper()
+            cfg["general"]["start_at_login"] = self.general_page.autostart.isChecked()
             save_settings(self.cfg_path, cfg)
             self.cfg = cfg
             self._apply_theme_policy()
+            try:
+                import autostart
+                autostart.apply_intent(enabled=cfg["general"]["start_at_login"])
+            except Exception as e:
+                InfoBar.error(
+                    "開機自啟動設定唔到",
+                    "設定已儲存，但登入自動開機未能套用：%s" % e,
+                    parent=self, position=InfoBarPosition.TOP)
             InfoBar.success(
                 "已儲存", "模型改動下次聽寫起生效。",
                 parent=self, position=InfoBarPosition.TOP)
@@ -759,7 +770,7 @@ if _HAS_GUI:
             bottom.addWidget(delete_btn)
             lay.addLayout(bottom)
 
-            installed = mm.installed_entry(cfg, entry["id"])
+            installed = installed_entry(cfg, entry["id"])
             if installed is not None:
                 status.setText("已安裝")
                 status.setStyleSheet("color: #16a34a;")
@@ -783,7 +794,7 @@ if _HAS_GUI:
                 InfoBar.info("仲有下載進行緊", "等佢完咗先開另一個。",
                              parent=self, position=InfoBarPosition.TOP, duration=3000)
                 return
-            if (mm.installed_entry(self.win.cfg, entry["id"]) is not None and
+            if (is_installed(self.win.cfg, entry["id"]) and
                     os.path.isdir(entry.get("source_dir") or "")):
                 InfoBar.warning("已經裝咗", "「%s」喺度喇, 唔使再裝。"
                                 % entry["repo"], parent=self,
@@ -887,7 +898,7 @@ if _HAS_GUI:
                 InfoBar.warning("刪唔到", reason, parent=self,
                                 position=InfoBarPosition.TOP)
                 return
-            entry = mm.installed_entry(cfg, entry_id)
+            entry = installed_entry(cfg, entry_id)
             size = (entry or {}).get("size_bytes") or 0
             if size > 500_000_000:
                 gb = size / 1e9

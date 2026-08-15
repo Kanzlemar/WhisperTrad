@@ -1,11 +1,12 @@
 # model_manager.py - the one deep seam for the 模型管理 (model manager) feature.
 #
-# Everything a caller must know: ``adopt_builtins``, ``installed``,
+# Ownership split: the settings module owns the 已安裝模型 registry *reads*
+# (``installed_models`` / ``installed_entry`` / ``installed_for_source`` /
+# ``is_installed``), preset resolution and the config shape/validation. This
+# module owns the registry *mutations* and lifecycle — ``adopt_builtins``,
 # ``catalog`` / ``search`` / ``recommend``, ``install``, ``uninstall``,
-# ``can_uninstall`` and ``resolve_dir``. All registry mutations, the curated
-# catalog + 語言→模型推介表, the install lifecycle and the delete rules live
-# behind this seam. No Qt, no huggingface_hub, no GPU imports at module
-# import time (mirrors the settings module's dependency discipline).
+# ``can_uninstall`` and ``resolve_dir``. Consumers read the registry through
+# settings and drive lifecycle through this seam.
 #
 # The network + conversion machinery is an injectable hub backend (the
 # "acquirer"), the only thing that touches the outside world — tests fake it.
@@ -185,32 +186,11 @@ def _bundled_source_dir(pid):
     return os.path.join(paths.models_dir(), pid)
 
 
-def installed(cfg):
-    """The 已安裝模型 registry list (validated)."""
-    return settings_mod.installed_models(cfg)
-
-
-def installed_entry(cfg, model_id):
-    """Registry entry by id, or None."""
-    return settings_mod.installed_entry(cfg, model_id)
-
-
-def installed_for_source(cfg, source):
-    """Registry entry whose source_dir equals an absolute `source` path."""
-    return settings_mod.installed_for_source(cfg, source)
-
-
 def resolve_dir(entry):
     """The on-disk checkpoint dir for an installed entry."""
     if not isinstance(entry, dict):
         return ""
     return entry.get("source_dir") or ""
-
-
-def is_installed(cfg, catalog_id):
-    """True when a catalog id (or its preset id) is in the registry."""
-    return settings_mod.installed_entry(cfg, catalog_id) is not None or \
-        catalog_id in {e["id"] for e in installed(cfg)}
 
 
 # ---- catalog + search + recommendation ----

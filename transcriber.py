@@ -241,15 +241,3 @@ class Transcriber:
             self._log("warmup: loading %s ..." % label)
             self._get_whisper(source, device, compute_type)
             self._log("warmup: %s ready" % label)
-
-    def backend_detail(self, cfg):
-        """Human-readable string describing the currently configured model."""
-        preset = cfg["model"].get("preset", self._settings.DEFAULT_PRESET)
-        engine, source, device, compute_type = self._settings.preset_params(cfg)
-        if engine == "funasr":
-            return "SenseVoiceSmall (%s %s)" % (device, compute_type)
-        if engine == "auto":
-            return "Auto · SenseVoiceSmall + faster-whisper (%s %s)" % (device, compute_type)
-        label = self._settings.preset_label(preset)
-        local = " · local" if os.path.isabs(source) else ""
-        return "%s (%s %s%s)" % (label, device, compute_type, local)

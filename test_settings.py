@@ -526,6 +526,34 @@ class SettingsPathTest(unittest.TestCase):
             settings_path("C:/x", "myflag"), os.path.join("C:/x", "myflag.json"))
 
 
+class GeneralSectionTest(unittest.TestCase):
+    def test_start_at_login_defaults_false(self):
+        """A fresh config must default start-at-login to off."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "nope.json"))
+        self.assertFalse(cfg["general"]["start_at_login"])
+        self.assertIn("general", DEFAULTS)
+
+    def test_start_at_login_round_trips(self):
+        """Saving the intent then reloading must preserve it."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["general"]["start_at_login"] = True
+            save_settings(p, cfg)
+            loaded = load_settings(p)
+        self.assertTrue(loaded["general"]["start_at_login"])
+
+    def test_invalid_start_at_login_falls_back_to_false(self):
+        """A non-bool value must silently fall back to off."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"general": {"start_at_login": "yes"}}, f)
+            cfg = load_settings(p)
+        self.assertFalse(cfg["general"]["start_at_login"])
+
+
 class AtomicSaveTest(unittest.TestCase):
     """save_settings must never hand a partial file to a concurrent reader."""
 

@@ -11,7 +11,21 @@ Behaviour:
 
 **Blocked by:** 01 — Hotkey gesture detector.
 
-**Status:** ready-for-agent
+**Status:** resolved
+
+## Answer
+
+Implemented on `main`. `GestureDetector` runs the IDLE/PRESSING/WAIT/LOCKED state machine: hold-to-talk starts recording (bubble appears only past the 300ms threshold), release runs the full pipeline; a quick tap (<300ms) displays nothing and discards; a double-tap within 450ms enters locked mode with a violet bubble (`LOCKED_BODY`); any press while locked stops immediately and runs the full pipeline; presses during an in-progress pipeline are swallowed with the existing "still processing" notice (busy guard in `whispertrad.hook_proc`). `test_gestures.py` covers the transition matrix with a fake clock; `whispertrad.py` wires `on_double_tap` to `_enter_locked` and `on_locked_stop` to `stop_and_deliver`.
+
+## Comments
+
+- [x] Full pipeline runs on hold release, matching today's toggle-off behaviour
+- [x] Long-press ≥300ms shows the recording bubble and records until release
+- [x] Quick tap (<300ms) produces no bubble, no pipeline handoff, no side-effects
+- [x] Double-tap within 450ms enters locked mode: recording continues, no auto-stop, violet bubble distinct from hold-to-talk
+- [x] While locked, one press stops and runs the full pipeline back to idle
+- [x] Presses during an in-progress pipeline are ignored with the existing notice
+- [x] Detector tests from ticket 01 still pass; state-machine transitions tested with a fake clock
 
 - [ ] Full pipeline (record → transcribe → convert → paste) runs on hold release, matching today's behaviour on toggle-off.
 - [ ] Long-press threshold 300ms: holding past it shows the recording bubble and keeps recording until release.

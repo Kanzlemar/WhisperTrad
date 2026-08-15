@@ -979,7 +979,7 @@ def _start_tray():
             pystray.MenuItem("退出", lambda: quit_app()),
         )
         icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "
-                            + _transcriber.backend_detail(current_settings()), menu)
+                            + settings_mod.backend_label(current_settings()), menu)
         threading.Thread(target=icon.run, daemon=True).start()
         _tray_icon = icon
     except Exception as e:
@@ -990,7 +990,7 @@ def _warmup_models():
     """Preload the current model so the first dictation skips the cold-load
     cost. Runs synchronously and logs progress, so the debug log shows exactly
     what is loading and how long it took."""
-    label = _transcriber.backend_detail(current_settings())
+    label = settings_mod.backend_label(current_settings())
     log("Preloading model: %s ..." % label)
     t0 = time.time()
     try:
@@ -1069,7 +1069,7 @@ def main():
     # floating status bubble (Wispr Flow style)
     try:
         _bubble = Bubble(font_size=11)
-        notify("WhisperTrad ready · " + _transcriber.backend_detail(current_settings()),
+        notify("WhisperTrad ready · " + settings_mod.backend_label(current_settings()),
                accent=True, hold_s=4)
     except Exception as e:
         log("bubble init failed: " + repr(e))
@@ -1083,7 +1083,7 @@ def main():
         log("SetWindowsHookEx failed: " + str(ctypes.get_last_error()))
         return
     log("WhisperTrad running. Press Ctrl+Win to talk.")
-    log("Model: " + _transcriber.backend_detail(current_settings()))
+    log("Model: " + settings_mod.backend_label(current_settings()))
     log("Hook: " + hex(hook))
 
     msg = wt.MSG()

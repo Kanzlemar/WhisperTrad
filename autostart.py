@@ -51,8 +51,10 @@ class _WinRegistry:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
                                 winreg.KEY_SET_VALUE) as key:
                 winreg.DeleteValue(key, name)
+        except FileNotFoundError:
+            pass  # already absent == the requested end state
         except OSError:
-            pass
+            raise  # real failures (e.g. permission) surface to the caller
 
 
 _default_registry = _WinRegistry()
@@ -85,6 +87,32 @@ def set_enabled(reg=None, enabled=True, command=None):
     else:
         reg.delete(RUN_VALUE_NAME)
     return True
+
+
+def apply_intent(reg=None, enabled=False, command=None):
+    """Reconcile the Run key with the persisted 開機自啟動 intent.
+
+    Touches the registry only when the current state differs from the intent,
+    so saving unrelated settings never rewrites the key. Returns
+    ``"enabled"`` / ``"disabled"`` / ``"noop"``. Registry failures (e.g.
+    permission denied) propagate to the caller, which is responsible for
+    surfacing them in the debug log — never swallowed here.
+    """
+    if reg is None:
+        reg = _registry()
+    if reg is None:
+        raise RuntimeError("registry accessor unavailable")
+    current = reg.get(RUN_VALUE_NAME)
+    if enabled:
+        command = command if command is not None else _command_string()
+        if current == command:
+            return "noop"
+        reg.set(RUN_VALUE_NAME, command)
+        return "enabled"
+    if current is None:
+        return "noop"
+    reg.delete(RUN_VALUE_NAME)
+    return "disabled"
 
 
 def current_command():

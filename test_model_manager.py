@@ -12,7 +12,7 @@ class AdoptionTest(unittest.TestCase):
     def test_adopt_builtins_registers_bundled_models(self):
         """First run registers every bundled preset as a builtin installed entry."""
         cfg = mm.adopt_builtins(copy.deepcopy(settings_mod.DEFAULTS))
-        ids = {e["id"] for e in mm.installed(cfg)}
+        ids = {e["id"] for e in settings_mod.installed_models(cfg)}
         self.assertEqual(ids, set(settings_mod.BUNDLED_PRESETS))
 
     def test_adopt_builtins_is_idempotent(self):
@@ -20,12 +20,12 @@ class AdoptionTest(unittest.TestCase):
         cfg = copy.deepcopy(settings_mod.DEFAULTS)
         cfg = mm.adopt_builtins(cfg)
         cfg = mm.adopt_builtins(cfg)
-        self.assertEqual(len(mm.installed(cfg)), len(settings_mod.BUNDLED_PRESETS))
+        self.assertEqual(len(settings_mod.installed_models(cfg)), len(settings_mod.BUNDLED_PRESETS))
 
     def test_adopted_entries_are_builtin_and_resolvable(self):
         """Bundled entries carry builtin=True and an absolute source dir."""
         cfg = mm.adopt_builtins(copy.deepcopy(settings_mod.DEFAULTS))
-        entry = mm.installed_entry(cfg, "whisper-large-v2-cantonese")
+        entry = settings_mod.installed_entry(cfg, "whisper-large-v2-cantonese")
         self.assertTrue(entry["builtin"])
         self.assertEqual(entry["engine"], "whisper")
         self.assertTrue(os.path.isabs(mm.resolve_dir(entry)))
@@ -33,7 +33,7 @@ class AdoptionTest(unittest.TestCase):
     def test_sensevoice_adoption_points_at_bundle_snapshot(self):
         """SenseVoice's source dir is the models dir sensevoice snapshot."""
         cfg = mm.adopt_builtins(copy.deepcopy(settings_mod.DEFAULTS))
-        entry = mm.installed_entry(cfg, "sensevoice")
+        entry = settings_mod.installed_entry(cfg, "sensevoice")
         self.assertEqual(entry["engine"], "funasr")
         import paths
         self.assertEqual(mm.resolve_dir(entry),
@@ -48,7 +48,7 @@ class AdoptionTest(unittest.TestCase):
             "builtin": False, "label": "Custom JA",
         }]
         cfg = mm.adopt_builtins(cfg)
-        ids = {e["id"] for e in mm.installed(cfg)}
+        ids = {e["id"] for e in settings_mod.installed_models(cfg)}
         self.assertIn("custom-ja", ids)
         self.assertTrue(set(settings_mod.BUNDLED_PRESETS) <= ids)
 
@@ -101,7 +101,7 @@ class UninstallTest(unittest.TestCase):
             cfg = self._cfg_with(
                 [self._entry("ja", source_dir=model_dir), self._entry("b")])
             cfg = mm.uninstall(cfg, "ja")
-            self.assertNotIn("ja", {e["id"] for e in mm.installed(cfg)})
+            self.assertNotIn("ja", {e["id"] for e in settings_mod.installed_models(cfg)})
             self.assertFalse(os.path.isdir(model_dir))
 
     def test_uninstall_blocked_raises(self):
@@ -182,7 +182,7 @@ class InstallTest(unittest.TestCase):
         backend = FakeBackend()
         cfg = mm.install(copy.deepcopy(settings_mod.DEFAULTS), self._spec(),
                          backend, base_dir=self.base)
-        entry = mm.installed_entry(cfg, "demo")
+        entry = settings_mod.installed_entry(cfg, "demo")
         self.assertIsNotNone(entry)
         self.assertFalse(entry["builtin"])
         self.assertTrue(os.path.isdir(entry["source_dir"]))
@@ -203,7 +203,7 @@ class InstallTest(unittest.TestCase):
         cfg = cfg
         # adopt silently when builtin dir missing is a reinstall path; a live copy blocks
         spec = self._spec(mid="whisper-large-v2-cantonese")
-        entry = mm.installed_entry(cfg, spec["id"])
+        entry = settings_mod.installed_entry(cfg, spec["id"])
         self.assertTrue(entry["builtin"])
         with self.assertRaises(RuntimeError):
             mm.install(cfg, spec, backend, base_dir=self.base)
@@ -226,7 +226,7 @@ class InstallTest(unittest.TestCase):
         cfg["model"]["installed"] = [e for e in settings_mod.installed_models(cfg)
                                      if e["id"] != "sensevoice"]
         cfg = mm.install(cfg, spec, backend, base_dir=self.base)
-        entry = mm.installed_entry(cfg, "sensevoice")
+        entry = settings_mod.installed_entry(cfg, "sensevoice")
         self.assertFalse(entry["builtin"])
         self.assertTrue(os.path.isdir(entry["source_dir"]))
 

@@ -55,16 +55,17 @@ in-app CT2 轉換都喺 GUI 入面跑,跟機嘅 bundled 模型都刪得、都下
 
 - **One primary seam — 模型管理 module (`model_manager`)**: a deep, pure module
   that owns catalog lookup, 語言→模型推介, the install lifecycle
-  (plan → download → convert → register), uninstall (guarded by 模型刪除規則),
-  and registry reads/writes. Small interface:
+  (plan → download → convert → register), and uninstall (guarded by 模型刪除規則).
+  Registry *reads* are single-owned by the settings module
+  (`installed_models` / `installed_entry` / `installed_for_source` /
+  `is_installed`); this module owns only registry *mutations*. Small interface:
 
   - `catalog()` → entries
   - `search(query)` / `recommend(language)` → filtered list / curated shortlist
   - `install(spec | repo_id, progress_cb, cancel_flag)` → installed model
   - `uninstall(model_id)` → error when active or last-remaining
-  - `installed()` / `resolve_dir(model_id)` → registry reads used by the GUI and
-    the preset resolver
-  - `can_uninstall(model_id)` → reason or None (the delete guard)
+  - `resolve_dir(model_id)` / `can_uninstall(model_id)` → entry dir + delete guard
+  - `adopt_builtins(cfg)` → config with bundled models registered on first run
 
   No Qt, no huggingface_hub, no GPU imports at module import time — mirrors the
   dependency discipline of the settings module.

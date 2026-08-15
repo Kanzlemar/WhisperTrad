@@ -2,6 +2,12 @@
 # Single source of truth for user configuration. Both the main app and the
 # settings GUI cold-read this module each time they act; there is no shared
 # in-memory state channel after a file save.
+#
+# Ownership split with model_manager: this module owns the config shape +
+# validation, the 已安裝模型 registry *reads* (``installed_models`` /
+# ``installed_entry`` / ``installed_for_source`` / ``is_installed``) and preset
+# resolution; model_manager owns registry mutations, catalog + search,
+# install/uninstall lifecycle. Consumers never go around this seam for reads.
 import copy
 import json
 import os
@@ -35,6 +41,9 @@ DEFAULTS = {
     "ui": {
         "theme": "system",       # system | light | dark
         "accent": "#22D2FF",     # Windows accent / GUI accent colour
+    },
+    "general": {
+        "start_at_login": False,  # 開機自啟動 intent; the Run key is the applied state
     },
 }
 
@@ -113,6 +122,15 @@ def settings_path(directory, flag="settings"):
     return os.path.join(directory, flag + ".json")
 
 
+def start_at_login(cfg):
+    """The validated 開機自啟動 intent (settings.json is the source of truth)."""
+    general = cfg.get("general") if isinstance(cfg, dict) else None
+    value = general.get("start_at_login") if isinstance(general, dict) else None
+    if not isinstance(value, bool):
+        value = DEFAULTS["general"]["start_at_login"]
+    return value
+
+
 def _merge(base, overrides):
     """Recursively merge overrides into a base dict, keeping unknown keys."""
     result = copy.deepcopy(base)
@@ -132,6 +150,7 @@ def _validate(cfg, raw_model=None):
     _validate_model(cfg, raw=raw_model)
     _validate_hotkey(cfg)
     _validate_ui(cfg)
+    _validate_general(cfg)
     if cfg["language"] not in LANGUAGES:
         cfg["language"] = DEFAULTS["language"]
     if not isinstance(cfg.get("convert_to_traditional"), bool):
@@ -294,6 +313,11 @@ def installed_entry(cfg, model_id):
     return None
 
 
+def is_installed(cfg, model_id):
+    """True when a model id is present in the 已安裝模型 registry."""
+    return installed_entry(cfg, model_id) is not None
+
+
 def installed_for_source(cfg, source):
     """Registry entry whose source_dir equals an absolute `source` path."""
     if not isinstance(source, str) or not os.path.isabs(source):
@@ -356,6 +380,12 @@ def _validate_ui(cfg):
         ui["theme"] = DEFAULTS["ui"]["theme"]
     if not isinstance(ui.get("accent"), str) or not ui["accent"].startswith("#"):
         ui["accent"] = DEFAULTS["ui"]["accent"]
+
+
+def _validate_general(cfg):
+    general = cfg.setdefault("general", {})
+    if not isinstance(general.get("start_at_login"), bool):
+        general["start_at_login"] = DEFAULTS["general"]["start_at_login"]
 
 
 def get_settings(cfg_path):
@@ -495,10 +525,10 @@ def preset_label(preset, cfg=None):
 
 
 def backend_label(cfg):
-    """Human-readable current-model string for the GUI (no transcriber import).
+    """Human-readable current-model string (the one owner of this label).
 
-    Mirrors ``Transcriber.backend_detail`` so the settings window can show the
-    active preset/device/compute type without importing model-loading code.
+    Tray, warmup log, ready notification and the settings window all read this
+    string; the transcriber keeps only its per-transcript result attribution.
     """
     preset = cfg["model"].get("preset", DEFAULT_PRESET)
     engine, source, device, compute_type = preset_params(cfg)
