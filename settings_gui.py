@@ -9,6 +9,7 @@ import sys
 import threading
 
 import audio_io
+import autostart
 import model_hub
 import model_manager as mm
 
@@ -32,6 +33,14 @@ from settings import (
 
 DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "settings.json")
+
+
+def _autostart_applied(cfg):
+    """The Run key's actual state; falls back to the persisted intent."""
+    try:
+        return autostart.is_enabled()
+    except Exception:
+        return start_at_login(cfg)
 
 # Qt.Key -> Windows virtual-key code for keys where the numeric values differ.
 _QT_KEY_TO_VK = {
@@ -245,7 +254,7 @@ if _HAS_GUI:
         def __init__(self, win):
             super().__init__("一般", win)
             self.autostart = SwitchButton()
-            self.autostart.setChecked(start_at_login(win.cfg))
+            self.autostart.setChecked(_autostart_applied(win.cfg))
             self.add_row("開機自啟動", self.autostart, row=0,
                          hint="登入 Windows 時自動開 WhisperTrad")
             self._root.addWidget(self._card)
@@ -463,7 +472,6 @@ if _HAS_GUI:
             self.cfg = cfg
             self._apply_theme_policy()
             try:
-                import autostart
                 autostart.apply_intent(enabled=cfg["general"]["start_at_login"])
             except Exception as e:
                 InfoBar.error(

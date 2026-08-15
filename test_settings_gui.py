@@ -4,6 +4,7 @@
 # choreography is unit-testable without a sound card. backend_label lives in
 # settings and is covered in test_settings; here we only exercise the mic-test
 # control flow.
+import json
 import os
 import queue
 import shutil
@@ -23,6 +24,7 @@ from PySide6 import QtCore, QtWidgets  # noqa: E402
 # outlive every test.
 _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+import autostart  # noqa: E402
 import settings_gui  # noqa: E402
 from settings_gui import _MicTest, _MicSignals  # noqa: E402
 
@@ -340,6 +342,125 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
             self.assertEqual(status, "已安裝")
         finally:
             paths.user_models_dir = original
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class FakeRunKey:
+    """The autostart accessor protocol (get/set/delete) over an in-memory dict."""
+
+    def __init__(self):
+        self.store = {}
+        self.sets = 0
+        self.deletes = 0
+
+    def get(self, name):
+        return self.store.get(name)
+
+    def set(self, name, value):
+        self.sets += 1
+        self.store[name] = value
+
+    def delete(self, name):
+        self.deletes += 1
+        self.store.pop(name, None)
+
+
+class AutostartSwitchSaveTest(unittest.TestCase):
+    """Ticket 02: the 開機自啟動 switch drives the Run key through save()."""
+
+    def _win(self, tmp):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(tmp, "settings.json"))
+
+    def _fake_registry(self):
+        key = FakeRunKey()
+        original = autostart._default_registry
+        autostart._default_registry = key
+        self.addCleanup(setattr, autostart, "_default_registry", original)
+        return key
+
+    def _saved_cfg(self, tmp):
+        with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_save_installs_run_key_and_persists_flag(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        key = self._fake_registry()
+        try:
+            win = self._win(tmp)
+            win.general_page.autostart.setChecked(True)
+            win.save()
+            self.assertTrue(self._saved_cfg(tmp)["general"]["start_at_login"])
+            self.assertEqual(key.store["WhisperTrad"], autostart._command_string())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_save_removes_run_key_when_switched_off(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        key = self._fake_registry()
+        key.store["WhisperTrad"] = autostart._command_string()
+        try:
+            win = self._win(tmp)
+            win.general_page.autostart.setChecked(False)
+            win.save()
+            self.assertFalse(self._saved_cfg(tmp)["general"]["start_at_login"])
+            self.assertNotIn("WhisperTrad", key.store)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_saving_unchanged_never_touches_run_key(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        key = self._fake_registry()
+        try:
+            win = self._win(tmp)
+            win.general_page.autostart.setChecked(False)
+            win.save()
+            self.assertEqual(key.sets, 0)
+            self.assertEqual(key.deletes, 0)
+            key.store["WhisperTrad"] = autostart._command_string()
+            win.general_page.autostart.setChecked(True)
+            win.save()
+            self.assertEqual(key.sets, 0)
+            self.assertEqual(key.deletes, 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_switch_reflects_applied_registry_state_on_open(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        key = self._fake_registry()
+        key.store["WhisperTrad"] = autostart._command_string()
+        try:
+            win = self._win(tmp)
+            self.assertTrue(win.general_page.autostart.isChecked())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_registry_failure_on_save_keeps_window_usable(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+
+        class _Broken(FakeRunKey):
+            def set(self, name, value):
+                raise OSError("permission denied")
+
+        original = autostart._default_registry
+        autostart._default_registry = _Broken()
+        self.addCleanup(setattr, autostart, "_default_registry", original)
+        try:
+            win = self._win(tmp)
+            win.general_page.autostart.setChecked(True)
+            win.save()
+            self.assertTrue(self._saved_cfg(tmp)["general"]["start_at_login"])
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
