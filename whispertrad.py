@@ -134,11 +134,16 @@ USER32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 USER32.DefWindowProcW.restype = ctypes.c_ssize_t
 
 
-_hotkey_state = {"ctrl": False, "alt": False, "shift": False, "win": False}
-
-
 def current_settings():
-    """Cold-read the settings file each call (no shared in-memory state)."""
+    """The validated settings snapshot (config store); cold-read until started.
+
+    ``main()`` opens the store before the hook, warmup and tray run, so the
+    per-keydown JSON parse is gone: readers share one validated snapshot that
+    ``replace`` swaps on save. Before the store exists (import time, tests)
+    the behaviour is the old cold read.
+    """
+    if _cfg_store is not None:
+        return _cfg_store.get()
     return settings_mod.get_settings(paths.settings_file())
 
 
@@ -197,9 +202,10 @@ def install_excepthooks(log_fn):
 
 
 import audio_io
+import config_store
+import controller as _controller_mod
 import converter
 import delivery
-import hotkey_decision
 import paths
 import settings as settings_mod
 from gestures import GestureDetector
@@ -207,9 +213,11 @@ from session import Session
 from transcriber import Transcriber
 
 # ---------------- AppState -> session state ----------------
+_controller = None  # the DictationController, wired once in main()
+_cfg_store = None   # the ConfigStore (settings snapshot), wired once in main()
+
 _balloon_available = False
 _tray_icon = None
-_paused = False
 _main_thread_id = None
 _hook_cb_ref = None
 _gesture = None
@@ -823,18 +831,6 @@ def tray_status():
 
 
 # ---------------- Hotkey handling ----------------
-def hotkey_allowed(paused):
-    """Whether the hotkey may trigger the gesture (False while paused)."""
-    return not paused
-
-
-def toggle_pause():
-    """Flip the pause flag; True after the call means the hotkey is muted."""
-    global _paused
-    _paused = not _paused
-    return _paused
-
-
 def quit_app():
     """Cleanly exit: stop the tray icon and post WM_QUIT to the main loop."""
     if _tray_icon is not None:
@@ -846,48 +842,15 @@ def quit_app():
         USER32.PostThreadMessageW(_main_thread_id, WM_QUIT, 0, 0)
 
 
-def _enter_locked():
-    """Double-tap: drop the trial tap's audio and run a fresh locked stream."""
-    _session.discard()
-    if _session.start():
-        bubble_mode("locked")
-
-
 def handle_event(kind, vk):
-    """Decode-free adapter: cold-read settings, decide, apply.
+    """Delegate one key event to the dictation controller.
 
-    Returns True when the key must be swallowed (the hook returns 1 so the
-    matched chord — e.g. the Win key opening the Start menu — never reaches
-    the OS). The modifier-state storage lives here, between events; the
-    decision module itself is pure.
+    ``_controller`` is wired in ``main()``; before that (or without a hook) the
+    event is ignored. Returns True when the key must be swallowed.
     """
-    global _hotkey_state
-    cfg = current_settings()
-    hk = cfg["hotkey"]
-    busy = _session is not None and _session.busy
-    action, updated = hotkey_decision.decide(
-        kind, vk, _hotkey_state, hk, busy, _paused)
-    _hotkey_state = updated
-    return _dispatch(action)
-
-
-def _dispatch(action):
-    """Apply a decision-module action to the gesture/session/bubble."""
-    if action == hotkey_decision.ACTION_PRESS_DOWN:
-        if _gesture is not None:
-            _gesture.press_down()
-            return True
-        return False
-    if action == hotkey_decision.ACTION_PRESS_UP:
-        if _gesture is not None:
-            _gesture.press_up()
-        return False
-    if action == hotkey_decision.ACTION_SWALLOW:
-        if _gesture is not None:
-            notify(hotkey_decision.BUSY_NOTIFY)
-            return True
-        return False
-    return False  # ACTION_IGNORE
+    if _controller is not None:
+        return _controller.handle_event(kind, vk)
+    return False
 
 
 def hook_proc(nCode, wParam, lParam):
@@ -1013,9 +976,10 @@ def _start_tray():
         menu = pystray.Menu(
             pystray.MenuItem("設定", lambda: open_settings_gui()),
             pystray.MenuItem(
-                lambda item: "恢復錄音" if _paused else "暫停錄音",
-                lambda icon, item: (toggle_pause(), icon.update_menu()),
-                checked=lambda item: _paused,
+                lambda item: "恢復錄音" if _controller is not None and _controller.paused else "暫停錄音",
+                lambda icon, item: (_controller.toggle_pause() if _controller is not None else None,
+                                    icon.update_menu()),
+                checked=lambda item: _controller is not None and _controller.paused,
             ),
             pystray.MenuItem("開啟 Debug Log", lambda: open_log_viewer()),
             pystray.MenuItem("退出", lambda: quit_app()),
@@ -1067,6 +1031,7 @@ def _set_dpi_aware():
 def main():
     global _balloon_available, _tray_icon, _gesture
     global _transcriber, _session, _bubble, _main_thread_id
+    global _controller, _cfg_store
 
     _main_thread_id = KERNEL32.GetCurrentThreadId()
 
@@ -1076,6 +1041,10 @@ def main():
     install_excepthooks(log)
 
     _set_dpi_aware()
+
+    # Open the settings store before anything reads settings, so the hook,
+    # warmup and tray all share one validated snapshot.
+    _cfg_store = config_store.start(paths.settings_file())
 
     _transcriber = Transcriber(settings_mod, log=log)
     _warmup_models()
@@ -1104,8 +1073,17 @@ def main():
         on_hold=lambda: bubble_mode("recording") if _session.recording else None,
         on_release_stop=lambda: _session.stop_and_deliver(),
         on_tap_alone=lambda: _session.discard(),
-        on_double_tap=_enter_locked,
+        on_double_tap=lambda: _controller.enter_locked(),
         on_locked_stop=lambda: _session.stop_and_deliver(),
+    )
+
+    _controller = _controller_mod.DictationController(
+        session=_session,
+        gesture=_gesture,
+        settings_getter=current_settings,
+        notify=notify,
+        bubble=bubble_mode,
+        log=log,
     )
 
     # floating status bubble (Wispr Flow style)

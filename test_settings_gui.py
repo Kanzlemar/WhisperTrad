@@ -162,6 +162,48 @@ class MicTestChoreographyTest(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+    def test_native_rate_fallback_goes_through_the_seam(self):
+        """The WASAPI native-rate ladder is audio_io's; the adapter only reads.
+
+        No open_stream is injected, so this exercises the full real path:
+        resolve -> 16k open rejected -> native-rate reopen -> resample -> play.
+        """
+        import sys
+        from unittest import mock
+        import numpy as np
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+             "default_samplerate": 48000}]
+        fake_sd.query_hostapis.return_value = []
+        stream = FakeStream(np.full(48000, 0.2, dtype=np.float32))
+
+        def _input(**kwargs):
+            if kwargs.get("samplerate") == 16000:
+                raise RuntimeError("16k rejected")
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        played = []
+        with mock.patch.dict(sys.modules):
+            sys.modules["sounddevice"] = fake_sd
+            mt = _MicTest("Mic", meter=None,
+                          play=lambda a, s: played.append((a, s)),
+                          sleep=lambda s: None)
+            mt._run()
+            _pump()
+        self.assertTrue(played)
+        audio, rate = played[0]
+        self.assertEqual(rate, 16000)
+        self.assertAlmostEqual(float(np.mean(audio)), 0.2, places=3)
+
+    def test_mic_test_has_no_fallback_ladder_of_its_own(self):
+        """The duplicated open/except/query-device/resample ladder is gone."""
+        self.assertFalse(hasattr(_MicTest, "_default_open_stream"))
+
+
 class FakeBackend:
     """Copies a tiny fixture into `dest`; no network."""
 

@@ -2,7 +2,9 @@
 #
 # One place owns the "what inputs exist" knowledge: the device catalogue, the
 # deterministic name-resolution rule (sounddevice rejects ambiguous names that
-# match several host APIs, so prefer the WASAPI variant), and the recorder.
+# match several host APIs, so prefer the WASAPI variant), the open/fallback/
+# resample ladder (``open_capture`` — used by the recorder and the GUI mic
+# test alike), and the recorder.
 import threading
 import wave
 
@@ -60,6 +62,47 @@ def resolve_device(configured, devices=None, hostapis=None):
             if 0 <= api < len(hostapis) and "wasapi" in hostapis[api]["name"].lower():
                 return i
     return cand[0]
+
+
+def open_capture(device, sample_rate, open_stream=None, query_devices=None,
+                 log=None):
+    """Open an input stream through the fallback ladder; returns (stream, rate).
+
+    `device` is a settings-style value (``"default"``/name/index). The stream
+    is first opened at `sample_rate`; a device that refuses that rate (Windows
+    WASAPI passes through only the native rate) is re-opened at its native
+    rate, and the caller resamples down in-process; when the native rate also
+    fails, the system default device is tried at `sample_rate`. ``None`` is
+    returned from no path — the last failure propagates.
+
+    `open_stream(device_index, rate)` and `query_devices()` are injectable
+    (tests fake them); the open_stream default builds a sounddevice
+    InputStream (mono float32). Returns the opened stream and the rate it was
+    opened at (``== sample_rate`` when no resampling is needed). This is the
+    one owner of the ladder: Recorder and the GUI mic test both call it.
+    """
+    log = log or (lambda msg: None)
+    if query_devices is None:
+        import sounddevice as sd
+        query_devices = sd.query_devices
+    if open_stream is None:
+        def open_stream(device_index, rate):
+            import sounddevice as sd
+            return sd.InputStream(device=device_index, samplerate=rate,
+                                  channels=1, dtype="float32")
+    index = resolve_device(device)
+    try:
+        return open_stream(index, sample_rate), sample_rate
+    except Exception:
+        if index is None:
+            raise
+    native = int(query_devices()[index]["default_samplerate"])
+    try:
+        return open_stream(index, native), native
+    except Exception:  # noqa: BLE001 - device-specific open failures
+        log(f"device {device!r} failed even at its native {native}Hz, "
+            "falling back to the default device")
+        return open_stream(None, sample_rate), sample_rate
 
 
 class Resampler:
@@ -154,7 +197,6 @@ class Recorder:
         self.device = device
         self.sample_rate = sample_rate
         self._resampler = None
-        device = resolve_device(self.device)
 
         def cb(indata, frames, t, status):
             with self._lock:
@@ -172,25 +214,14 @@ class Recorder:
                 device=device_index, samplerate=rate, channels=1,
                 dtype="float32", callback=cb)
 
-        try:
-            self._stream = open(device, sample_rate)
-        except Exception:
-            if device is None:
-                raise
-            native = int(sd.query_devices()[device]["default_samplerate"])
-            try:
-                self._stream = open(device, native)
-            except Exception:
-                self._log("recorder device %r failed even at its native %dHz, "
-                          "falling back to the default device"
-                          % (self.device, native))
-                self._stream = open(None, sample_rate)
-            else:
-                if native != sample_rate:
-                    self._resampler = Resampler(native, sample_rate)
-                    self._log("recorder device %r: %dHz unsupported, opened at "
-                              "native %dHz, resampling to %dHz"
-                              % (self.device, sample_rate, native, sample_rate))
+        stream, opened = open_capture(device, sample_rate, open_stream=open,
+                                      log=self._log)
+        self._stream = stream
+        if opened != sample_rate:
+            self._resampler = Resampler(opened, sample_rate)
+            self._log("recorder device %r: %dHz unsupported, opened at "
+                      "native %dHz, resampling to %dHz"
+                      % (device, sample_rate, opened, sample_rate))
         self._stream.start()
 
     def stop(self):

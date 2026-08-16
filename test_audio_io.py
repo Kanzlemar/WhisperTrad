@@ -227,6 +227,111 @@ class RecorderNativeRateFallbackTest(unittest.TestCase):
                 r.start()
 
 
+class OpenCaptureTest(unittest.TestCase):
+    """Seam C: the open/fallback/resample ladder as one capability.
+
+    Dictation (Recorder) and the GUI mic test both open through open_capture,
+    so the native-rate fallback policy lives in exactly one place.
+    """
+
+    def _fake_sd(self, fails=((0, 16000),)):
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+             "default_samplerate": 48000}]
+        fake_sd.query_hostapis.return_value = []
+        stream = mock.Mock()
+
+        def _input(**kwargs):
+            if (kwargs.get("device"), kwargs.get("samplerate")) in fails:
+                raise Exception("open failed for %s" % kwargs)
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        sys.modules["sounddevice"] = fake_sd
+        return fake_sd, stream
+
+    def test_opens_at_requested_rate_without_fallback(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=())
+            stream, opened = audio_io.open_capture("Mic", 16000)
+            self.assertEqual(opened, 16000)
+            kwargs = fake_sd.InputStream.call_args.kwargs
+            self.assertEqual(kwargs["device"], 0)
+            self.assertEqual(kwargs["samplerate"], 16000)
+
+    def test_native_rate_fallback_returns_native_rate(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((0, 16000),))
+            stream, opened = audio_io.open_capture("Mic", 16000)
+            calls = fake_sd.InputStream.call_args_list
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0].kwargs["samplerate"], 16000)
+            self.assertEqual(calls[1].kwargs["device"], 0)  # same mic, not default
+            self.assertEqual(calls[1].kwargs["samplerate"], 48000)
+            self.assertEqual(opened, 48000)
+
+    def test_default_device_fallback_when_native_also_fails(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((0, 16000), (0, 48000)))
+            logs = []
+            stream, opened = audio_io.open_capture("Mic", 16000, log=logs.append)
+            calls = fake_sd.InputStream.call_args_list
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[1].kwargs["device"], 0)   # native tried first
+            self.assertIsNone(calls[2].kwargs["device"])     # then the default
+            self.assertEqual(calls[2].kwargs["samplerate"], 16000)
+            self.assertEqual(opened, 16000)
+            self.assertTrue(any("default" in m for m in logs))
+
+    def test_default_device_raises_when_requested_rate_fails(self):
+        with mock.patch.dict(sys.modules):
+            self._fake_sd(fails=((None, 16000),))
+            with self.assertRaises(Exception):
+                audio_io.open_capture("default", 16000)
+
+    def test_no_native_attempt_when_device_is_default(self):
+        """A default-device open never consults a native rate."""
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((None, 16000),))
+            with self.assertRaises(Exception):
+                audio_io.open_capture("default", 16000)
+            self.assertEqual(len(fake_sd.InputStream.call_args_list), 1)
+
+    def test_default_device_passes_none_index_to_open_stream(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=())
+            stream, opened = audio_io.open_capture("default", 16000)
+            self.assertIsNone(fake_sd.InputStream.call_args.kwargs["device"])
+            self.assertEqual(opened, 16000)
+
+    def test_injected_open_stream_skips_sounddevice_input(self):
+        """The seam takes an injectable open_stream; only device knowledge
+        comes from sounddevice."""
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+             "default_samplerate": 48000}]
+        fake_sd.query_hostapis.return_value = []
+        with mock.patch.dict(sys.modules):
+            sys.modules["sounddevice"] = fake_sd
+            calls = []
+            stream = object()
+
+            def fake_open(index, rate):
+                calls.append((index, rate))
+                return stream
+
+            got, opened = audio_io.open_capture("Mic", 16000, open_stream=fake_open)
+            self.assertIs(got, stream)
+            self.assertEqual(opened, 16000)
+            self.assertEqual(calls, [(0, 16000)])
+
+
 class SaveWavTest(unittest.TestCase):
     def test_save_wav_defaults_to_false_with_no_audio(self):
         r = audio_io.Recorder()

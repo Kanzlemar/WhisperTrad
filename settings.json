@@ -4,20 +4,73 @@
     "sample_rate": 16000
   },
   "hotkey": {
-    "vk": 91,
     "ctrl": true,
     "alt": false,
     "shift": false,
-    "win": true
+    "win": true,
+    "vk": 91
   },
   "language": "auto",
   "convert_to_traditional": true,
-  "output_mode": "type",
+  "delivery_mode": "paste",
   "model": {
     "backend": "whisper",
     "size": "small",
     "device": "cuda",
     "compute_type": "float16",
+    "installed": [
+      {
+        "id": "sensevoice",
+        "engine": "funasr",
+        "repo": "FunAudioLLM/SenseVoiceSmall",
+        "source_dir": "D:\\Kevin\\Git-Repo\\WhisperTrad\\.models\\sensevoice",
+        "languages": [
+          "zh",
+          "yue",
+          "en",
+          "ja",
+          "ko"
+        ],
+        "size_bytes": null,
+        "builtin": true,
+        "label": "SenseVoiceSmall"
+      },
+      {
+        "id": "whisper-small-cantonese",
+        "engine": "whisper",
+        "repo": "alvanlii/whisper-small-cantonese",
+        "source_dir": "D:\\Kevin\\Git-Repo\\WhisperTrad\\.models\\whisper-small-cantonese",
+        "languages": [
+          "yue",
+          "zh",
+          "en"
+        ],
+        "size_bytes": null,
+        "builtin": true,
+        "label": "Whisper small (Cantonese)"
+      },
+      {
+        "id": "whisper-large-v2-cantonese",
+        "engine": "whisper",
+        "repo": "simonl0909/whisper-large-v2-cantonese",
+        "source_dir": "D:\\Kevin\\Git-Repo\\WhisperTrad\\.models\\whisper-large-v2-cantonese",
+        "languages": [
+          "yue",
+          "zh",
+          "en"
+        ],
+        "size_bytes": null,
+        "builtin": true,
+        "label": "Whisper large-v2 (Cantonese)"
+      }
+    ],
     "preset": "whisper-large-v2-cantonese"
+  },
+  "ui": {
+    "theme": "system",
+    "accent": "#22D2FF"
+  },
+  "general": {
+    "start_at_login": false
   }
 }

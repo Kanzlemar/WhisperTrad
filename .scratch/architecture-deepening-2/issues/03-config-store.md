@@ -1,0 +1,17 @@
+# 03 — Config store module
+
+**What to build:** one module owns the settings channel: load once at start, hold a validated snapshot, notify subscribers when it changes, persist through a single save that reuses the existing atomic-replace machinery. The hook, warmup, tray, session's injected settings_getter and the Settings GUI all read the snapshot instead of re-parsing `settings.json` per keydown. Validation drops stale unknown keys on load; model paths resolve at use-time (no import-time freeze in `settings.py`).
+
+**Blocked by:** 02 — dictation controller (both touch `whispertrad.py` wiring; controller lands first so the store rewires one fresh seam)
+
+**Status:** done
+
+- [x] Config store module: start(path), validated snapshot get, change subscription, single save path reusing the atomic temp+fsync+replace writer
+- [x] `whispertrad.current_settings()` becomes a store read (no per-keydown JSON parse); `/warmup`, tray label, GUI cold reads and session's settings_getter route through the store
+- [x] Unknown/stale keys (e.g. legacy `output_mode`) dropped on load; the repo's checked-in `settings.json` no longer carries them
+- [x] Import-time path freeze removed: `settings.py` resolves model paths at use-time through `paths`; monkeypatching `paths.user_models_dir` in tests takes effect
+- [x] `test_settings.py` and `test_settings_gui.py` save/concurrency tests stay green; new store tests cover snapshot, subscribe, stale-key drop, and persistence
+
+Done. New `config_store.py` owns the settings channel: `ConfigStore(path)` loads once via the settings loader, `get()` returns independent deep copies of the validated snapshot, `replace(cfg)` validates like a file load (stale unknown top-level keys dropped), persists through the existing atomic writer and swaps the snapshot before notifying subscribers; module `start()`/`for_path()` give the settings GUI the app's store when it owns the same file (in-process GUI saves are immediately visible to the hook), else a private store. `whispertrad.current_settings()` reads the store (cold fallback only until `main()` starts it, which happens before warmup/tray/hook); the GUI's `SettingsWindow` reads `store.get()` and saves via `store.replace()` (adoption + `save()` + `apply_cfg`), so no per-keydown JSON parse remains and the retry ladder only guards import-time/store construction.
+
+`settings.py`: `CT2_DIR` constant → `ct2_dir()` and `PRESETS` becomes a lazy Mapping resolving the three CT2 checkpoint sources at use-time (monkeypatching `paths.models_dir` now takes effect); `_validate` drops unknown top-level keys (legacy `output_mode`, `converter`); new public `validated_settings(cfg)` normalizes in-memory configs exactly like `load_settings` (which reuses it). The repo's `settings.json` dropped `output_mode` (its uncommitted working-tree `model.installed` registry and `preset` fields were likewise restored, regenerated via `adopt_builtins`). New `test_config_store.py` (19 tests: snapshot copies, persistence to disk, stale-key drop, writer/loader injection, subscribe/unsubscribe/error-isolation); `test_settings.py` +5 (unknown-key drop, `validated_settings`, PRESETS use-time). Full suite 302 passed (+13 subtests), ruff clean on the new files and no new violations on touched files (verified against a HEAD worktree).

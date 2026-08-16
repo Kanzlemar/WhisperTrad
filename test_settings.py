@@ -30,6 +30,7 @@ from settings import (
     should_convert,
     ui_accent,
     ui_theme,
+    validated_settings,
 )
 
 
@@ -169,6 +170,38 @@ class SettingsDefaultsTest(unittest.TestCase):
             cfg = load_settings(p)
         self.assertNotIn("converter", cfg)
 
+    def test_stale_unknown_top_level_keys_are_dropped_on_load(self):
+        """A legacy key like output_mode must not survive validation forever."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"output_mode": "type", "language": "yue"}, f)
+            cfg = load_settings(p)
+        self.assertNotIn("output_mode", cfg)
+        self.assertEqual(cfg["language"], "yue")
+
+
+class ValidatedSettingsTest(unittest.TestCase):
+    def test_validated_settings_normalizes_like_a_file_load(self):
+        """The store's in-memory validation must match load_settings semantics."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = validated_settings({"output_mode": "type",
+                                      "model": {"size": "enormous"},
+                                      "delivery_mode": "type"})
+        self.assertNotIn("output_mode", cfg)
+        self.assertEqual(cfg["model"]["size"], "small")
+        self.assertEqual(cfg["delivery_mode"], "type")
+
+    def test_validated_settings_keeps_known_sections(self):
+        cfg = validated_settings({"language": "zh-CN",
+                                  "hotkey": {"vk": 0x12}})
+        self.assertEqual(cfg["language"], "zh-CN")
+        self.assertEqual(cfg["hotkey"]["vk"], 0x12)
+
+    def test_validated_settings_accepts_non_dict(self):
+        cfg = validated_settings(None)
+        self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
+
 
 class SettingsRoundTripTest(unittest.TestCase):
     def test_save_then_load_round_trips(self):
@@ -300,6 +333,19 @@ class PresetMappingTest(unittest.TestCase):
             save_settings(p, original)
             cfg = load_settings(p)
         self.assertEqual(cfg["model"]["preset"], "whisper-small-cantonese")
+
+    def test_preset_sources_resolve_at_use_time(self):
+        """CT2 preset sources follow a monkeypatched paths.models_dir."""
+        import paths
+        with tempfile.TemporaryDirectory() as d:
+            original = paths.models_dir
+            paths.models_dir = lambda: d
+            try:
+                source = PRESETS["whisper-small-cantonese"]["source"]
+                self.assertEqual(
+                    source, os.path.join(d, "whisper-small-cantonese"))
+            finally:
+                paths.models_dir = original
 
 
 class RoutingHelpersTest(unittest.TestCase):

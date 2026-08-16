@@ -4,8 +4,8 @@ import copy
 import os
 import unittest
 
-import settings as settings_mod
 import model_manager as mm
+import settings as settings_mod
 
 
 class AdoptionTest(unittest.TestCase):
@@ -133,10 +133,15 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(ids, mm.LANGUAGE_SHORTLIST["ko"])
         self.assertEqual(mm.recommend("xx"), [])
 
-    def test_catalog_entries_carry_engine_and_convert_flag(self):
+    def test_catalog_entries_carry_convert_flag(self):
         self.assertTrue(mm.CATALOG["whisper-small-cantonese"]["convert"])
         self.assertFalse(mm.CATALOG["whisper-large-v3-turbo"]["convert"])
-        self.assertEqual(mm.CATALOG["sensevoice"]["engine"], "funasr")
+
+    def test_catalog_entries_derive_engine_from_the_one_table(self):
+        """Catalog rows do not re-encode engine; catalog() derives it."""
+        self.assertNotIn("engine", mm.CATALOG["sensevoice"])
+        self.assertEqual(mm.catalog()["sensevoice"]["engine"], "funasr")
+        self.assertEqual(mm.catalog()["whisper-large-v3-turbo"]["engine"], "whisper")
 
 
 class FakeBackend:

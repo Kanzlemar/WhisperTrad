@@ -4,7 +4,11 @@
 
 **Blocked by:** None ??can start.
 
-**Status:** done (impl on branch Portable; runtime verified by launching the built exe)
+**Status:** resolved (verified on main)
+
+## Answer
+
+Implemented; merged into `main`. `whispertrad.open_settings_gui()` runs the PySide6 window on a daemon thread that imports `settings_gui` lazily (bootup stays PySide6-free), while the Win32 keyboard-hook message loop keeps running — dictation continues with Settings open. No `Popen(python settings_gui.py)` remains.
 
 - [ ] No `Popen([sys.executable, settings_gui.py, ...])` in the codebase
 - [ ] The PySide6 GUI runs concurrently with the hotkey loop (dictation continues while settings open)

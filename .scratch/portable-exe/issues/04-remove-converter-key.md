@@ -4,7 +4,11 @@
 
 **Blocked by:** 03 ??Inline converter (drop subprocess)
 
-**Status:** done (impl on branch Portable)
+**Status:** resolved (verified on main)
+
+## Answer
+
+Implemented; merged into `main`. `settings.py` drops a legacy `converter` key on load (no runtime reader), the shipped/packaged `settings.json` carries none (`packaging/build.py` writes the root `settings.json` without it), and `settings_gui.py` has no converter editor. `test_settings.py` asserts the legacy key is dropped and `recording.device=default` is shipped.
 
 - [ ] `settings.py` defaults no longer include a `converter` key
 - [ ] `settings.json` no longer carries the key

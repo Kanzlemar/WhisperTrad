@@ -1,12 +1,14 @@
 # model_manager.py - the one deep seam for the 模型管理 (model manager) feature.
 #
-# Ownership split: the settings module owns the 已安裝模型 registry *reads*
-# (``installed_models`` / ``installed_entry`` / ``installed_for_source`` /
-# ``is_installed``), preset resolution and the config shape/validation. This
-# module owns the registry *mutations* and lifecycle — ``adopt_builtins``,
-# ``catalog`` / ``search`` / ``recommend``, ``install``, ``uninstall``,
-# ``can_uninstall`` and ``resolve_dir``. Consumers read the registry through
-# settings and drive lifecycle through this seam.
+# Ownership split: settings owns the config shape/validation and the 已安裝模型
+# registry *reads* (``installed_models`` / ``installed_entry`` /
+# ``installed_for_source`` / ``is_installed``); model_resolution owns "which
+# model runs" (preset/installed id → engine, source, label — the one id
+# table); this module owns the registry *mutations* and lifecycle —
+# ``adopt_builtins``, ``catalog`` / ``search`` / ``recommend``, ``install``,
+# ``uninstall``, ``can_uninstall`` and ``resolve_dir``. Consumers read the
+# registry through settings and resolution through model_resolution, and
+# drive lifecycle through this seam.
 #
 # The network + conversion machinery is an injectable hub backend (the
 # "acquirer"), the only thing that touches the outside world — tests fake it.
@@ -15,17 +17,18 @@ import os
 import re
 import shutil
 
+import model_resolution
 import paths
 import settings as settings_mod
-
 
 # ---- curated bundled metadata ----
 
 # The 模型目錄 (curated catalog). `convert` marks Whisper-architecture HF
 # fine-tunes that need in-app CTranslate2 conversion before they are loadable.
+# Engine facts are not stored per row: catalog entries derive their engine
+# from model_resolution's one id table.
 CATALOG = {
     "sensevoice": {
-        "engine": "funasr",
         "repo": "FunAudioLLM/SenseVoiceSmall",
         "languages": ["zh", "yue", "en", "ja", "ko"],
         "size_bytes": 940_000_000,
@@ -34,7 +37,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-tiny": {
-        "engine": "whisper",
         "repo": "Systran/faster-whisper-tiny",
         "languages": ["多語言"],
         "size_bytes": 75_000_000,
@@ -42,7 +44,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-base": {
-        "engine": "whisper",
         "repo": "Systran/faster-whisper-base",
         "languages": ["多語言"],
         "size_bytes": 145_000_000,
@@ -50,7 +51,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-small": {
-        "engine": "whisper",
         "repo": "Systran/faster-whisper-small",
         "languages": ["多語言"],
         "size_bytes": 480_000_000,
@@ -58,7 +58,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-medium": {
-        "engine": "whisper",
         "repo": "Systran/faster-whisper-medium",
         "languages": ["多語言"],
         "size_bytes": 1_500_000_000,
@@ -66,7 +65,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-large-v3": {
-        "engine": "whisper",
         "repo": "Systran/faster-whisper-large-v3",
         "languages": ["多語言"],
         "size_bytes": 2_900_000_000,
@@ -74,7 +72,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-large-v3-turbo": {
-        "engine": "whisper",
         "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
         "languages": ["多語言"],
         "size_bytes": 1_620_000_000,
@@ -82,7 +79,6 @@ CATALOG = {
         "convert": False,
     },
     "whisper-small-cantonese": {
-        "engine": "whisper",
         "repo": "alvanlii/whisper-small-cantonese",
         "languages": ["yue", "zh", "en"],
         "size_bytes": 480_000_000,
@@ -90,7 +86,6 @@ CATALOG = {
         "convert": True,
     },
     "whisper-large-v2-cantonese": {
-        "engine": "whisper",
         "repo": "simonl0909/whisper-large-v2-cantonese",
         "languages": ["yue", "zh", "en"],
         "size_bytes": 1_490_000_000,
@@ -123,27 +118,9 @@ LANGUAGE_ALIASES = [
     ("mandarin", "zh"), ("國語", "zh"), ("简体", "zh"), ("简体中文", "zh"),
 ]
 
-# Bundled models shipped with the app; adopted into the registry on first run.
-# `source_dir` for whisper fine-tunes points at the bundled CT2 checkpoint;
-# SenseVoice points at the bundled snapshot folder.
-_BUNDLED = {
-    "sensevoice": {
-        "engine": "funasr",
-        "repo": "FunAudioLLM/SenseVoiceSmall",
-        "languages": ["zh", "yue", "en", "ja", "ko"],
-        "label": "SenseVoiceSmall",
-    },
-    "whisper-small-cantonese": {
-        "engine": "whisper",
-        "repo": "alvanlii/whisper-small-cantonese",
-        "languages": ["yue", "zh", "en"],
-    },
-    "whisper-large-v2-cantonese": {
-        "engine": "whisper",
-        "repo": "simonl0909/whisper-large-v2-cantonese",
-        "languages": ["yue", "zh", "en"],
-    },
-}
+# Bundled models ship with the app and are adopted into the registry on first
+# run; their metadata rows live in CATALOG above, and engine/label/source come
+# from model_resolution (one id table for every catalog and preset id).
 
 
 # ---- registry + adoption ----
@@ -158,18 +135,19 @@ def adopt_builtins(cfg):
     cfg = copy.deepcopy(cfg)
     installed = list(settings_mod.installed_models(cfg))
     present = {e["id"] for e in installed}
-    for pid, meta in _BUNDLED.items():
+    for pid in model_resolution.BUNDLED_IDS:
         if pid in present:
             continue
+        meta = CATALOG[pid]
         entry = {
             "id": pid,
-            "engine": meta["engine"],
+            "engine": model_resolution.engine_of(pid),
             "repo": meta["repo"],
             "source_dir": _bundled_source_dir(pid),
             "languages": meta["languages"],
             "size_bytes": None,
             "builtin": True,
-            "label": meta.get("label") or settings_mod.preset_label(pid),
+            "label": model_resolution.label_of(pid),
         }
         installed.append(entry)
     cfg["model"]["installed"] = installed
@@ -180,7 +158,7 @@ def _bundled_source_dir(pid):
     """Absolute bundled checkpoint dir for a bundled preset id."""
     if pid == "sensevoice":
         return os.path.join(paths.models_dir(), "sensevoice")
-    source = settings_mod.PRESETS.get(pid, {}).get("source")
+    source = model_resolution.preset_source(pid)
     if isinstance(source, str) and os.path.isabs(source):
         return source
     return os.path.join(paths.models_dir(), pid)
@@ -203,6 +181,7 @@ def catalog():
 def _entry_with_id(pid):
     entry = copy.deepcopy(CATALOG[pid])
     entry["id"] = pid
+    entry["engine"] = model_resolution.engine_of(pid)
     return entry
 
 

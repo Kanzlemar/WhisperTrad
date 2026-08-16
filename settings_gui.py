@@ -1,7 +1,8 @@
 # WhisperTrad Settings GUI (PySide6 + PyQt-Fluent-Widgets).
-# Reads and writes the shared settings file next to the app via the settings
-# module, so the running main app picks changes up by cold-read. Not imported
-# by the main app (which avoids the PySide6 dependency); run standalone, e.g.
+# Reads and writes the shared settings file through the config store, so the
+# running main app (which shares the store in-process) picks changes up from
+# the snapshot immediately. Not imported by the main app (which avoids the
+# PySide6 dependency); run standalone, e.g.
 #   python settings_gui.py [path-to-settings.json]
 import os
 import queue
@@ -10,6 +11,8 @@ import threading
 
 import audio_io
 import autostart
+import config_store
+import hotkey_chord
 import model_hub
 import model_manager as mm
 
@@ -20,12 +23,10 @@ from settings import (
     VALID_MODEL_DEVICES,
     VALID_UI_THEMES,
     backend_label,
-    get_settings,
     installed_entry,
     is_installed,
     preset_label,
     preset_options_for,
-    save_settings,
     start_at_login,
     ui_accent,
     ui_theme,
@@ -41,48 +42,6 @@ def _autostart_applied(cfg):
         return autostart.is_enabled()
     except Exception:
         return start_at_login(cfg)
-
-# Qt.Key -> Windows virtual-key code for keys where the numeric values differ.
-_QT_KEY_TO_VK = {
-    0x01000003: 0x0D,  # Key_Return
-    0x01000004: 0x1B,  # Key_Escape
-    0x01000005: 0x08,  # Key_Backspace
-    0x01000006: 0x09,  # Key_Tab
-    0x01000020: 0x20,  # Key_Space
-    0x01000030: 0x70, 0x01000031: 0x71, 0x01000032: 0x72, 0x01000033: 0x73,
-    0x01000034: 0x74, 0x01000035: 0x75, 0x01000036: 0x76, 0x01000037: 0x77,
-    0x01000038: 0x78, 0x01000039: 0x79, 0x0100003A: 0x7A, 0x0100003B: 0x7B,
-    0x0100003C: 0x7C, 0x0100003D: 0x7D, 0x0100003E: 0x7E, 0x0100003F: 0x7F,
-    0x01000040: 0x80, 0x01000041: 0x81, 0x01000042: 0x82, 0x01000043: 0x83,
-    0x01000044: 0x84, 0x01000045: 0x85, 0x01000046: 0x86, 0x01000047: 0x87,
-}  # F1..F24
-
-# Windows VK -> Qt::Key code: the inverse of _QT_KEY_TO_VK plus the modifier
-# keys. Used to render a stored VK back into a human name via QKeySequence.
-_VK_TO_QT_KEY = {vk: qt for qt, vk in _QT_KEY_TO_VK.items()}
-_VK_TO_QT_KEY.update({
-    0x10: 0x01000020,  # VK_SHIFT   -> Qt.Key_Shift
-    0x11: 0x01000011,  # VK_CONTROL -> Qt.Key_Control
-    0x12: 0x01000017,  # VK_MENU    -> Qt.Key_Alt
-    0x5B: 0x01000006,  # VK_LWIN    -> Qt.Key_Meta
-    0x5C: 0x01000006,  # VK_RWIN    -> Qt.Key_Meta
-})
-
-# Modifier VK codes whose flag name can serve as the display label.
-_VK_MODIFIER_FLAG = {
-    0x10: "shift",
-    0x11: "ctrl",
-    0x12: "alt",
-    0x5B: "win",
-    0x5C: "win",
-}
-
-_HOTKEY_FLAG_LABELS = {
-    "ctrl": "Ctrl",
-    "alt": "Alt",
-    "shift": "Shift",
-    "win": "Win",
-}
 
 
 def _have_gui():
@@ -143,13 +102,13 @@ if _HAS_GUI:
             if not vk:
                 self.setText("㩒入新組合...")
                 return
-            parts = [label for flag, label in _HOTKEY_FLAG_LABELS.items()
+            parts = [label for flag, label in hotkey_chord.FLAG_LABELS.items()
                      if self._combo[flag]]
-            base_flag = _VK_MODIFIER_FLAG.get(vk)
+            base_flag = hotkey_chord.VK_MODIFIER_FLAG.get(vk)
             if base_flag and self._combo[base_flag]:
                 pass  # the base key is that same modifier, already listed above
             else:
-                name = QKeySequence(_VK_TO_QT_KEY.get(vk, vk)).toString()
+                name = QKeySequence(hotkey_chord.vk_to_qt_key(vk)).toString()
                 parts.append(name if name else "?")
             self.setText(" + ".join(parts))
 
@@ -160,13 +119,7 @@ if _HAS_GUI:
             self.setText("㩒新組合...")
 
         def _modifier_vk(self, key):
-            from PySide6.QtCore import Qt
-            return {
-                int(Qt.Key_Control): (0x11, "ctrl"),
-                int(Qt.Key_Alt): (0x12, "alt"),
-                int(Qt.Key_Shift): (0x10, "shift"),
-                int(Qt.Key_Meta): (0x5B, "win"),   # VK_LWIN
-            }.get(key)
+            return hotkey_chord.qt_modifier_vk(key)
 
         def _finish(self, combo):
             self._combo = combo
@@ -192,7 +145,7 @@ if _HAS_GUI:
                 "alt": bool(event.modifiers() & Qt.AltModifier),
                 "shift": bool(event.modifiers() & Qt.ShiftModifier),
                 "win": bool(event.modifiers() & Qt.MetaModifier),
-                "vk": _QT_KEY_TO_VK.get(key, key),
+                "vk": hotkey_chord.qt_key_to_vk(key),
             }
             self._finish(combo)
 
@@ -400,10 +353,14 @@ if _HAS_GUI:
         def __init__(self, cfg_path):
             super().__init__()
             self.cfg_path = cfg_path
-            cfg = get_settings(cfg_path)
+            # The app's store when it already owns this file (an in-process
+            # GUI save then updates the snapshot the hook reads); otherwise
+            # a store of our own (standalone run, tests).
+            self._store = config_store.for_path(cfg_path)
+            cfg = self._store.get()
             adopted = mm.adopt_builtins(cfg)
             if adopted["model"]["installed"] != cfg["model"]["installed"]:
-                save_settings(cfg_path, adopted)
+                self._store.replace(adopted)
             self.cfg = adopted
             self._apply_theme_policy()
             self.setWindowTitle("WhisperTrad 設定")
@@ -452,11 +409,11 @@ if _HAS_GUI:
 
         def apply_cfg(self, cfg):
             """Persist a cfg mutated by a background worker (model installs)."""
-            save_settings(self.cfg_path, cfg)
+            self._store.replace(cfg)
             self.cfg = cfg
 
         def save(self):
-            cfg = get_settings(self.cfg_path)  # reload, preserve unknown keys
+            cfg = self._store.get()  # validated snapshot, not a raw file read
             cfg["recording"]["device"] = self.recording_page.device.currentText()
             cfg["hotkey"] = self.hotkey_page.hotkey.combo()
             cfg["language"] = self.language_page.language.currentText()
@@ -468,7 +425,7 @@ if _HAS_GUI:
             cfg["ui"]["theme"] = self.appearance_page.theme.currentText()
             cfg["ui"]["accent"] = self.appearance_page.accent_button.color.name().upper()
             cfg["general"]["start_at_login"] = self.general_page.autostart.isChecked()
-            save_settings(self.cfg_path, cfg)
+            self._store.replace(cfg)
             self.cfg = cfg
             self._apply_theme_policy()
             try:
@@ -522,10 +479,11 @@ if _HAS_GUI:
     class _MicTest:
         """A self-contained 3s mic test: capture, metre, play back.
 
-        Pulls its device/sample-rate knowledge from the audio backend, drives a
-        QProgressBar from captured RMS, then plays the take back through the
-        system default output. Injectable hook points keep the logic testable
-        without a sound card.
+        Drives audio_io's capture seam (``open_capture`` — the one owner of
+        the open/native-rate-fallback/resample ladder), feeds a QProgressBar
+        from captured RMS, then plays the take back through the system default
+        output. Only the presentation (metre/playback/signals) lives here.
+        Injectable hook points keep the logic testable without a sound card.
         """
 
         DURATION = 3.0
@@ -535,19 +493,11 @@ if _HAS_GUI:
             self.device = device
             self.meter = meter
             self._sleep = sleep
-            self._open_stream = open_stream or self._default_open_stream
+            self._open_stream = open_stream
             self._play = play or self._default_play
             self.signals = signals or _MicSignals()
             if meter is not None:
                 self.signals.meter.connect(meter.setValue)
-
-        @staticmethod
-        def _default_open_stream(device, samplerate):
-            import sounddevice as sd
-            from audio_io import resolve_device
-            idx = resolve_device(device)  # None = system default
-            return sd.InputStream(device=idx, samplerate=samplerate,
-                                  channels=1, dtype="float32")
 
         @staticmethod
         def _default_play(audio, samplerate):
@@ -561,26 +511,15 @@ if _HAS_GUI:
 
         def _run(self):
             import numpy as np
-            from audio_io import Resampler, resolve_device
-            device = None if self.device in ("default", "") else self.device
-            chans = []
+            from audio_io import Resampler, open_capture
             rate = 16000
-            resampler = None
+            chans = []
             stream = None
             try:
-                try:
-                    stream = self._open_stream(device, rate)
-                except Exception:
-                    # WASAPI passes through only the native rate, so a 16 kHz
-                    # request is rejected; reopen at the device's native rate
-                    # and resample down in-process (mirrors Recorder.start).
-                    idx = resolve_device(device)
-                    if idx is None:
-                        raise
-                    import sounddevice as sd
-                    native = int(sd.query_devices()[idx]["default_samplerate"])
-                    stream = self._open_stream(device, native)
-                    resampler = Resampler(native, rate)
+                stream, opened = open_capture(self.device, rate,
+                                              open_stream=self._open_stream)
+                resampler = (Resampler(opened, rate)
+                             if opened != rate else None)
                 stream.start()
                 self.signals.state.emit("recording")
                 frames = int(rate * self.DURATION)
