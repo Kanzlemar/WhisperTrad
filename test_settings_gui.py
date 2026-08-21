@@ -519,6 +519,105 @@ def _ensure_app():
     return app
 
 
+class DeliveryModePersistTest(unittest.TestCase):
+    """揀完「逐字打字」閂窗就唔見咗: the 語言 page's 輸出方式 combo only had
+    one save path — the 儲存 button on the 一般 page. Changing it and closing
+    the window wrote nothing, so reopening always showed paste mode again.
+
+    Regression: each editable page carries its own confirm button wired to
+    SettingsWindow.save(), so a change persists from the page it was made on.
+    """
+
+    def _win(self, tmp):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(tmp, "settings.json"))
+
+    def _saved_cfg(self, tmp):
+        with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_language_page_has_confirm_button(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        try:
+            win = self._win(tmp)
+            self.assertIsNotNone(
+                getattr(win.language_page, "save_button", None),
+                "語言 page must carry its own confirm button")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_confirm_button_on_language_page_persists_type_mode(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        try:
+            win = self._win(tmp)
+            win.language_page.output.setCurrentIndex(1)  # 逐字打字
+            win.language_page.save_button.click()
+            self.assertEqual(self._saved_cfg(tmp)["delivery_mode"], "type")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_type_mode_survives_close_and_reopen(self):
+        """The user flow: change 輸出方式 -> close -> reopen shows 逐字打字."""
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        try:
+            win = self._win(tmp)
+            win.language_page.output.setCurrentIndex(1)
+            win.language_page.save_button.click()
+            win.close()
+            reopened = self._win(tmp)
+            self.assertEqual(reopened.language_page.output.currentIndex(), 1)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class EveryEditablePageSaveTest(unittest.TestCase):
+    """The 語言-page trap generalised: a page without its own 儲存 button
+    silently drops edits when the window closes. Every editable form page
+    carries its own confirm button wired to SettingsWindow.save()."""
+
+    def _win(self, tmp):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(tmp, "settings.json"))
+
+    def _saved_cfg(self, tmp):
+        with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_every_editable_page_carries_a_save_button(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        try:
+            win = self._win(tmp)
+            for page_name in ("recording_page", "hotkey_page",
+                              "language_page", "model_page",
+                              "appearance_page"):
+                page = getattr(win, page_name)
+                self.assertIsNotNone(
+                    getattr(page, "save_button", None),
+                    "%s must carry its own confirm button" % page_name)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_model_page_save_button_persists_compute_device(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        tmp = tempfile.mkdtemp()
+        try:
+            win = self._win(tmp)
+            win.model_page.compute.setCurrentText("cpu")
+            win.model_page.save_button.click()
+            self.assertEqual(self._saved_cfg(tmp)["model"]["device"], "cpu")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class SettingsReopenTest(unittest.TestCase):
     """Settings must reopen after close (regression for the QApplication
     singleton bug: a fresh QApplication per open threw on the second open).

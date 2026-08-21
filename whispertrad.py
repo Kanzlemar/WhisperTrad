@@ -994,8 +994,9 @@ def _start_tray():
 
 def _warmup_models():
     """Preload the current model so the first dictation skips the cold-load
-    cost. Runs synchronously and logs progress, so the debug log shows exactly
-    what is loading and how long it took."""
+    cost. Runs on its own startup daemon thread (the tray must not wait for
+    it) and logs progress, so the debug log shows exactly what is loading
+    and how long it took."""
     label = settings_mod.backend_label(current_settings())
     log("Preloading model: %s ..." % label)
     t0 = time.time()
@@ -1047,8 +1048,15 @@ def main():
     _cfg_store = config_store.start(paths.settings_file())
 
     _transcriber = Transcriber(settings_mod, log=log)
-    _warmup_models()
+
+    # Tray before model load, load off the main thread: a 40s CUDA preload
+    # used to sit between the double-click and anything visible (no tray, no
+    # hotkey), so the app looked dead and relaunching killed the in-flight
+    # load. The pool lock in Transcriber makes a dictation racing the warmup
+    # share the single load instead of starting a second one.
     _start_tray()
+    threading.Thread(target=_warmup_models, name="model-warmup",
+                     daemon=True).start()
 
     _session = Session(
         recorder=audio_io.Recorder(log=log),

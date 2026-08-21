@@ -9,6 +9,7 @@
 import os
 import re
 import sys
+import threading
 
 
 class Transcript:
@@ -82,6 +83,10 @@ class Transcriber:
         self._log = log or (lambda msg: None)
         self._whisper_models = {}   # (source, device, compute_type) -> model
         self._sensevoice = None
+        # Startup warms models on a background thread while a dictation can
+        # hit the same pool mid-load; the lock makes one load win and the
+        # other caller share it (double-checked below).
+        self._pool_lock = threading.Lock()
         self._whisper_loader = whisper_loader or self._default_whisper_loader
         self._sensevoice_loader = sensevoice_loader or self._default_sensevoice_loader
 
@@ -128,14 +133,21 @@ class Transcriber:
     def _get_whisper(self, source, device, compute_type):
         key = (source, device, compute_type)
         model = self._whisper_models.get(key)
-        if model is None:
-            model = self._whisper_loader(source, device, compute_type)
-            self._whisper_models[key] = model
+        if model is not None:
+            return model
+        with self._pool_lock:
+            model = self._whisper_models.get(key)
+            if model is None:
+                model = self._whisper_loader(source, device, compute_type)
+                self._whisper_models[key] = model
         return model
 
     def _get_sensevoice(self):
-        if self._sensevoice is None:
-            self._sensevoice = self._sensevoice_loader()
+        if self._sensevoice is not None:
+            return self._sensevoice
+        with self._pool_lock:
+            if self._sensevoice is None:
+                self._sensevoice = self._sensevoice_loader()
         return self._sensevoice
 
     # ---- labels ----

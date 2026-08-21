@@ -216,6 +216,55 @@ class WarmupTest(unittest.TestCase):
             loaded, [(settings_mod.engine_fallback_source(), "cuda", "float16")])
 
 
+class WarmupDictationRaceTest(unittest.TestCase):
+    """Startup warms the model on a background thread; a dictation landing
+    mid-load must share that load, not start a second one (double CUDA load,
+    double VRAM). One blocking loader call pins it: the second caller waits
+    for the pool lock and then hits the cache."""
+
+    def test_warmup_and_transcribe_load_the_model_once(self):
+        import threading
+        import time
+        calls = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_whisper_loader(source, device, compute_type):
+            calls.append((source, device, compute_type))
+            entered.set()
+            release.wait(5)
+            return FakeWhisper()
+
+        tr = Transcriber(settings_mod,
+                         whisper_loader=slow_whisper_loader,
+                         sensevoice_loader=lambda: FakeSense(""))
+
+        errors = []
+
+        def run(fn):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - surfaced below
+                errors.append(e)
+
+        warm = threading.Thread(
+            target=run, args=(lambda: tr.warmup(make_cfg("whisper-small")),))
+        warm.start()
+        self.assertTrue(entered.wait(5), "warmup never reached the loader")
+
+        dictate = threading.Thread(
+            target=run,
+            args=(lambda: tr.transcribe("x.wav", make_cfg("whisper-small")),))
+        dictate.start()
+        time.sleep(0.2)  # let the dictation thread reach the pool mid-load
+        release.set()
+        warm.join(10)
+        dictate.join(10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(calls, [("small", "cuda", "float16")])
+
+
 class NvidiaBinDirsTest(unittest.TestCase):
     def test_dev_points_at_site_packages_nvidia(self):
         """Dev DLL dirs live under sys.base_prefix/site-packages/nvidia."""

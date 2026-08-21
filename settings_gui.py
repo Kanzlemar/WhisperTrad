@@ -240,6 +240,10 @@ if _HAS_GUI:
             self.add_row("音量", self.meter, row=2,
                          hint="試咪時嘅輸入音量")
             self._root.addWidget(self._card)
+
+            self.save_button = PrimaryPushButton("儲存")
+            self.save_button.clicked.connect(win.save)
+            self._root.addWidget(self.save_button)
             self._root.addStretch(1)
 
         def _test_state(self, state):
@@ -274,6 +278,10 @@ if _HAS_GUI:
             self.add_row("聽寫熱鍵", self.hotkey, row=0,
                          hint="㩒入去再㩒新組合")
             self._root.addWidget(self._card)
+
+            self.save_button = PrimaryPushButton("儲存")
+            self.save_button.clicked.connect(win.save)
+            self._root.addWidget(self.save_button)
             self._root.addStretch(1)
 
     class _LanguagePage(_Page):
@@ -298,6 +306,10 @@ if _HAS_GUI:
             self.add_row("輸出方式", self.output, row=2,
                          hint="貼上最快；逐字打字畀某啲 game")
             self._root.addWidget(self._card)
+
+            self.save_button = PrimaryPushButton("儲存")
+            self.save_button.clicked.connect(win.save)
+            self._root.addWidget(self.save_button)
             self._root.addStretch(1)
 
     class _ModelPage(_Page):
@@ -329,6 +341,10 @@ if _HAS_GUI:
             self._root.addWidget(BodyLabel("而家嘅模型"))
             self._root.addWidget(self.status_label)
             self._root.addWidget(CaptionLabel("模型改動下次聽寫起生效"))
+
+            self.save_button = PrimaryPushButton("儲存")
+            self.save_button.clicked.connect(win.save)
+            self._root.addWidget(self.save_button)
             self._root.addStretch(1)
 
     class _AppearancePage(_Page):
@@ -345,6 +361,10 @@ if _HAS_GUI:
             self.add_row("", self.accent_button, row=1,
                          hint="揀一個 accent 色")
             self._root.addWidget(self._card)
+
+            self.save_button = PrimaryPushButton("儲存")
+            self.save_button.clicked.connect(win.save)
+            self._root.addWidget(self.save_button)
             self._root.addStretch(1)
 
     class SettingsWindow(FluentWindow):

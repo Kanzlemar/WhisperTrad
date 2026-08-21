@@ -280,5 +280,122 @@ class LoggingSeamsTest(unittest.TestCase):
             threading.excepthook = threading.__excepthook__
 
 
+class StartupOrderTest(unittest.TestCase):
+    """Regression: main() ran the model warmup synchronously BEFORE the tray
+    icon existed, so a slow CUDA load (40s+ for large-v2) left the app
+    invisible — no tray, no bubble, no hotkey — and users relaunched, each
+    relaunch force-killing the in-flight load via the launcher's kill step.
+    The tray must be up before warmup starts, and warmup must never block
+    the message pump."""
+
+    def test_tray_up_before_warmup_and_pump_free_during_load(self):
+        from unittest import mock
+
+        import config_store
+
+        events = []
+        release = threading.Event()
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log_path = os.path.join(tmp.name, "app.log")
+        settings_path = os.path.join(tmp.name, "settings.json")
+
+        def fake_start_tray():
+            events.append("tray")
+
+        def fake_warmup_models():
+            events.append("warmup_start")
+            release.wait(5)
+            events.append("warmup_done")
+
+        class FakeBubble:
+            def __init__(self, font_size=11):
+                events.append("bubble")
+
+            def show(self, *args, **kwargs):
+                pass
+
+            def destroy(self):
+                pass
+
+        def fake_get_message(lpmsg, hwnd, wmin, wmax):
+            events.append("pump")
+            return 0
+
+        created_threads = []
+        real_thread = threading.Thread
+
+        def recording_thread(*args, **kwargs):
+            t = real_thread(*args, **kwargs)
+            created_threads.append(t)
+            return t
+
+        names = ("_bubble", "_transcriber", "_session", "_gesture",
+                 "_controller", "_cfg_store", "_hook_cb_ref",
+                 "_main_thread_id", "_tray_icon")
+        saved = {n: getattr(whispertrad, n) for n in names}
+
+        def restore():
+            for n, v in saved.items():
+                setattr(whispertrad, n, v)
+            config_store.reset()
+
+        self.addCleanup(restore)
+        saved_hooks = (sys.excepthook, threading.excepthook)
+
+        def restore_hooks():
+            sys.excepthook, threading.excepthook = saved_hooks
+
+        self.addCleanup(restore_hooks)
+
+        try:
+            with mock.patch.object(whispertrad.paths, "log_path",
+                                   return_value=log_path), \
+                    mock.patch.object(whispertrad.paths, "settings_file",
+                                      return_value=settings_path), \
+                    mock.patch.object(whispertrad, "_start_tray",
+                                      fake_start_tray), \
+                    mock.patch.object(whispertrad, "_warmup_models",
+                                      fake_warmup_models), \
+                    mock.patch.object(whispertrad, "Bubble", FakeBubble), \
+                    mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
+                                      return_value=1), \
+                    mock.patch.object(whispertrad.USER32, "GetMessageW",
+                                      side_effect=fake_get_message), \
+                    mock.patch.object(whispertrad.USER32,
+                                      "UnhookWindowsHookEx",
+                                      return_value=True), \
+                    mock.patch.object(whispertrad.threading, "Thread",
+                                      side_effect=recording_thread):
+                saved_stdio = (sys.stdout, sys.stderr)
+                try:
+                    whispertrad.main()
+                finally:
+                    # main() points stdio at open app.log handles; close them
+                    # so the temp dir is deletable at cleanup.
+                    for stream in (sys.stdout, sys.stderr):
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                    sys.stdout, sys.stderr = saved_stdio
+        finally:
+            # whatever order ran, unblock the warmup thread and let it land
+            # its final event before the assertions read `events`
+            release.set()
+            for t in created_threads:
+                if t is not threading.current_thread():
+                    t.join(5)
+
+        self.assertIn("warmup_done", events)
+        # tray visible before the model load begins...
+        self.assertLess(events.index("tray"), events.index("warmup_start"),
+                        "tray must appear before warmup starts")
+        # ...and the pump reaches its loop while the model is still loading
+        self.assertLess(events.index("pump"), events.index("warmup_done"),
+                        "message pump must not wait for warmup")
+
+
 if __name__ == "__main__":
     unittest.main()
