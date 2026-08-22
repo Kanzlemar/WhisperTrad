@@ -20,6 +20,10 @@ MODELS_SRC = os.path.join(REPO, ".models")
 INPUT_SENSEVOICE = os.path.join(REPO, "packaging", "inputs", "sensevoice")
 BUNDLED_MODELS = ("whisper-large-v2-cantonese", "whisper-small-cantonese")
 
+# the build stamp writer lives at the repo root
+sys.path.insert(0, REPO)
+import build_stamp  # noqa: E402
+
 SETTINGS = {
     "recording": {"device": "default", "sample_rate": 16000},
     "hotkey": {"ctrl": True, "alt": False, "shift": False, "win": True, "vk": 91},
@@ -68,6 +72,9 @@ def main():
     with open(os.path.join(out, "settings.json"), "w", encoding="utf-8") as f:
         json.dump(SETTINGS, f, ensure_ascii=False, indent=2)
     print("wrote settings.json at", os.path.join(out, "settings.json"))
+
+    stamp = build_stamp.write_stamp(out, repo_dir=REPO)
+    print("wrote build stamp:", json.dumps(stamp))
 
     verify = os.path.join(REPO, "packaging", "verify_bundle.py")
     subprocess.check_call([sys.executable, verify, "--dist-dir", out],

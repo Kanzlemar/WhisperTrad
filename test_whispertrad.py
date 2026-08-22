@@ -619,10 +619,17 @@ class TruthfulStartupStatusTest(unittest.TestCase):
         self.assertTrue(any("cuda exploded" in m for m in logged))
 
     def test_banner_logs_the_live_settings_path(self):
-        from unittest import mock
-
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        content = self.run_main_capture_log(tmp)
+        # the injected root's settings.json is the one named in the banner
+        self.assertIn(os.path.abspath(
+            os.path.join(tmp.name, "settings.json")), content)
+
+    def run_main_capture_log(self, tmp):
+        """Boot main() with the injected root at tmp; return the app.log text."""
+        from unittest import mock
+
         log_path = os.path.join(tmp.name, "app.log")
         settings_path = os.path.join(tmp.name, "settings.json")
 
@@ -674,9 +681,49 @@ class TruthfulStartupStatusTest(unittest.TestCase):
                         pass
 
         with open(log_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        # the injected root's settings.json is the one named in the banner
-        self.assertIn(os.path.abspath(settings_path), content)
+            return f.read()
+
+    def test_banner_says_dev_when_no_build_stamp_exists(self):
+        import build_stamp
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # the injected user root has no build.json -> dev wording
+        with mock.patch.object(
+                whispertrad.paths, "build_stamp_file",
+                return_value=os.path.join(tmp.name, "build.json")):
+            content = self.run_main_capture_log(tmp)
+        self.assertRegex(content, r"(?m)^..:..:.. dev run \(no build stamp\)$")
+
+    def test_banner_includes_stamp_hash_and_date_when_present(self):
+        import json as _json
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stamp_path = os.path.join(tmp.name, "build.json")
+        with open(stamp_path, "w", encoding="utf-8") as f:
+            _json.dump({"commit": "ab12cd3",
+                        "built_utc": "2026-08-21T21:34:56Z"}, f)
+        with mock.patch.object(whispertrad.paths, "build_stamp_file",
+                               return_value=stamp_path):
+            content = self.run_main_capture_log(tmp)
+        self.assertIn("build ab12cd3 @ 2026-08-21T21:34:56Z", content)
+
+    def test_corrupt_stamp_does_not_block_boot(self):
+        import json as _json
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stamp_path = os.path.join(tmp.name, "build.json")
+        with open(stamp_path, "w", encoding="utf-8") as f:
+            f.write("{{{not json")
+        with mock.patch.object(whispertrad.paths, "build_stamp_file",
+                               return_value=stamp_path):
+            content = self.run_main_capture_log(tmp)
+        self.assertIn("dev run (no build stamp)", content)
 
     def test_opening_bubble_is_a_loading_state_not_a_ready_claim(self):
         from unittest import mock

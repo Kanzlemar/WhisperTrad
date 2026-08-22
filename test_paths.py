@@ -16,6 +16,7 @@ class PathResolutionTest(unittest.TestCase):
         self.assertEqual(p.settings_file, os.path.join(fake, "settings.json"))
         self.assertEqual(p.wav_scratch, os.path.join(fake, "_tmp.wav"))
         self.assertEqual(p.log_path, os.path.join(fake, "app.log"))
+        self.assertEqual(p.build_stamp_file, os.path.join(fake, "build.json"))
         self.assertEqual(p.models_dir, os.path.join(fake, ".models"))
         self.assertEqual(p.user_models_dir, os.path.join(fake, ".models"))
 
@@ -66,6 +67,8 @@ class PathResolutionTest(unittest.TestCase):
         self.assertEqual(p.settings_file, os.path.join(exe_dir, "settings.json"))
         self.assertEqual(p.wav_scratch, os.path.join(exe_dir, "_tmp.wav"))
         self.assertEqual(p.log_path, os.path.join(exe_dir, "app.log"))
+        # the build stamp is user-writable: beside the exe, not in the bundle
+        self.assertEqual(p.build_stamp_file, os.path.join(exe_dir, "build.json"))
         self.assertEqual(p.models_dir, os.path.join(meipass, "model"))
         self.assertEqual(p.user_models_dir, os.path.join(exe_dir, "models"))
 

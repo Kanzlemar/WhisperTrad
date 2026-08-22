@@ -203,6 +203,7 @@ def install_excepthooks(log_fn):
 
 
 import audio_io
+import build_stamp
 import config_store
 import controller as _controller_mod
 import converter
@@ -1066,6 +1067,7 @@ def main():
     # live file: dev root and frozen user-root each self-identify by path.
     _cfg_store = config_store.start(paths.settings_file())
     log("settings: " + os.path.abspath(paths.settings_file()))
+    log(build_stamp.banner_line(paths.build_stamp_file()))
 
     _transcriber = Transcriber(settings_mod, log=log)
 

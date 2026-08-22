@@ -41,6 +41,7 @@ def resolve_paths(root_dir=None, frozen=None):
         settings_file=os.path.join(user_root, "settings.json"),
         wav_scratch=os.path.join(user_root, "_tmp.wav"),
         log_path=os.path.join(user_root, "app.log"),
+        build_stamp_file=os.path.join(user_root, "build.json"),
         models_dir=os.path.join(root_dir, "model" if is_frozen else ".models"),
         user_models_dir=os.path.join(user_root,
                                      "models" if is_frozen else ".models"),
@@ -61,6 +62,15 @@ def wav_scratch():
 
 def log_path():
     return resolve_paths().log_path
+
+
+def build_stamp_file():
+    """The build fingerprint JSON at the writable user root (beside the exe).
+
+    Written by the packaging script; dev runs have none (the banner then
+    says it's a dev run).
+    """
+    return resolve_paths().build_stamp_file
 
 
 def models_dir():
