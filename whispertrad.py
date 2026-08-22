@@ -7,6 +7,7 @@
 import time
 import struct
 import sys
+import os
 import threading
 import queue
 import traceback
@@ -997,15 +998,20 @@ def _warmup_models():
     """Preload the current model so the first dictation skips the cold-load
     cost. Runs on its own startup daemon thread (the tray must not wait for
     it) and logs progress, so the debug log shows exactly what is loading
-    and how long it took."""
+    and how long it took. Completion (or failure) is visibly notified: the
+    ready notice doubles as the "safe to dictate" signal while warmup runs
+    off-thread; a failure keeps the on-demand fallback and the traceback."""
     label = settings_mod.backend_label(current_settings())
     log("Preloading model: %s ..." % label)
     t0 = time.time()
     try:
         _transcriber.warmup(current_settings())
+        elapsed = time.time() - t0
         log("Model ready in %.1fs — first dictation will be fast."
-            % (time.time() - t0))
+            % elapsed)
+        notify("模型就緒 · %s · %.1f秒" % (label, elapsed), hold_s=4)
     except Exception as e:
+        notify("模型預載失敗 · 首次聽寫會即場載入 · %s" % label, hold_s=5)
         log("Model preload FAILED: %r (first dictation will load on demand)"
             % (e,))
         log("warmup failed: " + repr(e))
@@ -1056,8 +1062,10 @@ def main():
     guard.on_signal(lambda: notify("已經喺度行緊 · WhisperTrad", hold_s=4))
 
     # Open the settings store before anything reads settings, so the hook,
-    # warmup and tray all share one validated snapshot.
+    # warmup and tray all share one validated snapshot. The banner names the
+    # live file: dev root and frozen user-root each self-identify by path.
     _cfg_store = config_store.start(paths.settings_file())
+    log("settings: " + os.path.abspath(paths.settings_file()))
 
     _transcriber = Transcriber(settings_mod, log=log)
 
@@ -1106,10 +1114,12 @@ def main():
         log=log,
     )
 
-    # floating status bubble (Wispr Flow style)
+    # floating status bubble (Wispr Flow style). The opening status is a
+    # loading state — the model is still preloading off-thread; the truthful
+    # "模型就緒" notice comes from _warmup_models when the load lands.
     try:
         _bubble = Bubble(font_size=11)
-        notify("WhisperTrad ready · " + settings_mod.backend_label(current_settings()),
+        notify("載入模型中… · " + settings_mod.backend_label(current_settings()),
                accent=True, hold_s=4)
     except Exception as e:
         log("bubble init failed: " + repr(e))

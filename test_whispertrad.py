@@ -553,5 +553,199 @@ class DuplicateLaunchTest(unittest.TestCase):
         self.assertTrue(any("已經喺度行緊" in m for m in notified))
 
 
+class TruthfulStartupStatusTest(unittest.TestCase):
+    """Ticket 01: startup tells the truth end-to-end.
+
+    The banner names the live settings.json (dev vs injected root each log
+    their own); the opening bubble claims loading, never ready; warmup
+    completion emits exactly one 模型就緒 notice carrying the backend label
+    and elapsed seconds; a failed preload emits its own notice while still
+    logging the traceback.
+    """
+
+    def make_warmup_env(self, warmup):
+        """Patch the seams _warmup_models reads; returns (notify, log)."""
+        from unittest import mock
+
+        notified, logged = [], []
+
+        fake_transcriber = type("T", (), {"warmup": staticmethod(warmup)})
+        patches = [
+            mock.patch.object(whispertrad, "_transcriber",
+                              fake_transcriber()),
+            mock.patch.object(whispertrad, "current_settings", lambda: {}),
+            mock.patch.object(whispertrad.settings_mod, "backend_label",
+                              lambda cfg: "Fake Backend"),
+            mock.patch.object(whispertrad, "notify",
+                              lambda msg, **k: notified.append(msg)),
+            mock.patch.object(whispertrad, "log",
+                              lambda msg: logged.append(msg)),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return notified, logged
+
+    def test_warmup_success_emits_one_ready_notice_with_duration(self):
+        import re
+
+        def fast_warmup(settings):
+            time.sleep(0.05)
+
+        notified, _ = self.make_warmup_env(fast_warmup)
+        whispertrad._warmup_models()
+
+        ready = [m for m in notified if "模型就緒" in m]
+        self.assertEqual(len(ready), 1,
+                         "exactly one ready notice must fire")
+        self.assertIn("Fake Backend", ready[0])
+        self.assertRegex(ready[0], r"模型就緒 · Fake Backend · \d+(\.\d+)?秒")
+
+    def test_warmup_failure_emits_notice_and_still_logs_traceback(self):
+        def broken_warmup(settings):
+            raise RuntimeError("cuda exploded")
+
+        notified, logged = self.make_warmup_env(broken_warmup)
+        whispertrad._warmup_models()
+
+        failures = [m for m in notified if "模型就緒" in m]
+        self.assertEqual(failures, [],
+                         "a failed preload must not emit the ready notice")
+        fails = [m for m in notified if "預載失敗" in m]
+        self.assertEqual(len(fails), 1, "failure must be visibly notified")
+        # existing fallback behaviour: the traceback stays in the log
+        self.assertTrue(any("Traceback" in m for m in logged),
+                        "failure must still log the traceback")
+        self.assertTrue(any("cuda exploded" in m for m in logged))
+
+    def test_banner_logs_the_live_settings_path(self):
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log_path = os.path.join(tmp.name, "app.log")
+        settings_path = os.path.join(tmp.name, "settings.json")
+
+        class FakeBubble:
+            def __init__(self, font_size=11):
+                pass
+
+            def destroy(self):
+                pass
+
+        def fake_get_message(lpmsg, hwnd, wmin, wmax):
+            return 0
+
+        names = ("_bubble", "_transcriber", "_session", "_gesture",
+                 "_controller", "_cfg_store", "_hook_cb_ref",
+                 "_main_thread_id", "_tray_icon")
+        saved_globals = {n: getattr(whispertrad, n) for n in names}
+
+        def restore():
+            for n, v in saved_globals.items():
+                setattr(whispertrad, n, v)
+            whispertrad.config_store.reset()
+
+        self.addCleanup(restore)
+
+        with mock.patch.object(whispertrad.paths, "log_path",
+                               return_value=log_path), \
+                mock.patch.object(whispertrad.paths, "settings_file",
+                                  return_value=settings_path), \
+                mock.patch.object(whispertrad.instance, "SingleInstance",
+                                  _FakeInstanceSeam), \
+                mock.patch.object(whispertrad, "_start_tray", lambda: None), \
+                mock.patch.object(whispertrad, "_warmup_models",
+                                  lambda: None), \
+                mock.patch.object(whispertrad, "Bubble", FakeBubble), \
+                mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
+                                  return_value=1), \
+                mock.patch.object(whispertrad.USER32, "GetMessageW",
+                                  side_effect=fake_get_message), \
+                mock.patch.object(whispertrad.USER32, "UnhookWindowsHookEx",
+                                  return_value=True):
+            try:
+                whispertrad.main()
+            finally:
+                for stream in (sys.stdout, sys.stderr):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+        with open(log_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        # the injected root's settings.json is the one named in the banner
+        self.assertIn(os.path.abspath(settings_path), content)
+
+    def test_opening_bubble_is_a_loading_state_not_a_ready_claim(self):
+        from unittest import mock
+
+        notified = []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        class FakeBubble:
+            def __init__(self, font_size=11):
+                pass
+
+            def destroy(self):
+                pass
+
+        def fake_get_message(lpmsg, hwnd, wmin, wmax):
+            return 0
+
+        names = ("_bubble", "_transcriber", "_session", "_gesture",
+                 "_controller", "_cfg_store", "_hook_cb_ref",
+                 "_main_thread_id", "_tray_icon")
+        saved_globals = {n: getattr(whispertrad, n) for n in names}
+
+        def restore():
+            for n, v in saved_globals.items():
+                setattr(whispertrad, n, v)
+            whispertrad.config_store.reset()
+
+        self.addCleanup(restore)
+
+        with mock.patch.object(whispertrad.paths, "log_path",
+                               return_value=os.path.join(tmp.name,
+                                                         "app.log")), \
+                mock.patch.object(whispertrad.paths, "settings_file",
+                                  return_value=os.path.join(
+                                      tmp.name, "settings.json")), \
+                mock.patch.object(whispertrad.instance, "SingleInstance",
+                                  _FakeInstanceSeam), \
+                mock.patch.object(whispertrad.settings_mod, "backend_label",
+                                  lambda cfg: "Fake Backend"), \
+                mock.patch.object(whispertrad, "_start_tray", lambda: None), \
+                mock.patch.object(whispertrad, "_warmup_models",
+                                  lambda: None), \
+                mock.patch.object(whispertrad, "Bubble", FakeBubble), \
+                mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
+                                  return_value=1), \
+                mock.patch.object(whispertrad.USER32, "GetMessageW",
+                                  side_effect=fake_get_message), \
+                mock.patch.object(whispertrad.USER32, "UnhookWindowsHookEx",
+                                  return_value=True), \
+                mock.patch.object(whispertrad, "notify",
+                                  lambda msg, **k: notified.append(msg)):
+            try:
+                whispertrad.main()
+            finally:
+                for stream in (sys.stdout, sys.stderr):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+        self.assertTrue(notified, "an opening status must be shown")
+        opening = notified[0]
+        self.assertIn("載入模型中", opening)
+        self.assertIn("Fake Backend", opening)
+        # the old lie: claiming readiness before the model exists
+        self.assertNotIn("ready", opening.lower())
+        self.assertNotIn("就緒", opening)
+
+
 if __name__ == "__main__":
     unittest.main()
