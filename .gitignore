@@ -12,9 +12,26 @@ _tmp.*
 shim.log
 
 # local CTranslate2 conversions of whisper fine-tunes (multi-GB, per machine)
+# writer: tools/convert_whisper_models.py, model_hub download cache
 .models/
 
 # PyInstaller build artifacts
+# writer: packaging/build.py
 build/
 dist/
 packaging/inputs/
+
+# --- SpeechBrain speaker-verify bundle, dropped in the repo root by
+# speaker_verify.py's EncoderClassifier.from_hparams(savedir="") on the
+# UNMERGED voice-gate-wip-backup branch (c5bae8d); main-branch code never
+# reads or writes these.
+/*.ckpt
+/hyperparams.yaml
+
+# enrolled voice-profile reference + its .bak backup
+# writer: speaker_verify.save_profile() (same WIP branch)
+/voice_profile.npz*
+
+# per-dictation delivery history log
+# writer: delivery history logger in old delivery.py (941c9b7, WIP branch)
+/delivery_history.jsonl
