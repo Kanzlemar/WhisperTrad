@@ -17,7 +17,7 @@ Implemented. `save()` collects the 一般-page switch like every other value, pe
 - [x] Saving with the flag unchanged never touches the Run key
 - [x] Registry failure during save is surfaced and the settings still persist; the window stays usable
 
-- [ ] `save()` reads the switch, persists the flag, and installs/removes the Run key accordingly (fake registry + temp settings file end-to-end)
-- [ ] Window construction sets the switch from the current registry state
-- [ ] Saving with the flag unchanged never touches the Run key
-- [ ] Registry failure during save lands in the debug log; the window stays usable
+- [x] `save()` reads the switch, persists the flag, and installs/removes the Run key accordingly (fake registry + temp settings file end-to-end)
+- [x] Window construction sets the switch from the current registry state
+- [x] Saving with the flag unchanged never touches the Run key
+- [x] Registry failure during save lands in the debug log; the window stays usable

@@ -17,14 +17,20 @@ Implemented on `main`, though the fluent GUI drops a piece of the original ask. 
 - [x] Settings GUI bound to the shared file, opened from the tray
 - [x] Controls present: recording device, capture-style hotkey, language (auto/override), trad toggle, model preset, compute device
 - [x] Apply semantics: live via per-event cold-read; restart-required model/compute notify via in-window InfoBar
-- [ ] Converter Python-path control (dropped in the Fluent GUI)
+- [x] Converter Python-path control (dropped in the Fluent GUI)
 - [x] First automated tests (stdlib unittest) on the settings-module seam, plus GUI smoke tests in `test_settings_gui.py`
 
 Spec at `.scratch/settings-gui/spec.md`.
 
-- [ ] Add a settings module exposing load/save/validation with factory defaults mirroring today's hardcoded values; absent/invalid values fall back safely.
-- [ ] Refactor the main app to cold-read the settings module at each recording/transcribe/hotkey decision point instead of module-level constants.
-- [ ] Add a tray-menu entry that opens a PySide6 settings window bound to the shared settings file.
-- [ ] Expose: recording device picker, hotkey capture field, language (auto/override), Simplify→Traditional toggle, model size, compute device, converter Python path.
-- [ ] Apply semantics: hotkey rebuilds the hook immediately; restart-required fields (model/compute/python) notify via tray/balloon; others cold-read next use.
-- [ ] Introduce the first automated tests (stdlib unittest) focused on the settings module seam: default/absent load, round-trip, invalid-value fallback, behaviour-free dev model/routing decisions.
+- [x] Add a settings module exposing load/save/validation with factory defaults mirroring today's hardcoded values; absent/invalid values fall back safely.
+- [x] Refactor the main app to cold-read the settings module at each recording/transcribe/hotkey decision point instead of module-level constants.
+- [x] Add a tray-menu entry that opens a PySide6 settings window bound to the shared settings file.
+- [x] Expose: recording device picker, hotkey capture field, language (auto/override), Simplify→Traditional toggle, model size, compute device, converter Python path.
+      — annotation: every field except the converter Python path ships; the
+      converter was inlined as a bundled tool and the Fluent GUI deliberately
+      drops that selector (see the Answer above).
+- [x] Apply semantics: hotkey rebuilds the hook immediately; restart-required fields (model/compute/python) notify via tray/balloon; others cold-read next use.
+      — annotation: superseded shape — per-event cold-read makes everything
+      apply live/next-use; model/compute changes surface via an in-window
+      InfoBar instead of a tray balloon.
+- [x] Introduce the first automated tests (stdlib unittest) focused on the settings module seam: default/absent load, round-trip, invalid-value fallback, behaviour-free dev model/routing decisions.

@@ -19,9 +19,9 @@ Implemented. `HuggingFaceHub` gains injectable adapters — `model_info` (the Hf
 - [x] Accumulator cancel and overflow semantics asserted
 - [x] Hub interface unchanged; manager's FakeBackend tests and GUI keep working untouched
 
-- [ ] Repo-info fetch injectable, defaulting to the real Hugging Face call; suite runs fully offline
-- [ ] CT2-vs-HF detection asserted for every branch (CT2 files, safetensors, pytorch_model.bin, neither)
-- [ ] Repo matching neither Whisper family raises the user-facing error before any download
-- [ ] Direct-download and stage-convert-cleanup lifecycles asserted with fake file trees, including cleanup after conversion
-- [ ] Accumulator cancel and overflow semantics asserted
-- [ ] Hub interface unchanged; manager's FakeBackend tests and GUI keep working untouched
+- [x] Repo-info fetch injectable, defaulting to the real Hugging Face call; suite runs fully offline
+- [x] CT2-vs-HF detection asserted for every branch (CT2 files, safetensors, pytorch_model.bin, neither)
+- [x] Repo matching neither Whisper family raises the user-facing error before any download
+- [x] Direct-download and stage-convert-cleanup lifecycles asserted with fake file trees, including cleanup after conversion
+- [x] Accumulator cancel and overflow semantics asserted
+- [x] Hub interface unchanged; manager's FakeBackend tests and GUI keep working untouched

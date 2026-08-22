@@ -17,7 +17,7 @@ Implemented on `main` as the pure `GestureDetector` in `gestures.py` — Win32-f
 - [x] Behaviour identical to today for a short single press (toggle start/stop)
 - [x] stdlib `unittest` tests pin tap/hold boundary at 300ms, double-tap window at 450ms, and stray single tap no-ops
 
-- [ ] Extract a pure, Win32-free gesture detector (no ctypes, no hook) that takes hotkey down/up events and classifies them: tap (<300ms press), long-press (>=300ms press), double-tap (two taps, gap <450ms).
-- [ ] Refactor `hook_proc` to feed keydown/keyup events into the detector, instead of calling `on_hotkey()` directly on every hotkey down.
-- [ ] Keep observable behaviour identical to today (short single press = toggle start/stop) so the app stays usable while the state machine lands.
-- [ ] Add stdlib `unittest` tests (matching test_settings.py style) for the detector: tap vs long-press boundary at 300ms, double-tap window at 450ms, stray single tap with no second press does nothing, double-tap interaction with press timing.
+- [x] Extract a pure, Win32-free gesture detector (no ctypes, no hook) that takes hotkey down/up events and classifies them: tap (<300ms press), long-press (>=300ms press), double-tap (two taps, gap <450ms).
+- [x] Refactor `hook_proc` to feed keydown/keyup events into the detector, instead of calling `on_hotkey()` directly on every hotkey down.
+- [x] Keep observable behaviour identical to today (short single press = toggle start/stop) so the app stays usable while the state machine lands.
+- [x] Add stdlib `unittest` tests (matching test_settings.py style) for the detector: tap vs long-press boundary at 300ms, double-tap window at 450ms, stray single tap with no second press does nothing, double-tap interaction with press timing.

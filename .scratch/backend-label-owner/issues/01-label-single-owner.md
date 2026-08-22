@@ -17,7 +17,7 @@ Implemented on `main`. `settings.backend_label` is the single owner of the confi
 - [x] Settings GUI reads the label from the settings module without importing model-loading code
 - [x] One surviving test file (`test_settings.py`) pins the label strings for every engine/preset branch; `BackendDetailTest` deleted
 
-- [ ] Transcriber's duplicate label implementation deleted; its display callers switch to the settings module function
-- [ ] Tray title, warmup log and ready notification all produce identical strings to today
-- [ ] Settings GUI reads the label from the settings module without importing model-loading code
-- [ ] One surviving test file pins the label strings for every engine/preset branch (incl. `installed:` labels); the mirror suite is deleted
+- [x] Transcriber's duplicate label implementation deleted; its display callers switch to the settings module function
+- [x] Tray title, warmup log and ready notification all produce identical strings to today
+- [x] Settings GUI reads the label from the settings module without importing model-loading code
+- [x] One surviving test file pins the label strings for every engine/preset branch (incl. `installed:` labels); the mirror suite is deleted

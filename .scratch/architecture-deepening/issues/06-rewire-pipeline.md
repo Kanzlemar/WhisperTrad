@@ -18,7 +18,7 @@ Done. The gesture callbacks are thin forwarders into the session: `on_press` →
 - [x] No `STATE`/`_LAST_*` global remains
 - [x] Main-region functions exist only to wire the seams into keyboard hooks
 
-- [ ] Hold-to-talk release and locked-mode stop both terminate through the same session `stop_and_paste` path, with today's behaviour preserved.
-- [ ] A tap still discards (no bubble, no paste).
-- [ ] Bubble, tray and log read session state, not module globals.
-- [ ] No gesture callback reaches into `STATE` / `_LAST_*` globals any more.
+- [x] Hold-to-talk release and locked-mode stop both terminate through the same session `stop_and_paste` path, with today's behaviour preserved.
+- [x] A tap still discards (no bubble, no paste).
+- [x] Bubble, tray and log read session state, not module globals.
+- [x] No gesture callback reaches into `STATE` / `_LAST_*` globals any more.

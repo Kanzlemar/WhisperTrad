@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — hotkey chord module
 
-**Status:** done
+**Status:** resolved
 
 - [x] Controller module exposes one key-event interface taking injected session/gesture/bubble/decision adapters; owns `_hotkey_state`, `_paused`, busy handling, swallow/ignore and the locked-mode entry
 - [x] `whispertrad.py`'s `handle_event` / `_dispatch` / `_enter_locked` regions and their module globals replaced by the controller; `hook_proc` and `main()` call in

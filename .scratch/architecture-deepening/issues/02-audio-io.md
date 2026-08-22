@@ -19,7 +19,7 @@ Done in `ca6b6cc`. `audio_io.py` owns the device layer: `list_input_devices()` (
 - [x] Device models and Resampler are pure and testable without audio RPC round-trips
 - [x] GUI dropdown and mic test read from the same module
 
-- [ ] Device catalogue and resolution are pure functions, unit-tested with a fake host-API list; ambiguous names deterministically prefer the WASAPI variant.
-- [ ] The settings GUI's device dropdown is populated from the same module.
-- [ ] A single recorder implementation exists; no second copy of the sounddevice wrapper anywhere.
-- [ ] The resolution rule is tested for unique names, ambiguous names, explicit indices, and uneditable values falling back to the default.
+- [x] Device catalogue and resolution are pure functions, unit-tested with a fake host-API list; ambiguous names deterministically prefer the WASAPI variant.
+- [x] The settings GUI's device dropdown is populated from the same module.
+- [x] A single recorder implementation exists; no second copy of the sounddevice wrapper anywhere.
+- [x] The resolution rule is tested for unique names, ambiguous names, explicit indices, and uneditable values falling back to the default.

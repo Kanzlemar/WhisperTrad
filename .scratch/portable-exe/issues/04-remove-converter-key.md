@@ -10,7 +10,7 @@
 
 Implemented; merged into `main`. `settings.py` drops a legacy `converter` key on load (no runtime reader), the shipped/packaged `settings.json` carries none (`packaging/build.py` writes the root `settings.json` without it), and `settings_gui.py` has no converter editor. `test_settings.py` asserts the legacy key is dropped and `recording.device=default` is shipped.
 
-- [ ] `settings.py` defaults no longer include a `converter` key
-- [ ] `settings.json` no longer carries the key
-- [ ] `settings_gui.py` no exposes a converter editor
-- [ ] `test_settings.py` asserts the key is gone + a `device=default` default stays
+- [x] `settings.py` defaults no longer include a `converter` key
+- [x] `settings.json` no longer carries the key
+- [x] `settings_gui.py` no exposes a converter editor
+- [x] `test_settings.py` asserts the key is gone + a `device=default` default stays

@@ -17,7 +17,7 @@ Implemented in `whispertrad.py::Bubble`. Every mutable field the painter reads â
 - [x] Concurrent `set_mode` threads + paint loop: no exception surfaces from the render path and every observed (mode, dims) pair belongs to a single mode transition
 - [x] Existing render/overlay tests stay green with the interface unchanged
 
-- [ ] Canvas dimensions move under the same lock as the rest of the state the painter reads
-- [ ] Anim loop renders from a consistent snapshot; at most one thread paints at a time
-- [ ] Concurrent `set_mode` threads + paint loop: no exception surfaces from the render path and every observed (mode, dims) pair belongs to a single mode transition
-- [ ] Existing render/overlay tests stay green with the interface unchanged
+- [x] Canvas dimensions move under the same lock as the rest of the state the painter reads
+- [x] Anim loop renders from a consistent snapshot; at most one thread paints at a time
+- [x] Concurrent `set_mode` threads + paint loop: no exception surfaces from the render path and every observed (mode, dims) pair belongs to a single mode transition
+- [x] Existing render/overlay tests stay green with the interface unchanged

@@ -17,7 +17,7 @@ Done. All consumers now run through the seam pieces. App startup warms `Transcri
 - [x] The spike's manually-driven recorder sits at the seam; its duplicated recorder/model code is deleted, and its behavior is asserted to be covered by the seam's tests
 - [x] Status bubble attribution reads the transcript's backend label, not side-channel globals
 
-- [ ] App dictation behaves identically, with all routing going through the transcriber module.
-- [ ] The status bubble / notification attribution label reads the transcript's backend label instead of side-channel globals.
-- [ ] The benchmark produces the same transcription output via the module as before.
-- [ ] The spike's duplicated recorder and model-loading code are removed.
+- [x] App dictation behaves identically, with all routing going through the transcriber module.
+- [x] The status bubble / notification attribution label reads the transcript's backend label instead of side-channel globals.
+- [x] The benchmark produces the same transcription output via the module as before.
+- [x] The spike's duplicated recorder and model-loading code are removed.

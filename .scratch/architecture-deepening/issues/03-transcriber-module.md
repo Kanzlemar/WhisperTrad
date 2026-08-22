@@ -19,10 +19,10 @@ Done in `ca6b6cc`. `transcriber.py` is the spec's deep module: `transcribe(wav_p
 - [x] Pools cache models, not loaded state duplicates
 - [x] Unit-tests cover output shape, per-engine labels, warmup, and the model-pool caching rules
 
-- [ ] `transcribe` returns (text, language, backend_label) for every engine: funasr, whisper, auto.
-- [ ] The `auto` router bounces English to whisper and keeps non-English on SenseVoice.
-- [ ] A funasr failure falls back to whisper-small with a log.
-- [ ] A missing local CT2 source resolves to the size string so dictation never bricks.
-- [ ] The model pool is an internal detail; callers never touch cache keys or module globals.
-- [ ] The whisper `IndexError`→`zh` retry is handled inside.
-- [ ] All routing/fallback/bounce/retry rules are proven by unit tests with fake engine adapters — no GPU, no mic.
+- [x] `transcribe` returns (text, language, backend_label) for every engine: funasr, whisper, auto.
+- [x] The `auto` router bounces English to whisper and keeps non-English on SenseVoice.
+- [x] A funasr failure falls back to whisper-small with a log.
+- [x] A missing local CT2 source resolves to the size string so dictation never bricks.
+- [x] The model pool is an internal detail; callers never touch cache keys or module globals.
+- [x] The whisper `IndexError`→`zh` retry is handled inside.
+- [x] All routing/fallback/bounce/retry rules are proven by unit tests with fake engine adapters — no GPU, no mic.

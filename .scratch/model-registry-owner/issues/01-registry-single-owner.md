@@ -18,8 +18,8 @@ Implemented on `main`. All registry reads live in the settings module — `insta
 - [x] Module docstrings state the ownership split (settings: shape + reads + preset resolution; manager: lifecycle + catalog + search)
 - [x] Registry reads tested through the single interface with a temp settings file; GUI model-page tests resolve through one module
 
-- [ ] All registry reads behind the settings module's interface, incl. a new is-installed predicate expressed via the existing lookup
-- [ ] Model manager's three pass-through relays deleted; its consumers call the settings module directly
-- [ ] Model manager's lifecycle/catalog/search surface unchanged
-- [ ] Module docstrings state the ownership split (settings: shape + reads + preset resolution; manager: lifecycle + catalog + search)
-- [ ] Registry reads tested through the single interface with a temp settings file; GUI model-page tests resolve through one module
+- [x] All registry reads behind the settings module's interface, incl. a new is-installed predicate expressed via the existing lookup
+- [x] Model manager's three pass-through relays deleted; its consumers call the settings module directly
+- [x] Model manager's lifecycle/catalog/search surface unchanged
+- [x] Module docstrings state the ownership split (settings: shape + reads + preset resolution; manager: lifecycle + catalog + search)
+- [x] Registry reads tested through the single interface with a temp settings file; GUI model-page tests resolve through one module

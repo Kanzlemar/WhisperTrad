@@ -18,8 +18,8 @@ Done. `session.py::Session` envelopes the record→convert→deliver choreograph
 - [x] Session consumes the recorder/transcriber/config via seams; result label from the transcript
 - [x] Uses its own recording-convert-deliver config; converter/delivery factored for tests; public API surface is minimal
 
-- [ ] `stop_and_paste` runs save → transcribe → (conditional convert) → clipboard → paste → done-bubble, exactly once, in that order.
-- [ ] No-audio yields an error bubble, not a paste.
-- [ ] The busy guard prevents overlapping sessions.
-- [ ] Adapters are injectable; tests assert exactly one paste and the correct attribution label with fakes.
-- [ ] Conversion applies only for zh/yue languages, matching today's rule.
+- [x] `stop_and_paste` runs save → transcribe → (conditional convert) → clipboard → paste → done-bubble, exactly once, in that order.
+- [x] No-audio yields an error bubble, not a paste.
+- [x] The busy guard prevents overlapping sessions.
+- [x] Adapters are injectable; tests assert exactly one paste and the correct attribution label with fakes.
+- [x] Conversion applies only for zh/yue languages, matching today's rule.

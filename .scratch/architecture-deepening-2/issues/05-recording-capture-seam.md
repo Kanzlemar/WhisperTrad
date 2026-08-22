@@ -4,7 +4,7 @@
 
 **Blocked by:** None — can start immediately (GUI-side, touches `settings_gui.py` `_MicTest` and `audio_io` only)
 
-**Status:** done
+**Status:** resolved
 
 - [x] `audio_io` capture capability with the native-rate fallback ladder behind it, used by `Recorder` (dictation path unchanged) and exposed for a bounded capture
 - [x] `_MicTest` drives the seam instead of its own open/except/query-device/resample ladder; metre + playback presentation stays in the GUI side

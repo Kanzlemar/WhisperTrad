@@ -27,10 +27,10 @@ Implemented on `main`. `GestureDetector` runs the IDLE/PRESSING/WAIT/LOCKED stat
 - [x] Presses during an in-progress pipeline are ignored with the existing notice
 - [x] Detector tests from ticket 01 still pass; state-machine transitions tested with a fake clock
 
-- [ ] Full pipeline (record → transcribe → convert → paste) runs on hold release, matching today's behaviour on toggle-off.
-- [ ] Long-press threshold 300ms: holding past it shows the recording bubble and keeps recording until release.
-- [ ] A quick tap (<300ms) produces no bubble, no recording handoff into the pipeline, and no gesture side-effects.
-- [ ] Double-tap (both taps quick, within 450ms) enters locked mode: recording continues past releases, no auto-stop, and the bubble is clearly distinguishable from hold-to-talk.
-- [ ] While locked, one hotkey button press stops and runs the full pipeline, returning to idle.
-- [ ] Presses during an in-progress pipeline are ignored (existing "still processing" notice preserved).
-- [ ] Detector tests from ticket 01 still pass; add the state-machine transition tests (using fake clock/detector if needed) in the same unittest style.
+- [x] Full pipeline (record → transcribe → convert → paste) runs on hold release, matching today's behaviour on toggle-off.
+- [x] Long-press threshold 300ms: holding past it shows the recording bubble and keeps recording until release.
+- [x] A quick tap (<300ms) produces no bubble, no recording handoff into the pipeline, and no gesture side-effects.
+- [x] Double-tap (both taps quick, within 450ms) enters locked mode: recording continues past releases, no auto-stop, and the bubble is clearly distinguishable from hold-to-talk.
+- [x] While locked, one hotkey button press stops and runs the full pipeline, returning to idle.
+- [x] Presses during an in-progress pipeline are ignored (existing "still processing" notice preserved).
+- [x] Detector tests from ticket 01 still pass; add the state-machine transition tests (using fake clock/detector if needed) in the same unittest style.

@@ -17,7 +17,7 @@ Done in `ca6b6cc`. `paths.py` exposes `resolve_paths(root_dir=None, frozen=None)
 - [x] Unit tests cover both layouts with a fake directory, no runtime deps
 - [x] No module resolves its own runtime path independently any more
 
-- [ ] Every runtime path (settings, wav scratch, log, models dir) resolves through one paths helper.
-- [ ] A `frozen` flag points all paths into the packaged layout; clear points to the source-dir layout.
-- [ ] Unit tests cover both layouts with a fake directory, no runtime deps.
-- [ ] No module resolves its own path independently any more.
+- [x] Every runtime path (settings, wav scratch, log, models dir) resolves through one paths helper.
+- [x] A `frozen` flag points all paths into the packaged layout; clear points to the source-dir layout.
+- [x] Unit tests cover both layouts with a fake directory, no runtime deps.
+- [x] No module resolves its own path independently any more.

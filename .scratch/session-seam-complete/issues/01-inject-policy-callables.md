@@ -17,7 +17,7 @@ Implemented: `Session.__init__` now takes `recording_params`, `should_convert` a
 - [x] Orchestration asserted through fakes for all adapters and all three policies: exactly one delivery, done-bubble label, busy-guard swallow, no-audio error, conditional convert
 - [x] No test leaks through to the real settings module; no real mic, file or clipboard in the suite
 
-- [ ] Three policy decisions injected as callables into the Session constructor; settings module import removed from Session
-- [ ] Cold-read settings source unchanged; main app wiring updated in shape, not rewired
-- [ ] Orchestration asserted through fakes for all adapters and all three policies: exactly one delivery, done-bubble label, busy-guard swallow, no-audio error, conditional convert
-- [ ] No test leaks through to the real settings module; no real mic, file or clipboard in the suite
+- [x] Three policy decisions injected as callables into the Session constructor; settings module import removed from Session
+- [x] Cold-read settings source unchanged; main app wiring updated in shape, not rewired
+- [x] Orchestration asserted through fakes for all adapters and all three policies: exactly one delivery, done-bubble label, busy-guard swallow, no-audio error, conditional convert
+- [x] No test leaks through to the real settings module; no real mic, file or clipboard in the suite

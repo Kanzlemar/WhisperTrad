@@ -17,7 +17,7 @@ Implemented. `settings` gained `general.start_at_login` (bool, default `false`) 
 - [x] Registry errors propagate to the caller (surfaced in the GUI debug log / save error) rather than crash or silently succeed
 - [x] `apply_intent` tests cover both idempotence directions with the fake registry; existing tests stay green
 
-- [ ] New boolean setting with default `false` in defaults and validation, persisted on save, loadable by the cold read
-- [ ] Applying the flag installs the Run key when absent and leaves it alone when present; clearing removes it when present and leaves it alone when absent
-- [ ] Registry errors surface (debug log) rather than crash or silently succeed
-- [ ] Autostart seam tests cover both idempotence directions with the fake registry; existing tests stay green
+- [x] New boolean setting with default `false` in defaults and validation, persisted on save, loadable by the cold read
+- [x] Applying the flag installs the Run key when absent and leaves it alone when present; clearing removes it when present and leaves it alone when absent
+- [x] Registry errors surface (debug log) rather than crash or silently succeed
+- [x] Autostart seam tests cover both idempotence directions with the fake registry; existing tests stay green

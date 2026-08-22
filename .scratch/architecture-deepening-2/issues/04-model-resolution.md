@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 — config store (resolution consumes the validated snapshot; store lands first)
 
-**Status:** done
+**Status:** resolved
 
 - [x] Model resolution module: preset/installed id → engine + source + label; bundled/installed preference rules preserved exactly; the running app reaches it directly (whispertrad warmup/tray/notify, transcriber routing)
 - [x] `settings.preset_params`, `backend_label`, `preset_label` and model_manager's preset reach-ins become thin delegates onto the module (public names kept where load-bearing)

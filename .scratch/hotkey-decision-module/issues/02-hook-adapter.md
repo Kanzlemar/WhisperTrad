@@ -17,7 +17,7 @@
 - [x] Smoke tests of the wiring with fakes for the gesture/session and settings read: each action dispatches to the right target
 - [x] Every hotkey behaviour unchanged (spot-check tap, hold, double-tap lock, busy swallow, paused mute)
 
-- [ ] Callback contains no decision rules — decode, cold-read, decide via module, apply
-- [ ] Adapter owns the modifier-state storage between events; no module globals
-- [ ] Smoke tests of the wiring with fakes for the gesture/session and settings read: each action dispatches to the right target
-- [ ] Every hotkey behaviour unchanged (spot-check tap, hold, double-tap lock, busy swallow, paused mute)
+- [x] Callback contains no decision rules — decode, cold-read, decide via module, apply
+- [x] Adapter owns the modifier-state storage between events; no module globals
+- [x] Smoke tests of the wiring with fakes for the gesture/session and settings read: each action dispatches to the right target
+- [x] Every hotkey behaviour unchanged (spot-check tap, hold, double-tap lock, busy swallow, paused mute)

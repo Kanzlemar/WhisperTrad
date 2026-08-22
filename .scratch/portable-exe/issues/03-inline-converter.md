@@ -10,6 +10,6 @@
 
 Implemented; merged into `main`. `converter.py` is a plain in-process module (OpenCC `s2hk` + `POST_FIX`); `session` calls `converter.convert(text)` directly — no `subprocess`/4-byte-framing protocol anywhere in the dictation path. `test_converter.py` pins the POST_FIX-after-OpenCC behaviour over the known phrases.
 
-- [ ] No `subprocess.Popen` of `converter.py` anywhere in the dictation path
-- [ ] `convert(text)` (the pure function, OpenCC `s2hk` + `POST_FIX`) runs in-process and is reusable from `session`
-- [ ] Tests cover the `POST_FIX`-after-OpenCC behaviour over the known phrases
+- [x] No `subprocess.Popen` of `converter.py` anywhere in the dictation path
+- [x] `convert(text)` (the pure function, OpenCC `s2hk` + `POST_FIX`) runs in-process and is reusable from `session`
+- [x] Tests cover the `POST_FIX`-after-OpenCC behaviour over the known phrases

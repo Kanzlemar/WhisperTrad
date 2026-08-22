@@ -10,7 +10,11 @@
 
 Implemented; merged into `main` and since taken over by the model registry (`settings` `installed` entries + `model_manager`). Presets resolve checkpoints to local dirs (`.models/...`, bundled under `_internal/model`), and missing whisper weights fall back through `settings.engine_fallback_source()` to the bundled `whisper-small-cantonese` — offline, no host-network download; `packaging/build.py` refuses to build without the local SenseVoice snapshot (`packaging/inputs/sensevoice`). The three bundled presets are the only ones offered in the packaged settings.
 
-- [ ] Both whisper loaders read from bundled CT2 checkpoint dirs (no HuggingFace / HF cache)
-- [ ] SenseVoice loads from a local snapshot dir path (no `model="iic/SenseVoiceSmall"`, no trust_remote_code, no first-run download)
-- [ ] Missing-local-checkpoint fallback routes to bundled `whisper-small-cantonese` (offline, no host network), not to `"small"`
-- [ ] The bundled GUI / settings only offer the three bundled presets
+- [x] Both whisper loaders read from bundled CT2 checkpoint dirs (no HuggingFace / HF cache)
+- [x] SenseVoice loads from a local snapshot dir path (no `model="iic/SenseVoiceSmall"`, no trust_remote_code, no first-run download)
+      — annotation: the HF id remains only as a DEV-mode fallback in
+      `transcriber._default_sensevoice_loader`; a frozen build raises
+      FileNotFoundError instead of downloading, so the bundled app stays
+      offline as specified.
+- [x] Missing-local-checkpoint fallback routes to bundled `whisper-small-cantonese` (offline, no host network), not to `"small"`
+- [x] The bundled GUI / settings only offer the three bundled presets

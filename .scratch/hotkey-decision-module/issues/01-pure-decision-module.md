@@ -17,7 +17,7 @@ Implemented as the pure `hotkey_decision` module (`hotkey_decision.py`). `decide
 - [x] Busy-guard swallow rule pinned; press_up asymmetry pinned
 - [x] No Win32, file I/O or globals reach the decision module; no existing caller changes yet
 
-- [ ] Decision module takes (event kind, vk, modifier state, hotkey config, busy, paused) and returns action + updated state
-- [ ] Exhaustive tests with synthetic events: down/up sequences, configured and default hotkeys, busy and idle, paused and unpaused, full chord vs bare base-key release — current behaviour is the contract
-- [ ] Busy-guard swallow rule pinned; press_up asymmetry pinned
-- [ ] No Win32, file I/O or globals reach the decision module; no existing caller changes yet
+- [x] Decision module takes (event kind, vk, modifier state, hotkey config, busy, paused) and returns action + updated state
+- [x] Exhaustive tests with synthetic events: down/up sequences, configured and default hotkeys, busy and idle, paused and unpaused, full chord vs bare base-key release — current behaviour is the contract
+- [x] Busy-guard swallow rule pinned; press_up asymmetry pinned
+- [x] No Win32, file I/O or globals reach the decision module; no existing caller changes yet

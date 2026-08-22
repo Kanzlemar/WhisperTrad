@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 — dictation controller (both touch `whispertrad.py` wiring; controller lands first so the store rewires one fresh seam)
 
-**Status:** done
+**Status:** resolved
 
 - [x] Config store module: start(path), validated snapshot get, change subscription, single save path reusing the atomic temp+fsync+replace writer
 - [x] `whispertrad.current_settings()` becomes a store read (no per-keydown JSON parse); `/warmup`, tray label, GUI cold reads and session's settings_getter route through the store

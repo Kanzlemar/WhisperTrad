@@ -17,7 +17,7 @@ Implemented. `save_settings` now writes via `tempfile.mkstemp` in the same direc
 - [x] Crash-after-write simulation leaves the previous settings file fully intact
 - [x] Existing sequential settings tests stay green with no interface changes
 
-- [ ] `save_settings` writes via same-directory temp file + atomic replace (flush/fsync before replace, temp clean-up on failure)
-- [ ] Concurrent writer loop + reader loop over a temp settings file never raises from a partial JSON and always observes either the old or the new complete configuration
-- [ ] Crash-after-write simulation leaves the previous settings file fully intact
-- [ ] Existing sequential settings tests stay green with no interface changes
+- [x] `save_settings` writes via same-directory temp file + atomic replace (flush/fsync before replace, temp clean-up on failure)
+- [x] Concurrent writer loop + reader loop over a temp settings file never raises from a partial JSON and always observes either the old or the new complete configuration
+- [x] Crash-after-write simulation leaves the previous settings file fully intact
+- [x] Existing sequential settings tests stay green with no interface changes
