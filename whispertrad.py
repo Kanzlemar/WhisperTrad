@@ -963,15 +963,20 @@ def _settings_gui_boot():
 
 
 def _start_tray():
-    """Optional pystray tray icon: Settings / 暫停錄音 / 開啟 Debug Log / 退出.
+    """Optional pystray tray icon: 設定 / 暫停錄音 / 開啟 Debug Log / 退出.
 
-    No-op without pystray.
+    Without pystray/PIL (wrong interpreter — e.g. Python 3.14 next to the
+    bat-pinned 3.10) the icon cannot exist and Settings would be unreachable,
+    so the missing-dependency case is logged loudly instead of silently
+    returning.
     """
     global _tray_icon
     try:
         import pystray
         from PIL import Image, ImageDraw
-    except Exception:
+    except Exception as e:
+        log("tray init failed: pystray/PIL unavailable %r "
+            "-- no tray icon, Settings unreachable" % (e,))
         return
     try:
         img = Image.new("RGB", (64, 64), (34, 210, 255))

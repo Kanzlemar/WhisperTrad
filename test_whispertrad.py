@@ -280,6 +280,41 @@ class LoggingSeamsTest(unittest.TestCase):
             threading.excepthook = threading.__excepthook__
 
 
+class StartTrayMissingDepsTest(unittest.TestCase):
+    """Regression: _start_tray() swallowed a missing pystray/PIL silently, so
+    a launch under an interpreter without them (e.g. Python 3.14 instead of
+    the bat-pinned 3.10) ran with the hotkey working but NO tray icon — the
+    only entry into Settings — and app.log said nothing about why."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.log_path = os.path.join(self._tmp.name, "app.log")
+
+    def _start_tray_without(self, **missing):
+        from unittest import mock
+        with mock.patch.dict(sys.modules, missing), \
+             mock.patch("whispertrad.paths.log_path",
+                        return_value=self.log_path):
+            whispertrad._start_tray()
+
+    def _log_content(self):
+        with open(self.log_path, "r", encoding="utf-8") as f:
+            return f.read()
+
+    def test_missing_pystray_is_logged_not_silent(self):
+        self._start_tray_without(pystray=None)
+        content = self._log_content()
+        self.assertIn("tray init failed", content)
+        self.assertIn("pystray", content)
+
+    def test_missing_pil_is_logged_not_silent(self):
+        self._start_tray_without(PIL=None)
+        content = self._log_content()
+        self.assertIn("tray init failed", content)
+        self.assertIn("PIL", content)
+
+
 class StartupOrderTest(unittest.TestCase):
     """Regression: main() ran the model warmup synchronously BEFORE the tray
     icon existed, so a slow CUDA load (40s+ for large-v2) left the app
