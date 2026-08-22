@@ -1,4 +1,5 @@
-﻿# WhisperTrad - offline voice dictation app
+﻿#! python3.10
+# WhisperTrad - offline voice dictation app
 # Hotkey: Ctrl + Windows -> press once to START recording, press again to STOP,
 # transcribe (English + Cantonese), convert to HK Traditional, deliver into the
 # focused window (clipboard+Ctrl+V paste, or per-char typing).

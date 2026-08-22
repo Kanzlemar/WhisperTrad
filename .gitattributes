@@ -1,0 +1,3 @@
+# Batch files MUST keep CRLF: cmd.exe misparses LF-only scripts and the
+# launcher silently fell through to the wrong interpreter once already.
+*.bat -text
