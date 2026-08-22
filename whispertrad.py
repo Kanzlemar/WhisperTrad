@@ -206,6 +206,7 @@ import config_store
 import controller as _controller_mod
 import converter
 import delivery
+import instance
 import paths
 import settings as settings_mod
 from gestures import GestureDetector
@@ -1042,6 +1043,17 @@ def main():
     install_excepthooks(log)
 
     _set_dpi_aware()
+
+    # Single-instance guard, first thing: before the settings store opens and
+    # before any transcriber or warmup work, so a duplicate launch can never
+    # touch the model pool or settings.json. On duplication we ping the live
+    # instance (it answers with the already-running bubble) and exit silently.
+    guard = instance.SingleInstance()
+    if not guard.acquire():
+        log("another WhisperTrad instance is running; pinging it, exiting")
+        guard.signal_alive()
+        return
+    guard.on_signal(lambda: notify("已經喺度行緊 · WhisperTrad", hold_s=4))
 
     # Open the settings store before anything reads settings, so the hook,
     # warmup and tray all share one validated snapshot.

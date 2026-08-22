@@ -354,6 +354,8 @@ class StartupOrderTest(unittest.TestCase):
                                    return_value=log_path), \
                     mock.patch.object(whispertrad.paths, "settings_file",
                                       return_value=settings_path), \
+                    mock.patch.object(whispertrad.instance, "SingleInstance",
+                                      _FakeInstanceSeam), \
                     mock.patch.object(whispertrad, "_start_tray",
                                       fake_start_tray), \
                     mock.patch.object(whispertrad, "_warmup_models",
@@ -395,6 +397,160 @@ class StartupOrderTest(unittest.TestCase):
         # ...and the pump reaches its loop while the model is still loading
         self.assertLess(events.index("pump"), events.index("warmup_done"),
                         "message pump must not wait for warmup")
+
+
+class _FakeInstanceSeam:
+    """Stands in for instance.SingleInstance inside main()'s guard.
+
+    ``acquire_result`` is a class attribute so each test can pin the outcome
+    (True = free environment wins, False = duplicate detected) via a subclass.
+    """
+
+    last = None
+    acquire_result = True
+
+    def __init__(self, mutex_name=None, event_name=None):
+        self.acquires = 0
+        self.signals = 0
+        self.callback = None
+        _FakeInstanceSeam.last = self
+
+    def acquire(self):
+        self.acquires += 1
+        return self.acquire_result
+
+    def signal_alive(self):
+        self.signals += 1
+
+    def on_signal(self, callback):
+        self.callback = callback
+
+
+class DuplicateLaunchTest(unittest.TestCase):
+    """Ticket 02: a duplicate launch must exit before it can do damage.
+
+    The entry point checks the instance seam first thing — before the
+    settings store opens and before any transcriber/warmup work — and on
+    duplication signals the live instance and exits silently. The live
+    instance answers with the already-running bubble through notify().
+    """
+
+    def run_main_with_seam(self, extra_patches=None, acquire_result=True):
+        """Run whispertrad.main() with the instance seam faked plus caller
+        patches; cleans up globals the way StartupOrderTest does.
+        """
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        names = ("_bubble", "_transcriber", "_session", "_gesture",
+                 "_controller", "_cfg_store", "_hook_cb_ref",
+                 "_main_thread_id", "_tray_icon")
+        saved_globals = {n: getattr(whispertrad, n) for n in names}
+
+        def restore():
+            for n, v in saved_globals.items():
+                setattr(whispertrad, n, v)
+            whispertrad.config_store.reset()
+
+        self.addCleanup(restore)
+
+        saved_hooks = (sys.excepthook, threading.excepthook)
+
+        def restore_hooks():
+            sys.excepthook, threading.excepthook = saved_hooks
+
+        self.addCleanup(restore_hooks)
+
+        seam_cls = type("SeamUnderTest", (_FakeInstanceSeam,),
+                        {"acquire_result": acquire_result})
+        base_patches = [
+            mock.patch.object(whispertrad.instance, "SingleInstance",
+                              seam_cls),
+            mock.patch.object(whispertrad.paths, "log_path",
+                              return_value=os.path.join(tmp.name, "app.log")),
+            mock.patch.object(whispertrad.paths, "settings_file",
+                              return_value=os.path.join(tmp.name,
+                                                        "settings.json")),
+            mock.patch.object(whispertrad.settings_mod, "backend_label",
+                              lambda cfg: "Fake Backend"),
+            mock.patch.object(whispertrad, "_start_tray", lambda: None),
+            mock.patch.object(whispertrad, "_warmup_models", lambda: None),
+        ]
+        patches = base_patches + list(extra_patches or [])
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+        try:
+            whispertrad.main()
+        finally:
+            # main() points stdio at open app.log handles; close them so the
+            # temp dir is deletable at cleanup.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+    def test_duplicate_exits_before_store_and_transcriber(self):
+        from unittest import mock
+
+        def forbidden_store(*a, **k):
+            raise AssertionError("config store opened in a duplicate launch")
+
+        class ForbiddenTranscriber:
+            def __init__(self, *a, **k):
+                raise AssertionError("transcriber built in a duplicate launch")
+
+        self.run_main_with_seam(acquire_result=False, extra_patches=[
+            mock.patch.object(whispertrad.config_store, "start",
+                              side_effect=forbidden_store),
+            mock.patch.object(whispertrad, "Transcriber",
+                              ForbiddenTranscriber),
+        ])
+
+        seam = _FakeInstanceSeam.last
+        self.assertEqual(seam.acquires, 1)
+        # duplicate: ping the live instance, listen for nothing, exit silent
+        self.assertEqual(seam.signals, 1)
+        self.assertIsNone(seam.callback)
+
+    def test_free_environment_acquires_and_registers_ping_callback(self):
+        from unittest import mock
+
+        notified = []
+
+        class FakeBubble:
+            def __init__(self, font_size=11):
+                pass
+
+            def destroy(self):
+                pass
+
+        def fake_get_message(lpmsg, hwnd, wmin, wmax):
+            return 0
+
+        self.run_main_with_seam(extra_patches=[
+            mock.patch.object(whispertrad, "Bubble", FakeBubble),
+            mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
+                              return_value=1),
+            mock.patch.object(whispertrad.USER32, "GetMessageW",
+                              side_effect=fake_get_message),
+            mock.patch.object(whispertrad.USER32, "UnhookWindowsHookEx",
+                              return_value=True),
+            mock.patch.object(whispertrad, "notify",
+                              lambda msg, **k: notified.append(msg)),
+        ])
+
+        seam = _FakeInstanceSeam.last
+        self.assertEqual(seam.acquires, 1)
+        self.assertEqual(seam.signals, 0)
+        # the winner listens: a later duplicate's ping reaches notify()
+        self.assertIsNotNone(seam.callback)
+        seam.callback()
+        self.assertTrue(any("已經喺度行緊" in m for m in notified))
 
 
 if __name__ == "__main__":

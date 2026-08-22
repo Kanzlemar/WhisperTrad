@@ -1,10 +1,12 @@
 @echo off
 rem ============================================================
 rem  WhisperTrad launcher - forces Python 3.10 (ML/DNN deps live here)
-rem  Double-click to start. Any existing instance is stopped first
-rem  so you never end up with two hooks fighting over Ctrl+Win.
+rem  Double-click to start; that's all it does. The app itself
+rem  owns single-instance-ness: a second launch pings the running
+rem  one (it pops a bubble) and exits, so nothing is ever killed.
 rem  Uses pythonw.exe (windowed) so no console window stays open;
-rem  the app writes all diagnostics to app.log.
+rem  the app writes all diagnostics to app.log. Stop the app via
+rem  the tray icon's 退出 menu item.
 rem ============================================================
 cd /d "%~dp0"
 
@@ -16,9 +18,4 @@ if not exist "%PY310W%" (
     exit /b 1
 )
 
-rem ---- stop any running WhisperTrad instance (single hook per machine) ----
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "Get-CimInstance Win32_Process | Where-Object { ($_.Name -match '^pythonw?\.exe$') -and ($_.CommandLine -like '*whispertrad.py*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-
-rem ---- start the app windowed (no console; app.log carries all output) ----
 start "" "%PY310W%" whispertrad.py
