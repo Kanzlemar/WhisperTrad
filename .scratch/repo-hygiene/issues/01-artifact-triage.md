@@ -15,6 +15,13 @@ reviewed and committed on its own.
       ignore rule); nothing deleted blind
 - [x] Ignore patterns land; fresh-clone-plus-run leaves `git status` clean
 - [x] The pre-existing .gitignore diff reviewed and committed separately
+      — annotation: the review verdict was reviewed-and-RESTORED, not
+      committed. The floating diff deleted the portable-build ignore rules
+      added in 985f2b6 (pre-portable content — same fingerprint as the
+      overnight-revert incident), so committing it would have permanently
+      dirtied `git status` against this very ticket's criterion. It was
+      reverted via `git checkout`; no commit of the harmful diff exists by
+      design, and the verdict is recorded here and in the triage commit.
 
 ## Comments
 

@@ -24,11 +24,13 @@ written into the agent docs.
   atomic save fsync/replace, no Popen anywhere, hotkey_chord delegation from
   decision module + GUI, autostart switch wiring, backend_label single
   owner, session purity, bundled model routing); `done` statuses normalized
-  to `resolved`. Two boxes carry annotations where shipped reality differs
-  from literal wording: portable-exe #06 (HF id remains a dev-only fallback;
-  frozen raises instead of downloading) and settings-gui #01 (converter-path
-  selector deliberately dropped in the Fluent GUI; in-window InfoBar instead
-  of tray balloon for restart-required fields).
+  to `resolved`. After the post-sweep code review, three boxes carry
+  annotations where shipped reality differs from the literal wording:
+  single-instance #02 (manual two-launch check still owed), build-fingerprint
+  #01 (real packaging run still owed — code-complete, not field-proven),
+  portable-exe #06 (HF id remains a dev-only fallback; frozen raises) and
+  settings-gui #01 (converter-path selector deliberately dropped in the
+  Fluent GUI; in-window InfoBar instead of tray balloon).
 - AGENTS.md gained the Process section: commit small and often, never leave
   multi-file working-tree drift uncommitted overnight, war story included.
 - This commit is the sweep commit — see its message for the incident note.
