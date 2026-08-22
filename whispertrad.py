@@ -1065,8 +1065,9 @@ def main():
     # Open the settings store before anything reads settings, so the hook,
     # warmup and tray all share one validated snapshot. The banner names the
     # live file: dev root and frozen user-root each self-identify by path.
-    _cfg_store = config_store.start(paths.settings_file())
-    log("settings: " + os.path.abspath(paths.settings_file()))
+    settings_path = os.path.abspath(paths.settings_file())
+    _cfg_store = config_store.start(settings_path)
+    log("settings: " + settings_path)
     log(build_stamp.banner_line(paths.build_stamp_file()))
 
     _transcriber = Transcriber(settings_mod, log=log)

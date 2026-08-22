@@ -23,7 +23,7 @@ INFINITE = 0xFFFFFFFF
 _PING_MAX = 0x7FFFFFFF
 
 DEFAULT_MUTEX_NAME = "Global\\WhisperTrad.SingleInstance.Mutex"
-DEFAULT_EVENT_NAME = "Global\\WhisperTrad.Ping.Event"
+DEFAULT_PING_NAME = "Global\\WhisperTrad.Ping.Semaphore"
 
 KERNEL32.CreateMutexW.restype = wt.HANDLE
 KERNEL32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
@@ -40,7 +40,7 @@ KERNEL32.CloseHandle.argtypes = [wt.HANDLE]
 
 
 class SingleInstance:
-    """Owns the named-mutex + alive-event pair for one process.
+    """Owns the named-mutex + ping-semaphore pair for one process.
 
     acquire() answers "am I first?" against the mutex (an abandoned mutex --
     its previous owner died -- counts as acquirable: a crash leaves no stale
@@ -51,9 +51,9 @@ class SingleInstance:
     """
 
     def __init__(self, mutex_name=DEFAULT_MUTEX_NAME,
-                 event_name=DEFAULT_EVENT_NAME):
+                 ping_name=DEFAULT_PING_NAME):
         self.mutex_name = mutex_name
-        self.event_name = event_name
+        self.ping_name = ping_name
         self._mutex = None
         self._ping = None
         self._listener = None
@@ -81,7 +81,7 @@ class SingleInstance:
         """Ping the live instance: add one count to its named semaphore."""
         if self._ping is None:
             self._ping = KERNEL32.CreateSemaphoreW(None, 0, _PING_MAX,
-                                                   self.event_name)
+                                                   self.ping_name)
         KERNEL32.ReleaseSemaphore(self._ping, 1, None)
 
     def on_signal(self, callback):
@@ -95,7 +95,7 @@ class SingleInstance:
         """
         if self._ping is None:
             self._ping = KERNEL32.CreateSemaphoreW(None, 0, _PING_MAX,
-                                                   self.event_name)
+                                                   self.ping_name)
         self._listener = threading.Thread(
             target=self._listen, args=(callback,), daemon=True,
             name="whispertrad-instance-listener")
@@ -125,9 +125,3 @@ class SingleInstance:
             KERNEL32.CloseHandle(self._mutex)
             self._mutex = None
         self.owns = False
-
-
-def acquire(mutex_name=DEFAULT_MUTEX_NAME, event_name=DEFAULT_EVENT_NAME):
-    """Convenience wrapper: the process-wide guard, already owned or None."""
-    guard = SingleInstance(mutex_name, event_name)
-    return guard if guard.acquire() else None

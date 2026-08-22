@@ -426,6 +426,92 @@ class _FakeInstanceSeam:
         self.callback = callback
 
 
+def boot_main_in_sandbox(testcase, tmp, extra_patches=None,
+                         acquire_result=True):
+    """Boot whispertrad.main() against an injected user root with every
+    desktop and model surface faked (the shared patched-main harness).
+
+    Restores whispertrad globals, excepthooks and every patch afterwards;
+    closes the stdio handles main() leaves open so ``tmp`` stays deletable.
+    Returns the app.log text produced by the run. Caller patches (applied
+    before main() runs) can override any default or add sentinels.
+    """
+    from unittest import mock
+
+    log_path = os.path.join(tmp.name, "app.log")
+    settings_path = os.path.join(tmp.name, "settings.json")
+
+    class FakeBubble:
+        def __init__(self, font_size=11):
+            pass
+
+        def destroy(self):
+            pass
+
+    def fake_get_message(lpmsg, hwnd, wmin, wmax):
+        return 0
+
+    names = ("_bubble", "_transcriber", "_session", "_gesture",
+             "_controller", "_cfg_store", "_hook_cb_ref",
+             "_main_thread_id", "_tray_icon")
+    saved_globals = {n: getattr(whispertrad, n) for n in names}
+
+    def restore():
+        for n, v in saved_globals.items():
+            setattr(whispertrad, n, v)
+        whispertrad.config_store.reset()
+
+    testcase.addCleanup(restore)
+
+    saved_hooks = (sys.excepthook, threading.excepthook)
+
+    def restore_hooks():
+        sys.excepthook, threading.excepthook = saved_hooks
+
+    testcase.addCleanup(restore_hooks)
+
+    seam_cls = type("SeamUnderTest", (_FakeInstanceSeam,),
+                    {"acquire_result": acquire_result})
+    patches = [
+        mock.patch.object(whispertrad.instance, "SingleInstance", seam_cls),
+        mock.patch.object(whispertrad.paths, "log_path",
+                          return_value=log_path),
+        mock.patch.object(whispertrad.paths, "settings_file",
+                          return_value=settings_path),
+        mock.patch.object(whispertrad.settings_mod, "backend_label",
+                          lambda cfg: "Fake Backend"),
+        mock.patch.object(whispertrad, "_start_tray", lambda: None),
+        mock.patch.object(whispertrad, "_warmup_models", lambda: None),
+        mock.patch.object(whispertrad, "Bubble", FakeBubble),
+        mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
+                          return_value=1),
+        mock.patch.object(whispertrad.USER32, "GetMessageW",
+                          side_effect=fake_get_message),
+        mock.patch.object(whispertrad.USER32, "UnhookWindowsHookEx",
+                          return_value=True),
+    ] + list(extra_patches or [])
+    for p in patches:
+        p.start()
+        testcase.addCleanup(p.stop)
+
+    try:
+        whispertrad.main()
+    finally:
+        # main() points stdio at open app.log handles; close them so the
+        # temp dir is deletable at cleanup.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    try:
+        with open(log_path, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 class DuplicateLaunchTest(unittest.TestCase):
     """Ticket 02: a duplicate launch must exit before it can do damage.
 
@@ -436,63 +522,12 @@ class DuplicateLaunchTest(unittest.TestCase):
     """
 
     def run_main_with_seam(self, extra_patches=None, acquire_result=True):
-        """Run whispertrad.main() with the instance seam faked plus caller
-        patches; cleans up globals the way StartupOrderTest does.
-        """
-        from unittest import mock
-
+        """Run main() with the instance seam faked; returns the app.log text."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-
-        names = ("_bubble", "_transcriber", "_session", "_gesture",
-                 "_controller", "_cfg_store", "_hook_cb_ref",
-                 "_main_thread_id", "_tray_icon")
-        saved_globals = {n: getattr(whispertrad, n) for n in names}
-
-        def restore():
-            for n, v in saved_globals.items():
-                setattr(whispertrad, n, v)
-            whispertrad.config_store.reset()
-
-        self.addCleanup(restore)
-
-        saved_hooks = (sys.excepthook, threading.excepthook)
-
-        def restore_hooks():
-            sys.excepthook, threading.excepthook = saved_hooks
-
-        self.addCleanup(restore_hooks)
-
-        seam_cls = type("SeamUnderTest", (_FakeInstanceSeam,),
-                        {"acquire_result": acquire_result})
-        base_patches = [
-            mock.patch.object(whispertrad.instance, "SingleInstance",
-                              seam_cls),
-            mock.patch.object(whispertrad.paths, "log_path",
-                              return_value=os.path.join(tmp.name, "app.log")),
-            mock.patch.object(whispertrad.paths, "settings_file",
-                              return_value=os.path.join(tmp.name,
-                                                        "settings.json")),
-            mock.patch.object(whispertrad.settings_mod, "backend_label",
-                              lambda cfg: "Fake Backend"),
-            mock.patch.object(whispertrad, "_start_tray", lambda: None),
-            mock.patch.object(whispertrad, "_warmup_models", lambda: None),
-        ]
-        patches = base_patches + list(extra_patches or [])
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-
-        try:
-            whispertrad.main()
-        finally:
-            # main() points stdio at open app.log handles; close them so the
-            # temp dir is deletable at cleanup.
-            for stream in (sys.stdout, sys.stderr):
-                try:
-                    stream.close()
-                except Exception:
-                    pass
+        return boot_main_in_sandbox(self, tmp,
+                                    extra_patches=extra_patches,
+                                    acquire_result=acquire_result)
 
     def test_duplicate_exits_before_store_and_transcriber(self):
         from unittest import mock
@@ -628,60 +663,7 @@ class TruthfulStartupStatusTest(unittest.TestCase):
 
     def run_main_capture_log(self, tmp):
         """Boot main() with the injected root at tmp; return the app.log text."""
-        from unittest import mock
-
-        log_path = os.path.join(tmp.name, "app.log")
-        settings_path = os.path.join(tmp.name, "settings.json")
-
-        class FakeBubble:
-            def __init__(self, font_size=11):
-                pass
-
-            def destroy(self):
-                pass
-
-        def fake_get_message(lpmsg, hwnd, wmin, wmax):
-            return 0
-
-        names = ("_bubble", "_transcriber", "_session", "_gesture",
-                 "_controller", "_cfg_store", "_hook_cb_ref",
-                 "_main_thread_id", "_tray_icon")
-        saved_globals = {n: getattr(whispertrad, n) for n in names}
-
-        def restore():
-            for n, v in saved_globals.items():
-                setattr(whispertrad, n, v)
-            whispertrad.config_store.reset()
-
-        self.addCleanup(restore)
-
-        with mock.patch.object(whispertrad.paths, "log_path",
-                               return_value=log_path), \
-                mock.patch.object(whispertrad.paths, "settings_file",
-                                  return_value=settings_path), \
-                mock.patch.object(whispertrad.instance, "SingleInstance",
-                                  _FakeInstanceSeam), \
-                mock.patch.object(whispertrad, "_start_tray", lambda: None), \
-                mock.patch.object(whispertrad, "_warmup_models",
-                                  lambda: None), \
-                mock.patch.object(whispertrad, "Bubble", FakeBubble), \
-                mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
-                                  return_value=1), \
-                mock.patch.object(whispertrad.USER32, "GetMessageW",
-                                  side_effect=fake_get_message), \
-                mock.patch.object(whispertrad.USER32, "UnhookWindowsHookEx",
-                                  return_value=True):
-            try:
-                whispertrad.main()
-            finally:
-                for stream in (sys.stdout, sys.stderr):
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
-
-        with open(log_path, "r", encoding="utf-8") as f:
-            return f.read()
+        return boot_main_in_sandbox(self, tmp)
 
     def test_banner_says_dev_when_no_build_stamp_exists(self):
         import build_stamp
@@ -731,59 +713,10 @@ class TruthfulStartupStatusTest(unittest.TestCase):
         notified = []
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-
-        class FakeBubble:
-            def __init__(self, font_size=11):
-                pass
-
-            def destroy(self):
-                pass
-
-        def fake_get_message(lpmsg, hwnd, wmin, wmax):
-            return 0
-
-        names = ("_bubble", "_transcriber", "_session", "_gesture",
-                 "_controller", "_cfg_store", "_hook_cb_ref",
-                 "_main_thread_id", "_tray_icon")
-        saved_globals = {n: getattr(whispertrad, n) for n in names}
-
-        def restore():
-            for n, v in saved_globals.items():
-                setattr(whispertrad, n, v)
-            whispertrad.config_store.reset()
-
-        self.addCleanup(restore)
-
-        with mock.patch.object(whispertrad.paths, "log_path",
-                               return_value=os.path.join(tmp.name,
-                                                         "app.log")), \
-                mock.patch.object(whispertrad.paths, "settings_file",
-                                  return_value=os.path.join(
-                                      tmp.name, "settings.json")), \
-                mock.patch.object(whispertrad.instance, "SingleInstance",
-                                  _FakeInstanceSeam), \
-                mock.patch.object(whispertrad.settings_mod, "backend_label",
-                                  lambda cfg: "Fake Backend"), \
-                mock.patch.object(whispertrad, "_start_tray", lambda: None), \
-                mock.patch.object(whispertrad, "_warmup_models",
-                                  lambda: None), \
-                mock.patch.object(whispertrad, "Bubble", FakeBubble), \
-                mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
-                                  return_value=1), \
-                mock.patch.object(whispertrad.USER32, "GetMessageW",
-                                  side_effect=fake_get_message), \
-                mock.patch.object(whispertrad.USER32, "UnhookWindowsHookEx",
-                                  return_value=True), \
-                mock.patch.object(whispertrad, "notify",
-                                  lambda msg, **k: notified.append(msg)):
-            try:
-                whispertrad.main()
-            finally:
-                for stream in (sys.stdout, sys.stderr):
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
+        boot_main_in_sandbox(self, tmp, extra_patches=[
+            mock.patch.object(whispertrad, "notify",
+                              lambda msg, **k: notified.append(msg)),
+        ])
 
         self.assertTrue(notified, "an opening status must be shown")
         opening = notified[0]

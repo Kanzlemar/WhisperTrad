@@ -1,10 +1,10 @@
 # Tests for the instance seam (single-instance protection).
 #
 # The seam owns three kernel-object operations: acquiring a named mutex
-# ("am I the first WhisperTrad on this machine?"), signalling a named event
-# ("ping the live instance") and running a callback when that event fires.
-# Names are constructor parameters, so every test run uses unique names and
-# never collides with a real running app or with other tests.
+# ("am I the first WhisperTrad on this machine?"), pinging the live owner
+# through a named semaphore, and running a callback once per ping. Names are
+# constructor parameters, so every test run uses unique names and never
+# collides with a real running app or with other tests.
 import os
 import threading
 import unittest
@@ -17,7 +17,7 @@ def unique_names():
     tag = uuid.uuid4().hex[:12]
     return (
         "Global\\WhisperTradTest.%s.Mutex" % tag,
-        "Global\\WhisperTradTest.%s.Event" % tag,
+        "Global\\WhisperTradTest.%s.Ping" % tag,
     )
 
 
@@ -44,15 +44,11 @@ class InstanceSeamTest(unittest.TestCase):
     objects, with unique injected names per run and no desktop interaction."""
 
     def setUp(self):
-        self.mutex_name, self.event_name = unique_names()
-        self.addCleanup(self._cleanup_handles)
-
-    def _cleanup_handles(self):
-        pass
+        self.mutex_name, self.ping_name = unique_names()
 
     def test_first_acquire_owns_and_second_reports_running(self):
-        first = instance.SingleInstance(self.mutex_name, self.event_name)
-        second = instance.SingleInstance(self.mutex_name, self.event_name)
+        first = instance.SingleInstance(self.mutex_name, self.ping_name)
+        second = instance.SingleInstance(self.mutex_name, self.ping_name)
         try:
             self.assertTrue(first.acquire())
             # a second acquire (another launch's thread) does not take ownership
@@ -62,8 +58,8 @@ class InstanceSeamTest(unittest.TestCase):
             second.release()
 
     def test_signal_fires_the_owner_registered_callback(self):
-        owner = instance.SingleInstance(self.mutex_name, self.event_name)
-        pinger = instance.SingleInstance(self.mutex_name, self.event_name)
+        owner = instance.SingleInstance(self.mutex_name, self.ping_name)
+        pinger = instance.SingleInstance(self.mutex_name, self.ping_name)
         try:
             self.assertTrue(owner.acquire())
             fired = threading.Event()
@@ -75,11 +71,11 @@ class InstanceSeamTest(unittest.TestCase):
             owner.release()
 
     def test_release_lets_a_fresh_acquire_succeed(self):
-        first = instance.SingleInstance(self.mutex_name, self.event_name)
+        first = instance.SingleInstance(self.mutex_name, self.ping_name)
         self.assertTrue(first.acquire())
         first.release()  # simulates process death: no stale lock
 
-        fresh = instance.SingleInstance(self.mutex_name, self.event_name)
+        fresh = instance.SingleInstance(self.mutex_name, self.ping_name)
         try:
             self.assertTrue(fresh.acquire(),
                             "a released/abandoned lock must be acquirable")
@@ -89,19 +85,19 @@ class InstanceSeamTest(unittest.TestCase):
     def test_abandoned_mutex_is_acquirable_without_stale_lock(self):
         # A dead owner's mutex handle is closed by the OS; a fresh acquire
         # must succeed as if nothing happened (WAIT_ABANDONED counts as ours).
-        dead = instance.SingleInstance(self.mutex_name, self.event_name)
+        dead = instance.SingleInstance(self.mutex_name, self.ping_name)
         self.assertTrue(dead.acquire())
         dead.abandon()  # drop the handle WITHOUT ReleaseMutex (crash simulation)
 
-        fresh = instance.SingleInstance(self.mutex_name, self.event_name)
+        fresh = instance.SingleInstance(self.mutex_name, self.ping_name)
         try:
             self.assertTrue(fresh.acquire())
         finally:
             fresh.release()
 
     def test_repeated_pings_each_fire_the_callback(self):
-        owner = instance.SingleInstance(self.mutex_name, self.event_name)
-        pinger = instance.SingleInstance(self.mutex_name, self.event_name)
+        owner = instance.SingleInstance(self.mutex_name, self.ping_name)
+        pinger = instance.SingleInstance(self.mutex_name, self.ping_name)
         try:
             self.assertTrue(owner.acquire())
             hits = []
@@ -120,7 +116,7 @@ class InstanceSeamTest(unittest.TestCase):
             owner.release()
 
     def test_operations_are_idempotent_safe_after_release(self):
-        guard = instance.SingleInstance(self.mutex_name, self.event_name)
+        guard = instance.SingleInstance(self.mutex_name, self.ping_name)
         guard.acquire()
         guard.release()
         guard.release()  # double release must not raise
