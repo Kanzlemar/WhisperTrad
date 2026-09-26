@@ -9,6 +9,10 @@ omits something the frozen app needs at runtime:
 - **Pure-Python modules** land inside the embedded ``PYZ.pyz`` archive, not as
   loose files -- e.g. pystray + PIL. If they drift out, the tray icon (the
   only entry point to the Settings UI) silently no-ops.
+- **No model checkpoints** may ship in the bundle: the app has no bundled
+  models; users install them in-app via Settings → 模型管理. A stray
+  checkpoint under ``_internal/model`` means the packager re-bundled GBs the
+  download page is supposed to deliver.
 
 Usage:
     py -3.10 packaging/verify_bundle.py [--dist dist/WhisperTrad]
@@ -83,6 +87,22 @@ def main():
                     failures.append("MISSING module %s (not in PYZ.pyz)" % name)
         except Exception as e:
             failures.append("cannot inspect PYZ: %r" % (e,))
+
+    # The bundle must carry NO model checkpoints: the 模型管理 download page
+    # is the only model source. A checkpoint under _internal/model means the
+    # packager silently re-bundled GBs (regression guard).
+    model_dir = os.path.join(internal, "model")
+    if os.path.isdir(model_dir):
+        strays = os.listdir(model_dir)
+        if strays:
+            failures.append(
+                "BUNDLED MODELS found under _internal/model: %s -- the "
+                "app downloads models in-app; remove them from the build"
+                % ", ".join(strays))
+        else:
+            print("ok   _internal/model empty (no bundled models)")
+    else:
+        print("ok   no _internal/model dir (no bundled models)")
 
     if failures:
         print("FAIL: %d missing/empty/unloadable bundle asset(s)" % len(failures))
