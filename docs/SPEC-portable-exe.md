@@ -19,11 +19,17 @@ PySide6 settings GUI)都 **inline 埋入同一個 exe / 同一個 process**,
 唔再 spawn 任何 `python` 子進程。
 
 - 交付形式:`WhisperTrad/` folder(一個 `WhisperTrad.exe` + `_internal/` + `settings.json`)
-- Model:三個轉錄 backend 全部 built-in 跟埋,直接 load,唔再網上 download —
-  - `whisper-large-v2-cantonese`(~1.5GB,**default preset**,capture wins the bench)
+- Model:**唔捆任何模型**(ADR-0005,取代下面三模型清單)— bundle 只含
+  runtime;用戶喺 Settings → 模型管理 自行下載(first install 建議
+  `sensevoice`,~940MB)。下載落入 exe 隔離嘅 `models/` 可寫目錄,
+  registry (`model.installed`) 係 source of truth。
+  <details><summary>歷史:原先捆三個模型</summary>
+  <p>
+  - `whisper-large-v2-cantonese`(~1.5GB,當年 default preset)
   - `whisper-small-cantonese`(~0.9GB,fallback)
   - `sensevoice`/SenseVoiceSmall(~0.25GB)
-  - 放 `_internal/model/{whisper-large-v2-cantonese,whisper-small-cantonese,sensevoice}/`
+  - 放 `_internal/model/{...}/` — 已於 ADR-0005 移除
+  </p></details>
 - **唔捆嘅 preset**(generic `whisper-small`、`whisper-turbo`)唔會存在於 bundle:
   唔入 GUI、唔入 settings schema,打包後唔會 show
 - Model 缺失 fallback:本地 checkpoint 唔見 → 自動轉用 bundled `whisper-small-cantonese`,

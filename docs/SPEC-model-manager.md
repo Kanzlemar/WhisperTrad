@@ -90,9 +90,9 @@ in-app CT2 轉換都喺 GUI 入面跑,跟機嘅 bundled 模型都刪得、都下
 
 - **Writable storage — 可寫模型目錄**: downloads land in a single writable
   models directory — dev `.models/`, frozen build `models/` next to the exe.
-  Bundled models stay in the immutable bundle root and are only **adopted** into
-  the registry on first run (registered, never copied). The registry is the
-  source of truth for what is installed and where.
+  The registry is the source of truth for what is installed and where.
+  Since ADR-0005 nothing is pre-installed: the bundle ships no checkpoints,
+  so every model the app runs was downloaded through this page.
 
 - **Registry schema** (settled in grilling; `settings.json`, new key under
   `model`):
@@ -128,6 +128,12 @@ in-app CT2 轉換都喺 GUI 入面跑,跟機嘅 bundled 模型都刪得、都下
   first), and the last remaining model cannot be deleted. Deletes physically
   remove files from wherever the model lives (writable dir or the bundle root)
   and update the registry.
+
+  **Update (ADR-0005)**: the bundle now ships zero models, so the
+  "last remaining model" guard is removed — zero installed models is a legal
+  state (warmup points the user back at 模型管理). Only the active-preset
+  guard remains. `adopt_builtins` is now a legacy-cleanup pass that drops
+  phantom `builtin: True` rows written by older bundled-model builds.
 
 - **模型目錄**: bundled, curated catalog shipped with the app (static in v1, no
   runtime fetch). Each entry carries id, engine, HF repo, languages, size,
