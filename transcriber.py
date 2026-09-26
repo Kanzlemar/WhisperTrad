@@ -101,8 +101,8 @@ class Transcriber:
                 device="cuda", dtype="float16")
         if getattr(sys, "frozen", False):
             raise FileNotFoundError(
-                "SenseVoice checkpoint missing under _internal/model/sensevoice; "
-                "the bundled app never downloads models (see SPEC-portable-exe.md)")
+                "SenseVoice checkpoint not installed yet — open Settings → "
+                "模型管理 to download it (the bundle ships no models)")
         return AutoModel(
             model="iic/SenseVoiceSmall", trust_remote_code=True,
             device="cuda", dtype="float16", disable_update=True)

@@ -52,6 +52,11 @@ class SettingsDefaultsTest(unittest.TestCase):
         self.assertEqual(cfg["model"]["compute_type"], "float16")
         self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
+    def test_default_preset_is_sensevoice(self):
+        """No bundled models: the fresh-install default is sensevoice, the
+        smallest catalog model covering zh/yue/en/ja/ko, installable in-app."""
+        self.assertEqual(DEFAULT_PRESET, "sensevoice")
+
     def test_empty_file_returns_defaults(self):
         """An empty JSON file must produce the defaults, not crash."""
         with tempfile.TemporaryDirectory() as d:
@@ -305,12 +310,10 @@ class PresetMappingTest(unittest.TestCase):
         self.assertIsNone(preset_for_source("small"))
         self.assertIsNone(preset_for_source(None))
 
-    def test_bundled_preset_options_excludes_unbundled_in_frozen(self):
-        """A frozen build offers only the three bundled presets."""
-        options = bundled_preset_options(frozen=True)
-        self.assertEqual(set(options), {"sensevoice",
-                                       "whisper-small-cantonese",
-                                       "whisper-large-v2-cantonese"})
+    def test_bundled_preset_options_empty_in_frozen(self):
+        """A frozen build ships no checkpoints: no preset is pre-offered,
+        downloaded models surface through the installed registry instead."""
+        self.assertEqual(bundled_preset_options(frozen=True), ())
 
     def test_bundled_preset_options_all_in_dev(self):
         """A dev build keeps the full preset list."""
@@ -548,6 +551,18 @@ class InstalledRegistryTest(unittest.TestCase):
         # adopted builtins already appear under their bundle preset id
         self.assertNotIn("installed:whisper-large-v2-cantonese", opts)
         self.assertIn("whisper-large-v2-cantonese", opts)
+
+    def test_frozen_dropdown_shows_downloaded_models(self):
+        """No-bundled-models regression: a frozen build must list installed
+        models in the 模型 dropdown, or downloads become unselectable."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["installed"] = [
+            {"id": "sensevoice", "engine": "funasr", "repo": "FunAudioLLM/x",
+             "source_dir": "C:/m/sensevoice", "languages": ["zh"],
+             "size_bytes": 1, "builtin": False, "label": "SenseVoiceSmall"},
+        ]
+        opts = preset_options_for(cfg, frozen=True)
+        self.assertEqual(opts, ("installed:sensevoice",))
 
     def test_missing_installed_source_falls_back_gracefully(self):
         """An installed preset whose dir vanished resolves like a missing local

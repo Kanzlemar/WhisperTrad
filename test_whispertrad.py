@@ -675,8 +675,12 @@ class TruthfulStartupStatusTest(unittest.TestCase):
         def broken_warmup(settings):
             raise RuntimeError("cuda exploded")
 
-        notified, logged = self.make_warmup_env(broken_warmup)
-        whispertrad._warmup_models()
+        from unittest import mock
+        # a model IS installed here; the load itself blew up
+        with mock.patch.object(whispertrad.settings_mod, "has_local_model",
+                               return_value=True):
+            notified, logged = self.make_warmup_env(broken_warmup)
+            whispertrad._warmup_models()
 
         failures = [m for m in notified if "模型就緒" in m]
         self.assertEqual(failures, [],
@@ -687,6 +691,25 @@ class TruthfulStartupStatusTest(unittest.TestCase):
         self.assertTrue(any("Traceback" in m for m in logged),
                         "failure must still log the traceback")
         self.assertTrue(any("cuda exploded" in m for m in logged))
+
+    def test_no_model_installed_prompts_download_page(self):
+        """No bundled models any more: a fresh install with zero local models
+        must point the user at 模型管理, not scold them with 預載失敗."""
+        def broken_warmup(settings):
+            raise RuntimeError("nothing to load")
+
+        from unittest import mock
+        with mock.patch.object(whispertrad.settings_mod, "has_local_model",
+                               return_value=False):
+            notified, logged = self.make_warmup_env(broken_warmup)
+            whispertrad._warmup_models()
+
+        self.assertEqual([m for m in notified if "預載失敗" in m], [],
+                         "an empty install is not a preload failure")
+        hints = [m for m in notified if "模型管理" in m]
+        self.assertEqual(len(hints), 1,
+                         "the notice must point at Settings → 模型管理")
+        self.assertTrue(any("Traceback" in m for m in logged))
 
     def test_banner_logs_the_live_settings_path(self):
         tmp = tempfile.TemporaryDirectory()

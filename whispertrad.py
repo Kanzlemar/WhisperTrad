@@ -1,4 +1,4 @@
-﻿#! python3.10
+#! python3.10
 # WhisperTrad - offline voice dictation app
 # Hotkey: Ctrl + Windows -> press once to START recording, press again to STOP,
 # transcribe (English + Cantonese), convert to HK Traditional, deliver into the
@@ -1007,17 +1007,26 @@ def _warmup_models():
     it) and logs progress, so the debug log shows exactly what is loading
     and how long it took. Completion (or failure) is visibly notified: the
     ready notice doubles as the "safe to dictate" signal while warmup runs
-    off-thread; a failure keeps the on-demand fallback and the traceback."""
-    label = settings_mod.backend_label(current_settings())
+    off-thread; a failure keeps the on-demand fallback and the traceback.
+    With no local model at all (the fresh no-bundled-models state) the notice
+    points at Settings → 模型管理 instead of a misleading 預載失敗."""
+    cfg = current_settings()
+    label = settings_mod.backend_label(cfg)
     log("Preloading model: %s ..." % label)
     t0 = time.time()
     try:
-        _transcriber.warmup(current_settings())
+        _transcriber.warmup(cfg)
         elapsed = time.time() - t0
         log("Model ready in %.1fs — first dictation will be fast."
             % elapsed)
         notify("模型就緒 · %s · %.1f秒" % (label, elapsed), hold_s=4)
     except Exception as e:
+        if not settings_mod.has_local_model(cfg):
+            log("no local model installed (%r); pointing the user at "
+                "Settings -> 模型管理" % (e,))
+            log("warmup traceback:\n" + traceback.format_exc())
+            notify("未有模型 · 去設定 → 模型管理下載 · %s" % label, hold_s=6)
+            return
         notify("模型預載失敗 · 首次聽寫會即場載入 · %s" % label, hold_s=5)
         log("Model preload FAILED: %r (first dictation will load on demand)"
             % (e,))

@@ -126,42 +126,17 @@ LANGUAGE_ALIASES = [
 # ---- registry + adoption ----
 
 def adopt_builtins(cfg):
-    """Return a config with bundled models adopted into the 已安裝模型 registry.
+    """Normalise the 已安裝模型 registry on startup.
 
-    Idempotent: bundled ids already present are left untouched and user
-    installs are never clobbered. Adopted entries carry ``builtin: True`` and
-    their source dir resolves to the bundled location.
+    Historically this adopted the bundled models (builtin=True) into the
+    registry; the bundle now ships no checkpoints, so those entries are
+    phantom rows pointing at a vanished _internal/model dir and are dropped.
+    User installs are never clobbered.
     """
     cfg = copy.deepcopy(cfg)
-    installed = list(settings_mod.installed_models(cfg))
-    present = {e["id"] for e in installed}
-    for pid in model_resolution.BUNDLED_IDS:
-        if pid in present:
-            continue
-        meta = CATALOG[pid]
-        entry = {
-            "id": pid,
-            "engine": model_resolution.engine_of(pid),
-            "repo": meta["repo"],
-            "source_dir": _bundled_source_dir(pid),
-            "languages": meta["languages"],
-            "size_bytes": None,
-            "builtin": True,
-            "label": model_resolution.label_of(pid),
-        }
-        installed.append(entry)
-    cfg["model"]["installed"] = installed
+    cfg["model"]["installed"] = [
+        e for e in settings_mod.installed_models(cfg) if not e.get("builtin")]
     return cfg
-
-
-def _bundled_source_dir(pid):
-    """Absolute bundled checkpoint dir for a bundled preset id."""
-    if pid == "sensevoice":
-        return os.path.join(paths.models_dir(), "sensevoice")
-    source = model_resolution.preset_source(pid)
-    if isinstance(source, str) and os.path.isabs(source):
-        return source
-    return os.path.join(paths.models_dir(), pid)
 
 
 def resolve_dir(entry):
@@ -333,16 +308,15 @@ def _clean_dest(dest):
 def can_uninstall(cfg, model_id):
     """Why deleting `model_id` is blocked, or None when it is allowed.
 
-    模型刪除規則: the active preset's model and the very last remaining model
-    are protected.
+    模型刪除規則: only the active preset's model is protected. Zero installed
+    models is a legal state — the app then points the user at 模型管理 — so
+    the last remaining model stays deletable.
     """
     entry = settings_mod.installed_entry(cfg, model_id)
     if entry is None:
         return "模型未安裝"
     if _is_active(cfg, model_id):
         return "呢個係而家 active 緊嘅模型, 請先轉去第二個"
-    if len(settings_mod.installed_models(cfg)) <= 1:
-        return "要至少留返一個模型"
     return None
 
 

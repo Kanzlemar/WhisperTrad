@@ -16,7 +16,7 @@ import sys
 import paths
 
 INSTALLED_PREFIX = "installed:"        # preset ids for 已安裝模型 registry entries
-DEFAULT_PRESET = "whisper-large-v2-cantonese"
+DEFAULT_PRESET = "sensevoice"
 
 # GUI dropdown order; the json-only `auto` preset is intentionally excluded.
 PRESET_OPTIONS = (
@@ -31,16 +31,16 @@ PRESET_OPTIONS = (
 # Every resolvable preset id, `auto` kept for legacy json configs only.
 PRESET_IDS = PRESET_OPTIONS + ("auto",)
 
-# Presets shipped inside the portable bundle. Everything else stays usable in
-# a dev loop but is not part of the packaged artifact.
-BUNDLED_IDS = (
-    "sensevoice",
-    "whisper-small-cantonese",
-    "whisper-large-v2-cantonese",
-)
+# Presets shipped inside the portable bundle. The bundle carries NO model
+# checkpoints (users install via Settings → 模型管理), so this is empty;
+# kept as the frozen-dropdown legacy hook in case a build ever re-ships
+# pre-seeded models.
+BUNDLED_IDS = ()
 
-# The bundled Cantonese fallback preset: source path + display name. Frozen
-# builds route missing checkpoints to this instead of a network fetch.
+# The whisper fallback preset used when the active CT2 checkpoint is missing.
+# With no bundled models, the last-resort offline ladder is the HF `small`
+# size string (a dev-loop behaviour); the frozen app surfaces a "download a
+# model" notice instead of a silent network fetch.
 _FALLBACK_PRESET = "whisper-small-cantonese"
 
 
@@ -231,8 +231,8 @@ def backend_label(cfg):
 def bundled_preset_options(frozen=False):
     """Presets offered to the user: bundled-only when frozen, all in dev.
 
-    Frozen builds ship only the bundled checkpoints, so GUI/settings never
-    present a preset whose weights cannot be loaded offline.
+    The bundle ships no checkpoints, so a frozen build offers no preset by
+    default; installed (downloaded) models are what the user actually picks.
     """
     if frozen or getattr(sys, "frozen", False):
         return BUNDLED_IDS
@@ -240,13 +240,14 @@ def bundled_preset_options(frozen=False):
 
 
 def installed_preset_options(cfg):
-    """Preset ids for installed-but-not-builtin (= downloadable) models.
+    """Preset ids for installed-but-not-builtin models.
 
-    Bundled preset ids are excluded: a re-downloaded bundled model resolves
-    through the registry first (see :func:`resolve`), so it must not appear a
-    second time under its ``installed:`` id.
+    Only adopted builtin entries are excluded (their preset id already appears
+    in the dropdown); with an empty BUNDLED_IDS every registry entry surfaces
+    under its ``installed:`` id — which is what keeps the frozen dropdown
+    non-empty after 模型管理 installs.
     """
-    bundled_ids = set(PRESET_OPTIONS) | set(BUNDLED_IDS)
+    bundled_ids = set(BUNDLED_IDS)
     return [INSTALLED_PREFIX + e["id"] for e in _installed(cfg)
             if not e.get("builtin") and e["id"] not in bundled_ids]
 
@@ -255,7 +256,8 @@ def preset_options_for(cfg, frozen=None):
     """Model-page dropdown options: bundled presets + installed models.
 
     Adopted builtins already appear under their bundled preset id, so only
-    non-builtin installed models add an ``installed:`` option.
+    non-builtin installed models add an ``installed:`` option. A frozen build
+    with no bundled presets therefore shows exactly the downloaded models.
     """
     opts = list(bundled_preset_options(frozen))
     opts.extend(installed_preset_options(cfg))

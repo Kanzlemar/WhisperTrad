@@ -320,6 +320,32 @@ def is_installed(cfg, model_id):
     return installed_entry(cfg, model_id) is not None
 
 
+def has_local_model(cfg):
+    """True when at least one usable local checkpoint exists for this config.
+
+    A downloaded registry entry whose checkpoint dir is still on disk counts;
+    so does an HF-size preset (faster-whisper fetches it on demand). An empty
+    install with nothing usable is the fresh no-bundled-models state the
+    warmup/startup notice redirects to 模型管理.
+    """
+    model = cfg.get("model") if isinstance(cfg, dict) else None
+    preset = (model or {}).get("preset", model_resolution.DEFAULT_PRESET)
+    engine, source = model_resolution.resolve(cfg, preset)
+    if engine == "funasr":
+        if isinstance(source, str) and source and os.path.isdir(source):
+            return True
+        # sensevoice with no local snapshot: funasr would fetch from the
+        # network at first use — usable, but not a local checkpoint.
+        return False
+    if engine == "whisper":
+        if isinstance(source, str) and os.path.isabs(source):
+            return os.path.isdir(source)
+        return True  # an HF size string loads on demand
+    if engine == "auto":
+        return True  # routes through funasr/whisper ladders incl. HF sizes
+    return False
+
+
 def installed_for_source(cfg, source):
     """Registry entry whose source_dir equals an absolute `source` path."""
     if not isinstance(source, str) or not os.path.isabs(source):

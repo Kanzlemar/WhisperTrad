@@ -347,6 +347,10 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
             _pump()
             self.assertIn("whisper-large-v2-cantonese",
                           list(win.models_page.rows))
+            win.models_page.search.setText("turbo")
+            _pump()
+            self.assertIn("whisper-large-v3-turbo",
+                          list(win.models_page.rows))
             win.models_page.search.setText("")
             _pump()
             self.assertTrue(win.models_page.rows)
