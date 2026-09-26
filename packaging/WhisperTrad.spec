@@ -3,9 +3,10 @@
 #     pyinstaller packaging/WhisperTrad.spec --distpath dist --workpath build
 #
 # The nvidia CUDA DLL packages and the funasr/torch importables are collected
-# explicitly (the frozen app has no site-packages to fall back on). The three
-# bundled models are added under _internal/model; a fresh settings.json lands
-# at the folder root after build (handled by packaging/post_build.py).
+# explicitly (the frozen app has no site-packages to fall back on). The bundle
+# ships NO model checkpoints: users download models in-app via Settings →
+# 模型管理. A fresh settings.json + build stamp land at the folder root after
+# the COLLECT step (packaging/build.py).
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 import os
 
