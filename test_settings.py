@@ -17,6 +17,7 @@ from settings import (
     delivery_mode,
     engine_fallback_source,
     get_settings,
+    has_local_model,
     hotkey_match,
     load_settings,
     model_params,
@@ -56,6 +57,32 @@ class SettingsDefaultsTest(unittest.TestCase):
         """No bundled models: the fresh-install default is sensevoice, the
         smallest catalog model covering zh/yue/en/ja/ko, installable in-app."""
         self.assertEqual(DEFAULT_PRESET, "sensevoice")
+
+    def test_has_local_model_false_before_any_install(self):
+        """A fresh config has no usable checkpoint — the state that makes the
+        warmup notice point at 模型管理 instead of a preload failure."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "nope.json"))
+        self.assertFalse(has_local_model(cfg))
+
+    def test_has_local_model_true_for_downloaded_checkpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            model_dir = os.path.join(d, "sensevoice")
+            os.makedirs(model_dir)
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["model"]["installed"] = [{
+                "id": "sensevoice", "engine": "funasr",
+                "repo": "FunAudioLLM/SenseVoiceSmall", "source_dir": model_dir,
+                "languages": ["zh"], "size_bytes": 1, "builtin": False,
+                "label": "SenseVoiceSmall"}]
+            self.assertTrue(has_local_model(cfg))
+
+    def test_has_local_model_auto_needs_a_local_checkpoint(self):
+        """`auto` warms SenseVoice first; with no local snapshot the frozen
+        app cannot serve it, so it must not claim a local model exists."""
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["model"]["preset"] = "auto"
+        self.assertFalse(has_local_model(cfg))
 
     def test_empty_file_returns_defaults(self):
         """An empty JSON file must produce the defaults, not crash."""

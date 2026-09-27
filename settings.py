@@ -342,7 +342,12 @@ def has_local_model(cfg):
             return os.path.isdir(source)
         return True  # an HF size string loads on demand
     if engine == "auto":
-        return True  # routes through funasr/whisper ladders incl. HF sizes
+        # auto warms SenseVoice first and only routes English to whisper; with
+        # no local SenseVoice snapshot there is nothing to serve, so it must
+        # not claim a local model (the whisper leg would silently fetch
+        # `small` from the Hub instead).
+        return any(os.path.isdir(e.get("source_dir") or "")
+                   for e in installed_models(cfg))
     return False
 
 
