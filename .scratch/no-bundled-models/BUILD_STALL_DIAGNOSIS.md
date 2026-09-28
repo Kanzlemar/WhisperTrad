@@ -1,7 +1,55 @@
 # Build stall 診斷記錄
 
 日期：2026-09-28
-狀態：**根因已定位，未修復**（build 仍然無法完成）
+狀態：**根因已定位並已修復**（2026-09-29，commit `271dae6`）
+
+## ⚠️ 已被推翻：真正嘅 build 失敗唔係 isolated deadlock
+
+下面「根因」一節講嘅 `isolated/_parent.py` `call()` 冇 timeout 導致無限 hang
+**唔係**用戶見到嘅「build 唔 build 到」。2026-09-29 重跑證實：build 完整行完
+（PyInstaller `Build complete!` @ 1217s，COLLECT 寫出 15,140 個檔 / 7 GB），
+之後先喺**最後一步** `build_stamp.write_stamp()` 死掉：
+
+```
+PermissionError: [Errno 13] Permission denied: 'D:\...\dist\WhisperTrad'
+```
+
+即係 `packaging/build.py` 傳咗**資料夾**入去做 `open(path, "w")`。已修復
+（見下）。原本 log 停喺 speechbrain 之後、CPU 燒唔停嘅形態，係 COLLECT 複製
+萬幾個檔案落磁碟期間嘅正常慢速 + 舊的 `isolated` 診斷誤判。
+
+## 真正根因（已修）
+
+`packaging/build.py` 呼叫 `build_stamp.write_stamp(out, ...)`，`out` 係 bundle
+**目錄** `dist/WhisperTrad`，而 `write_stamp` 內部做 `open(path, "w")` → Windows
+`PermissionError [Errno 13]`。build 死喺 20 分鐘之後、最後一行。
+
+**點解舊 test 捉唔到**：`test_build_stamp.py` 全部只傳完整**檔案**路徑，
+冇任何 seam 覆蓋真實 caller 依賴嘅「目錄 vs 檔案」contract。呢個係
+**seam 缺口**，唔係「漏寫 test」。
+
+**修復**：
+- `_stamp_path()` 將目錄目標正規化做 `<dir>/build.json`
+- `STAMP_FILENAME` 單一常數，並由 test 釘住 `paths.build_stamp_file()` 一致
+  （名稱一旦 drift，app 會靜靜 log "dev run"）
+
+## 快速驗證（唔使 20 分鐘 build）
+
+```
+.venv\Scripts\python.exe -m unittest test_build_stamp
+.venv\Scripts\python.exe -m unittest discover -p "test_*.py"     # 409 tests OK
+.venv\Scripts\python.exe packaging\verify_bundle.py --dist-dir dist\WhisperTrad
+```
+
+`.scratch/no-bundled-models/preflight.py` 係本次新增嘅 **Phase 1 快速回饋迴圈**：
+單獨跑 `WhisperTrad.spec` 入面全部 `collect_all()` / `collect_data_files()`，
+約 2 分鐘捉到收集階段嘅失敗（排除咗 spec 本身嘅問題）。千祈唔好再靠
+20 分鐘嘅 full build 去捉早期錯誤。
+
+---
+---
+
+## 以下為 2026-09-28 嘅舊診斷（已推翻，僅作歷史記錄）
 
 ## 症狀
 
