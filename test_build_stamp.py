@@ -43,6 +43,35 @@ class WriteStampTest(unittest.TestCase):
         data = build_stamp.read_stamp(self.stamp_path)
         self.assertEqual(data["commit"], "deadbee")
 
+    def test_accepts_bundle_directory_instead_of_file(self):
+        """packaging/build.py holds the bundle DIR, not the stamp file.
+
+        Regression: the real build passed ``dist/WhisperTrad`` straight to
+        write_stamp, which did ``open(dir, "w")`` -> PermissionError, and
+        that surfaced only AFTER a ~20-minute PyInstaller run. A directory
+        must be normalised to ``<dir>/build.json``.
+        """
+        data = build_stamp.write_stamp(
+            self._tmp.name,
+            git_short_hash=lambda: "cafe123",
+            now=datetime(2026, 8, 22, 5, 0, 0, tzinfo=timezone.utc))
+        expected = os.path.join(self._tmp.name, "build.json")
+        self.assertTrue(os.path.isfile(expected))
+        self.assertEqual(data["commit"], "cafe123")
+        self.assertEqual(build_stamp.read_stamp(expected)["commit"],
+                         "cafe123")
+
+    def test_stamp_filename_matches_the_path_the_app_reads(self):
+        """The writer's name must equal paths.build_stamp_file()'s basename.
+
+        build.py and paths.py each referenced the stamp; when they disagree
+        the app silently logs "dev run" for a genuine packaged build. Pin the
+        two together so a rename cannot drift.
+        """
+        import paths
+        self.assertEqual(build_stamp.STAMP_FILENAME,
+                         os.path.basename(paths.build_stamp_file()))
+
 
 class ReadStampTest(unittest.TestCase):
     def setUp(self):
