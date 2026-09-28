@@ -37,11 +37,26 @@ DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def _autostart_applied(cfg):
-    """The Run key's actual state; falls back to the persisted intent."""
+    """The startup channels' actual state; falls back to persisted intent.
+
+    True when either the Run key or the Task Scheduler logon task is armed —
+    the approval toggle can silently swallow the Run key (the Sep-2026
+    incident), so the task is the tiebreaker, not the registry alone.
+    """
     try:
-        return autostart.is_enabled()
+        if autostart.is_enabled():
+            return True
     except Exception:
+        pass
+    try:
+        if autostart.task_is_enabled():
+            return True
+    except Exception:
+        pass
+    try:
         return start_at_login(cfg)
+    except Exception:
+        return False
 
 
 def _have_gui():
@@ -449,7 +464,8 @@ if _HAS_GUI:
             self.cfg = cfg
             self._apply_theme_policy()
             try:
-                autostart.apply_intent(enabled=cfg["general"]["start_at_login"])
+                autostart.apply_intent(
+                    enabled=cfg["general"]["start_at_login"], sync_task=True)
             except Exception as e:
                 InfoBar.error(
                     "開機自啟動設定唔到",
