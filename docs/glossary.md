@@ -101,3 +101,7 @@ Terms used across the WhisperTrad docs and design notes.
   bundled included (the bundle is just pre-seeded state); the currently
   active preset and the very last remaining model are protected from
   deletion.
+- **Floating status bubble (`bubble.py`)**: the always-on-top rounded indicator
+  rendered at the screen bottom via a Win32 layered window (`WS_EX_LAYERED`),
+  per-pixel alpha blending (`UpdateLayeredWindow`), 32bpp premultiplied BGRA DIB
+  rasterization, and thread-safe snapshot rendering (`_BubbleSnap`).
