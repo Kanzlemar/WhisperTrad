@@ -11,6 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import model_resolution  # noqa: E402
 import settings  # noqa: E402
 
 CONVERT = {
@@ -39,7 +40,7 @@ def main():
         return 2
 
     repo = CONVERT[args.preset]
-    out = settings.PRESETS[args.preset]["source"]
+    out = model_resolution.PRESETS[args.preset]["source"]
     done = os.path.join(out, "model.bin")
     if os.path.isfile(done) and not args.force:
         print("already converted: %s (use --force to redo)" % done)

@@ -512,7 +512,7 @@ def boot_main_in_sandbox(testcase, tmp, extra_patches=None,
                           return_value=log_path),
         mock.patch.object(whispertrad.paths, "settings_file",
                           return_value=settings_path),
-        mock.patch.object(whispertrad.settings_mod, "backend_label",
+        mock.patch.object(whispertrad.model_resolution, "backend_label",
                           lambda cfg: "Fake Backend"),
         mock.patch.object(whispertrad, "_start_tray", lambda: None),
         mock.patch.object(whispertrad, "_warmup_models", lambda: None),
@@ -643,7 +643,7 @@ class TruthfulStartupStatusTest(unittest.TestCase):
             mock.patch.object(whispertrad, "_transcriber",
                               fake_transcriber()),
             mock.patch.object(whispertrad, "current_settings", lambda: {}),
-            mock.patch.object(whispertrad.settings_mod, "backend_label",
+            mock.patch.object(whispertrad.model_resolution, "backend_label",
                               lambda cfg: "Fake Backend"),
             mock.patch.object(whispertrad, "notify",
                               lambda msg, **k: notified.append(msg)),
@@ -676,7 +676,7 @@ class TruthfulStartupStatusTest(unittest.TestCase):
 
         from unittest import mock
         # a model IS installed here; the load itself blew up
-        with mock.patch.object(whispertrad.settings_mod, "has_local_model",
+        with mock.patch.object(whispertrad.model_resolution, "has_local_model",
                                return_value=True):
             notified, logged = self.make_warmup_env(broken_warmup)
             whispertrad._warmup_models()
@@ -698,7 +698,7 @@ class TruthfulStartupStatusTest(unittest.TestCase):
             raise RuntimeError("nothing to load")
 
         from unittest import mock
-        with mock.patch.object(whispertrad.settings_mod, "has_local_model",
+        with mock.patch.object(whispertrad.model_resolution, "has_local_model",
                                return_value=False):
             notified, logged = self.make_warmup_env(broken_warmup)
             whispertrad._warmup_models()

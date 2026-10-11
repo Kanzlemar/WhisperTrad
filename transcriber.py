@@ -11,6 +11,8 @@ import re
 import sys
 import threading
 
+import model_resolution as default_resolver
+
 
 class Transcript:
     """Result of a transcription: the text, detected/requested language, and
@@ -77,9 +79,12 @@ def nvidia_bin_dirs():
 
 
 class Transcriber:
-    def __init__(self, settings, whisper_loader=None, sensevoice_loader=None,
-                 log=None):
-        self._settings = settings
+    def __init__(self, resolver=None, whisper_loader=None, sensevoice_loader=None,
+                 log=None, settings=None):
+        cand = resolver or settings or default_resolver
+        if not hasattr(cand, "preset_params"):
+            cand = default_resolver
+        self._resolver = cand
         self._log = log or (lambda msg: None)
         self._whisper_models = {}   # (source, device, compute_type) -> model
         self._sensevoice = None
@@ -122,7 +127,7 @@ class Transcriber:
             if os.path.isdir(_d):
                 os.environ["PATH"] = _d + os.pathsep + os.environ.get("PATH", "")
         from faster_whisper import WhisperModel
-        model_src = self._settings.resolve_whisper_source(source)
+        model_src = self._resolver.resolve_whisper_source(source)
         if model_src != source:
             self._log("CT2 weights missing at %s, falling back to faster-whisper small — "
                       "run tools/convert_whisper_models.py %s to fix"
@@ -153,18 +158,18 @@ class Transcriber:
     # ---- labels ----
     def _whisper_label(self, source):
         if isinstance(source, str) and os.path.isabs(source):
-            pid = self._settings.preset_for_source(source)
+            pid = self._resolver.preset_for_source(source)
             if pid:
-                return self._settings.preset_label(pid)
+                return self._resolver.preset_label(pid)
             return "Whisper " + os.path.basename(source).replace("-", " ")
         return "Whisper " + str(source)
 
     # ---- engines ----
     def _transcribe_whisper(self, audio, cfg, source):
-        _, _, device, compute_type = self._settings.preset_params(cfg)
+        _, _, device, compute_type = self._resolver.preset_params(cfg)
         if source is None:
-            source = self._settings.engine_fallback_source()
-        source = self._settings.resolve_whisper_source(source)
+            source = self._resolver.engine_fallback_source()
+        source = self._resolver.resolve_whisper_source(source)
         if isinstance(source, str) and os.path.isabs(source) \
                 and not os.path.isdir(source):
             # The configured checkpoint is gone (deleted out-of-band); let the
@@ -198,7 +203,7 @@ class Transcriber:
     # ---- public interface ----
     def transcribe(self, audio, cfg):
         """Transcribe audio (wav path or in-memory numpy array) through the configured preset -> a Transcript."""
-        engine, source, device, compute_type = self._settings.preset_params(cfg)
+        engine, source, device, compute_type = self._resolver.preset_params(cfg)
         if engine == "funasr":
             try:
                 return self._transcribe_funasr(audio, cfg)
@@ -206,7 +211,7 @@ class Transcriber:
                 self._log("funasr failed, falling back to whisper: "
                           + repr(e))
             return self._transcribe_whisper(audio, cfg,
-                                            self._settings.engine_fallback_source())
+                                            self._resolver.engine_fallback_source())
         if engine == "auto":
             # SenseVoice is fast + good for Cantonese; route English to Whisper.
             try:
@@ -215,16 +220,16 @@ class Transcriber:
                     self._log("auto: en detected, routing to whisper")
                     try:
                         return self._transcribe_whisper(
-                            audio, cfg, self._settings.engine_fallback_source())
+                            audio, cfg, self._resolver.engine_fallback_source())
                     except FileNotFoundError as e:
                         self._log("auto: en whisper unavailable, keeping "
-                                  "SenseVoice: " + str(e))
+                            "SenseVoice: " + str(e))
                         return transcript
                 return transcript
             except Exception as e:
                 self._log("auto funasr failed: " + repr(e))
             return self._transcribe_whisper(
-                audio, cfg, self._settings.engine_fallback_source())
+                audio, cfg, self._resolver.engine_fallback_source())
         try:
             return self._transcribe_whisper(audio, cfg, source)
         except FileNotFoundError as e:
@@ -237,7 +242,7 @@ class Transcriber:
     def warmup(self, cfg):
         """Preload the active preset's model(s) so the first dictation skips
         the cold-load cost. Runs synchronously; callers decide the thread."""
-        engine, source, device, compute_type = self._settings.preset_params(cfg)
+        engine, source, device, compute_type = self._resolver.preset_params(cfg)
         if engine == "funasr":
             self._log("warmup: loading SenseVoice ...")
             self._get_sensevoice()
@@ -245,11 +250,11 @@ class Transcriber:
         elif engine == "auto":
             self._log("warmup: loading SenseVoice + whisper ...")
             self._get_sensevoice()
-            self._get_whisper(self._settings.engine_fallback_source(),
+            self._get_whisper(self._resolver.engine_fallback_source(),
                               device, compute_type)
             self._log("warmup: SenseVoice + whisper ready")
         else:
-            label = self._settings.preset_label(cfg["model"]["preset"])
+            label = self._resolver.preset_label(cfg["model"]["preset"])
             self._log("warmup: loading %s ..." % label)
             self._get_whisper(source, device, compute_type)
             self._log("warmup: %s ready" % label)

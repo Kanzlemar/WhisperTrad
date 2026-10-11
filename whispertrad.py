@@ -210,6 +210,7 @@ import controller as _controller_mod
 import converter
 import delivery
 import instance
+import model_resolution
 import paths
 import settings as settings_mod
 from session import Session
@@ -977,7 +978,7 @@ def _start_tray():
             pystray.MenuItem("退出", lambda: quit_app()),
         )
         icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "
-                            + settings_mod.backend_label(current_settings()), menu)
+                            + model_resolution.backend_label(current_settings()), menu)
         threading.Thread(target=icon.run, daemon=True).start()
         _tray_icon = icon
     except Exception as e:
@@ -994,7 +995,7 @@ def _warmup_models():
     With no local model at all (the fresh no-bundled-models state) the notice
     points at Settings → 模型管理 instead of a misleading 預載失敗."""
     cfg = current_settings()
-    label = settings_mod.backend_label(cfg)
+    label = model_resolution.backend_label(cfg)
     log("Preloading model: %s ..." % label)
     t0 = time.time()
     try:
@@ -1004,7 +1005,7 @@ def _warmup_models():
             % elapsed)
         notify("模型就緒 · %s · %.1f秒" % (label, elapsed), hold_s=4)
     except Exception as e:
-        if not settings_mod.has_local_model(cfg):
+        if not model_resolution.has_local_model(cfg):
             log("no local model installed (%r); pointing the user at "
                 "Settings -> 模型管理" % (e,))
             log("warmup traceback:\n" + traceback.format_exc())
@@ -1068,7 +1069,7 @@ def main():
     log("settings: " + settings_path)
     log(build_stamp.banner_line(paths.build_stamp_file()))
 
-    _transcriber = Transcriber(settings_mod, log=log)
+    _transcriber = Transcriber(model_resolution, log=log)
 
     # Tray before model load, load off the main thread: a 40s CUDA preload
     # used to sit between the double-click and anything visible (no tray, no
@@ -1107,7 +1108,7 @@ def main():
     # "模型就緒" notice comes from _warmup_models when the load lands.
     try:
         _bubble = Bubble(font_size=11)
-        notify("載入模型中… · " + settings_mod.backend_label(current_settings()),
+        notify("載入模型中… · " + model_resolution.backend_label(current_settings()),
                accent=True, hold_s=4)
     except Exception as e:
         log("bubble init failed: " + repr(e))
@@ -1121,7 +1122,7 @@ def main():
         log("SetWindowsHookEx failed: " + str(ctypes.get_last_error()))
         return
     log("WhisperTrad running. Press Ctrl+Win to talk.")
-    log("Model: " + settings_mod.backend_label(current_settings()))
+    log("Model: " + model_resolution.backend_label(current_settings()))
     log("Hook: " + hex(hook))
 
     msg = wt.MSG()

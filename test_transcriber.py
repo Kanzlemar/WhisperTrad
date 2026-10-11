@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import model_resolution as mr
 import settings as settings_mod
 from transcriber import Transcriber, nvidia_bin_dirs
 
@@ -58,7 +59,7 @@ def make_transcriber(sense=None, whisper=None):
         return whisper
 
     sense_loader = (lambda: sense) if sense is not None else (lambda: FakeSense(""))
-    tr = Transcriber(settings_mod,
+    tr = Transcriber(mr,
                      whisper_loader=whisper_loader,
                      sensevoice_loader=sense_loader)
     return tr, loaded, whisper
@@ -137,7 +138,7 @@ class SenseVoiceEngineTest(unittest.TestCase):
 
 
     def test_default_loader_raises_when_frozen_and_snapshot_missing(self):
-        tr = Transcriber(settings_mod)
+        tr = Transcriber(mr)
         with mock.patch("sys.frozen", True, create=True), \
                 mock.patch.object(tr, "_sensevoice_dir", return_value=""), \
                 mock.patch.dict("sys.modules", {"funasr": mock.MagicMock()}), \
@@ -145,7 +146,7 @@ class SenseVoiceEngineTest(unittest.TestCase):
             tr._get_sensevoice()
 
     def test_default_loader_uses_local_snapshot_when_frozen(self):
-        tr = Transcriber(settings_mod)
+        tr = Transcriber(mr)
         loaded = {}
         with mock.patch("sys.frozen", True, create=True), \
                 mock.patch.object(tr, "_sensevoice_dir", return_value="C:\\sv"), \
@@ -166,7 +167,7 @@ class AutoRoutingTest(unittest.TestCase):
         self.assertEqual(t.text, "good morning")
         self.assertEqual(t.backend_label, "Whisper small (Cantonese)")
         self.assertEqual(loaded,
-                         [(settings_mod.engine_fallback_source(), "cuda", "float16")])
+                         [(mr.engine_fallback_source(), "cuda", "float16")])
 
     def test_auto_non_english_stays_on_sensevoice(self):
         sense = FakeSense("<|yue|>佢好")
@@ -179,7 +180,7 @@ class AutoRoutingTest(unittest.TestCase):
 
 class FallbackTest(unittest.TestCase):
     def _bundled_src(self):
-        return settings_mod.engine_fallback_source()
+        return mr.engine_fallback_source()
 
     def test_funasr_failure_falls_back_to_bundled_whisper(self):
         sense = FakeSense(OSError("boom"))
@@ -206,7 +207,7 @@ class FallbackTest(unittest.TestCase):
         cfg = make_cfg("whisper-large-v2-cantonese")
         missing = os.path.join("Z:", os.sep, "gone", "checkpoint")
         with mock.patch.object(
-                settings_mod, "resolve_whisper_source", return_value=missing), \
+                mr, "resolve_whisper_source", return_value=missing), \
                 mock.patch.object(tr, "_whisper_models", {}):
             t = tr.transcribe("x.wav", cfg)
         self.assertEqual(t.text, "佢好")
@@ -232,7 +233,7 @@ class WarmupTest(unittest.TestCase):
         tr, loaded, _ = make_transcriber(sense=sense)
         tr.warmup(make_cfg("auto"))
         self.assertEqual(
-            loaded, [(settings_mod.engine_fallback_source(), "cuda", "float16")])
+            loaded, [(mr.engine_fallback_source(), "cuda", "float16")])
 
 
 class WarmupDictationRaceTest(unittest.TestCase):
@@ -254,7 +255,7 @@ class WarmupDictationRaceTest(unittest.TestCase):
             release.wait(5)
             return FakeWhisper()
 
-        tr = Transcriber(settings_mod,
+        tr = Transcriber(mr,
                          whisper_loader=slow_whisper_loader,
                          sensevoice_loader=lambda: FakeSense(""))
 

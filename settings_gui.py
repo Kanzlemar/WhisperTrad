@@ -15,18 +15,15 @@ import config_store
 import hotkey_chord
 import model_hub
 import model_manager as mm
+import model_resolution as mr
 
 from settings import (
-    DEFAULT_PRESET,
     DEFAULTS,
     LANGUAGES,
     VALID_MODEL_DEVICES,
     VALID_UI_THEMES,
-    backend_label,
     installed_entry,
     is_installed,
-    preset_label,
-    preset_options_for,
     start_at_login,
     ui_accent,
     ui_theme,
@@ -331,11 +328,11 @@ if _HAS_GUI:
         def __init__(self, win):
             super().__init__("模型", win)
             self.model = ComboBox()
-            opts = preset_options_for(win.cfg)
+            opts = mr.preset_options_for(win.cfg)
             for preset_id in opts:
-                self.model.addItem(preset_label(preset_id, win.cfg),
+                self.model.addItem(mr.preset_label(preset_id, win.cfg),
                                    userData=preset_id)
-            current_preset = win.cfg["model"].get("preset", DEFAULT_PRESET)
+            current_preset = win.cfg["model"].get("preset", mr.DEFAULT_PRESET)
             if current_preset in opts:
                 self.model.setCurrentIndex(opts.index(current_preset))
             elif current_preset == "auto":
@@ -351,7 +348,7 @@ if _HAS_GUI:
                          hint="cuda = 用顯示卡加速")
             self._root.addWidget(self._card)
 
-            self.status_label = StrongBodyLabel(backend_label(win.cfg))
+            self.status_label = StrongBodyLabel(mr.backend_label(win.cfg))
             from qfluentwidgets import BodyLabel, CaptionLabel
             self._root.addWidget(BodyLabel("而家嘅模型"))
             self._root.addWidget(self.status_label)

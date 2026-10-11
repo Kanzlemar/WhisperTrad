@@ -24,10 +24,11 @@ except Exception:
     pass
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import model_resolution  # noqa: E402
 import settings  # noqa: E402
 from transcriber import Transcriber  # noqa: E402
 
-_PRESET_ORDER = settings.PRESET_OPTIONS
+_PRESET_ORDER = model_resolution.PRESET_OPTIONS
 
 TEMP_DIR = tempfile.mkdtemp(prefix="whispertrad-bench-")
 
@@ -110,25 +111,25 @@ def main():
         return 2
     presets = [p.strip() for p in args.presets.split(",") if p.strip()]
     for p in presets:
-        if p not in settings.PRESETS:
+        if p not in model_resolution.PRESETS:
             print("unknown preset: %s (valid: %s)" % (p, ", ".join(_PRESET_ORDER)))
             return 2
 
-    print("presets:", ", ".join(settings.preset_label(p) for p in presets))
-    out_lines = ["# presets: " + ", ".join(settings.preset_label(p) for p in presets)]
+    print("presets:", ", ".join(model_resolution.preset_label(p) for p in presets))
+    out_lines = ["# presets: " + ", ".join(model_resolution.preset_label(p) for p in presets)]
     for clip in clips:
         audio = _normalize_audio(clip)
         seconds = _audio_seconds(audio)
         print("\n=== %s (%s s) ===" % (os.path.basename(clip), round(seconds, 1)))
         out_lines.append("== %s (%s s) ==" % (os.path.basename(clip), round(seconds, 1)))
         for preset in presets:
-            label = settings.preset_label(preset)
-            source = settings.PRESETS[preset]["source"]
+            label = model_resolution.preset_label(preset)
+            source = model_resolution.PRESETS[preset]["source"]
             if preset.startswith("whisper") and isinstance(source, str) \
                     and os.path.isabs(source):
                 label += " [local %s]" % os.path.basename(source)
             _reset_peak_vram()
-            transcriber = Transcriber(settings, log=lambda msg: print("    " + msg))
+            transcriber = Transcriber(model_resolution, log=lambda msg: print("    " + msg))
             t0 = time.time()
             transcript = transcriber.transcribe(audio, _preset_cfg(preset))
             rtf = (time.time() - t0) / seconds if seconds else 0.0
