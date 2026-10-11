@@ -7,6 +7,7 @@
 # the choice/ordering logic is unit-testable without a real desktop.
 import ctypes
 import ctypes.wintypes as wt
+import struct
 import threading
 import time
 
@@ -46,6 +47,19 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wt.DWORD), ("u", INPUTU)]
 
 
+def text_to_utf16_units(text):
+    """Convert a Unicode string into a list of 16-bit UTF-16 code units.
+
+    BMP characters produce one 16-bit unit. Non-BMP characters (such as emojis
+    or supplementary CJK ideographs) produce two surrogate code units
+    (high surrogate + low surrogate).
+    """
+    if not text:
+        return []
+    raw = text.encode("utf-16-le")
+    return list(struct.unpack("<%dH" % (len(raw) // 2), raw))
+
+
 USER32.SendInput.restype = wt.DWORD
 USER32.SendInput.argtypes = [wt.DWORD, ctypes.POINTER(INPUT), ctypes.c_int]
 USER32.OpenClipboard.restype = wt.BOOL
@@ -74,6 +88,7 @@ class Delivery:
 
     def __init__(self, set_clipboard=None, send_ctrl_v=None, send_unicode=None,
                  get_clipboard=None, schedule_restore=None,
+                 send_input=None, sleep_fn=None,
                  restore_clipboard=True, restore_delay_s=0.15,
                  log=None):
         self._set_clipboard = set_clipboard or self._default_clipboard
@@ -81,6 +96,8 @@ class Delivery:
         self._send_unicode = send_unicode or self._default_send_unicode
         self._get_clipboard = get_clipboard or self._default_get_clipboard
         self._schedule_restore = schedule_restore or self._default_schedule_restore
+        self._send_input = send_input or USER32.SendInput
+        self._sleep = sleep_fn or time.sleep
         self._restore_clipboard = restore_clipboard
         self._restore_delay_s = restore_delay_s
         self._log = log or (lambda msg: None)
@@ -178,19 +195,21 @@ class Delivery:
         self._log("paste SendInput -> " + str(r) + "/4")
 
     def _default_send_unicode(self, chars):
-        def mk(char, up=False):
+        def mk(code_unit, up=False):
             i = INPUT()
             i.type = INPUT_KEYBOARD
             i.u.ki.wVk = 0
-            i.u.ki.wScan = ord(char)
+            i.u.ki.wScan = code_unit
             i.u.ki.dwFlags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
             i.u.ki.dwExtraInfo = 0x58544144  # 'XTAD'
             return i
 
+        code_units = text_to_utf16_units(chars)
         cb = ctypes.sizeof(INPUT)
-        for ch in chars:
-            arr = (INPUT * 2)(mk(ch), mk(ch, True))
-            r = USER32.SendInput(2, arr, cb)
+        for unit in code_units:
+            arr = (INPUT * 2)(mk(unit), mk(unit, True))
+            r = self._send_input(2, arr, cb)
             if r != 2:
-                self._log("type SendInput -> %d/%d char=%r" % (r, 2, ch))
-            time.sleep(0.005)
+                self._log("type SendInput -> %d/%d unit=0x%04X" % (r, 2, unit))
+            self._sleep(0.005)
+

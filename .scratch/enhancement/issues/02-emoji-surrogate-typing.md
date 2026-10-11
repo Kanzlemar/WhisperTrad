@@ -1,6 +1,6 @@
 # Issue 02: Fix Emoji / Surrogate Pair Typing Overflow in Type Mode
 
-Status: pending
+Status: resolved
 Type: task
 
 ## Context

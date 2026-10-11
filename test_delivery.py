@@ -142,6 +142,35 @@ class TypeModeTest(unittest.TestCase):
         d.deliver("你好\n世界\r", "type")
         self.assertEqual(em.unicode, ["你好世界"])
 
+    def test_text_to_utf16_units_bmp_and_emojis(self):
+        from delivery import text_to_utf16_units
+        self.assertEqual(text_to_utf16_units(""), [])
+        # BMP characters: 1 unit each
+        self.assertEqual(text_to_utf16_units("A"), [65])
+        self.assertEqual(text_to_utf16_units("好"), [ord("好")])
+        # Emoji (code point 0x1F602 > 0xFFFF): 2 surrogate units (0xD83D, 0xDE02)
+        units = text_to_utf16_units("😂")
+        self.assertEqual(len(units), 2)
+        self.assertEqual(units, [0xD83D, 0xDE02])
+        for u in units:
+            self.assertTrue(0 <= u <= 0xFFFF)
+
+    def test_default_send_unicode_with_emoji_does_not_overflow(self):
+        from delivery import Delivery
+        captured_inputs = []
+        def fake_send_input(n, arr, cb):
+            for i in range(n):
+                captured_inputs.append(arr[i].u.ki.wScan)
+            return n
+
+        d = Delivery(log=lambda m: None)
+        d._send_input = fake_send_input
+        # This will raise OverflowError on the old code because ord('😂') > 65535
+        d._default_send_unicode("好😂")
+        # '好' is 1 unit, '😂' is 2 units -> each has keydown and keyup -> 3 units * 2 = 6 events
+        self.assertEqual(len(captured_inputs), 6)
+        self.assertEqual(captured_inputs, [ord("好"), ord("好"), 0xD83D, 0xD83D, 0xDE02, 0xDE02])
+
     def test_unknown_mode_is_treated_as_paste(self):
         em = FakeEmitters()
         d = Delivery(set_clipboard=em.set_clipboard,
