@@ -212,7 +212,6 @@ import delivery
 import instance
 import paths
 import settings as settings_mod
-from gestures import GestureDetector
 from session import Session
 from transcriber import Transcriber
 
@@ -224,7 +223,6 @@ _balloon_available = False
 _tray_icon = None
 _main_thread_id = None
 _hook_cb_ref = None
-_gesture = None
 _transcriber = None
 _session = None
 _bubble = None
@@ -236,21 +234,6 @@ _settings_gui_ready = threading.Event()
 _settings_gui_boot_error = None
 _settings_gui_thread = None
 _settings_gui_lock = threading.Lock()
-
-
-def _timer_schedule(delay, fn):
-    t = threading.Timer(delay, fn)
-    t.daemon = True
-    t.start()
-    return t
-
-
-def _timer_cancel(handle):
-    if handle is not None:
-        try:
-            handle.cancel()
-        except Exception:
-            pass
 
 
 # ---------------- Simplified -> Traditional ----------------
@@ -1053,7 +1036,7 @@ def _set_dpi_aware():
 
 
 def main():
-    global _balloon_available, _tray_icon, _gesture
+    global _balloon_available, _tray_icon
     global _transcriber, _session, _bubble, _main_thread_id
     global _controller, _cfg_store
 
@@ -1111,21 +1094,8 @@ def main():
         wav_scratch=paths.wav_scratch(),
     )
 
-    _gesture = GestureDetector(
-        schedule=_timer_schedule,
-        cancel=_timer_cancel,
-        now=time.monotonic,
-        on_press=lambda: _session.start(),
-        on_hold=lambda: bubble_mode("recording") if _session.recording else None,
-        on_release_stop=lambda: _session.stop_and_deliver(),
-        on_tap_alone=lambda: _session.discard(),
-        on_double_tap=lambda: _controller.enter_locked(),
-        on_locked_stop=lambda: _session.stop_and_deliver(),
-    )
-
     _controller = _controller_mod.DictationController(
         session=_session,
-        gesture=_gesture,
         settings_getter=current_settings,
         notify=notify,
         bubble=bubble_mode,

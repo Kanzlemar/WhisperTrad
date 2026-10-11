@@ -366,7 +366,7 @@ class StartupOrderTest(unittest.TestCase):
             created_threads.append(t)
             return t
 
-        names = ("_bubble", "_transcriber", "_session", "_gesture",
+        names = ("_bubble", "_transcriber", "_session",
                  "_controller", "_cfg_store", "_hook_cb_ref",
                  "_main_thread_id", "_tray_icon")
         saved = {n: getattr(whispertrad, n) for n in names}
@@ -486,7 +486,7 @@ def boot_main_in_sandbox(testcase, tmp, extra_patches=None,
     def fake_get_message(lpmsg, hwnd, wmin, wmax):
         return 0
 
-    names = ("_bubble", "_transcriber", "_session", "_gesture",
+    names = ("_bubble", "_transcriber", "_session",
              "_controller", "_cfg_store", "_hook_cb_ref",
              "_main_thread_id", "_tray_icon")
     saved_globals = {n: getattr(whispertrad, n) for n in names}
