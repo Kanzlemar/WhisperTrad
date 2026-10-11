@@ -1,12 +1,4 @@
-# Tests for the WhisperTrad bubble DPI bug.
-#
-# The floating bubble is a fixed-pixel Win32 layered window. Previously the
-# process ran DPI-unaware, so Windows *virtualized* the bubble to 2x on hi-DPI
-# displays; opening the settings GUI constructed a QApplication that flipped
-# the whole process to per-monitor-aware, and the bubble visibly halved in
-# size. The fix: declare per-monitor V2 awareness at startup and scale the
-# bubble metrics by the device factor, so the on-screen size is identical with
-# or without the settings GUI.
+# Integration tests for whispertrad.py composition root.
 import ctypes
 import io
 import os
@@ -19,173 +11,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import bubble  # noqa: E402
 import settings as settings_mod  # noqa: E402
 import whispertrad  # noqa: E402
 
-USER32 = ctypes.WinDLL("user32")
-SHCORE = ctypes.WinDLL("shcore")
-KERNEL32 = ctypes.WinDLL("kernel32")
 
-
-def process_awareness():
-    GetAwareness = SHCORE.GetProcessDpiAwareness
-    GetAwareness.restype = ctypes.c_long
-    aware = ctypes.c_int()
-    GetAwareness(ctypes.c_void_p(KERNEL32.GetCurrentProcess()), ctypes.byref(aware))
-    return aware.value
-
-
-class BubbleDpiTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        whispertrad._set_dpi_aware()
-
-    def test_process_becomes_per_monitor_aware(self):
-        # The settings GUI (Qt) flips the process to per-monitor-aware; the app
-        # must declare the same context up front so the flip is a no-op.
-        self.assertEqual(process_awareness(), 2)
-
-    def test_bubble_metrics_scale_with_dpi(self):
-        scale = USER32.GetDpiForSystem() / 96.0
-        b = whispertrad.Bubble(font_size=11)
-        self.assertEqual(b._scale, scale)
-        self.assertEqual(b.BODY, int(round(35 * scale)))
-        self.assertEqual(b.font_size, int(round(11 * scale)))
-        b.destroy()
-
-    def test_bubble_size_stable_across_settings_open(self):
-        # Simulate the app lifecycle: bubble alive, then the settings GUI
-        # (QApplication) opens. A rebuilt bubble must be pixel-identical.
-        a = whispertrad.Bubble(font_size=11)
-        before = (a.BODY, a.ICON, a.font_size)
-        a.destroy()
-
-        from PySide6 import QtWidgets
-        if QtWidgets.QApplication.instance() is None:
-            QtWidgets.QApplication(sys.argv)
-
-        b = whispertrad.Bubble(font_size=11)
-        after = (b.BODY, b.ICON, b.font_size)
-        b.destroy()
-        self.assertEqual(after, before)
-
-    def test_done_and_text_glyphs_are_opaque(self):
-        # Regression: GDI DrawTextW writes alpha=0 for every glyph pixel of the
-        # premultiplied DIB, so UpdateLayeredWindow blends those pixels to
-        # transparent and the desktop shows through the characters instead of
-        # the bubble body. The text overlay must bake a real alpha channel so
-        # glyph pixels stay opaque.
-        b = whispertrad.Bubble(font_size=11)
-        try:
-            for mode, text in (("done", "已貼入 · faster-whisper"),
-                               ("text", "WhisperTrad ready · faster-whisper")):
-                w, h = b._canvas_size(mode, text)
-                b._cnv_w, b._cnv_h = w, h
-                body, rw, rh = b._render(mode, text, 0.0, 0.0, w, h)
-                buf = b._overlay_text(body, mode, text, w, h)
-                self.assertEqual((rw, rh), (w, h))
-
-                touched = 0
-                holes = 0
-                for i in range(0, len(buf), 4):
-                    if (buf[i] != body[i] or buf[i + 1] != body[i + 1]
-                            or buf[i + 2] != body[i + 2]):
-                        touched += 1
-                        if buf[i + 3] < 200:
-                            holes += 1
-                # text was actually drawn into the pill...
-                self.assertGreater(touched, 50)
-                # ...and no glyph pixel lets the background show through
-                self.assertEqual(holes, 0)
-        finally:
-            b.destroy()
-
-
-class BubbleConcurrencyTest(unittest.TestCase):
-    """Ticket 01: thread-safe bubble state machine + snapshot rendering.
-
-    Concurrent set_mode threads race; a stub paint sink drains every rendered
-    frame. The pre-fix bug handed the painter a cached static layer sized for
-    one mode with canvas dimensions from another transition — asserting that
-    every (mode, dims) pair matches a *single* set_mode call pins it.
-    """
-
-    MODES = [
-        ("text", "WhisperTrad ready · Whisper small"),
-        ("recording", ""),
-        ("done", "已貼入 · Whisper small"),
-        ("error", ""),
-    ]
-
-    def test_rapid_mode_changes_render_consistent_snapshots(self):
-        import random
-        b = whispertrad.Bubble(font_size=11)
-        try:
-            # Stub canvas sizing: real GDI DrawTextW serializes across threads
-            # (~250ms a call in contention), which would dwarf the race under
-            # test. The state machine + snapshot consistency is what's pinned
-            # here; the GDI text path stays covered by the synchronous render
-            # tests above. Text (pill) and icon (square) sizes differ so a
-            # mode/dims mismatch would be caught.
-            text_dims, icon_dims = (90, 40), (50, 50)
-            b._canvas_size = lambda mode, text: (
-                icon_dims if mode in ("recording", "processing",
-                                      "locked", "error") else text_dims)
-            expected = {mt: b._canvas_size(*mt) for mt in self.MODES}
-            observed = []
-            exceptions = []
-            lock = threading.Lock()
-
-            def sink(snap):
-                try:
-                    body, w, h = b._render(
-                        snap.mode, snap.text, snap.phase, snap.shake,
-                        snap.cnv_w, snap.cnv_h)
-                    with lock:
-                        observed.append((snap.mode, snap.text,
-                                         snap.cnv_w, snap.cnv_h, w, h))
-                except Exception as e:  # the render path must never surface
-                    with lock:
-                        exceptions.append(e)
-
-            b._paint = sink
-
-            def changer():
-                try:
-                    for _ in range(60):
-                        mode, text = random.choice(self.MODES)
-                        b.set_mode(mode, text=text)
-                except Exception as e:
-                    with lock:
-                        exceptions.append(e)
-
-            # The bubble window belongs to this (main) thread, which has no
-            # message pump running while the workers run; a cross-thread
-            # SetWindowPos/ShowWindow then blocks ~30s until Windows gives up.
-            # Placement is not the state machine under test, so no-op it.
-            from unittest import mock
-            with mock.patch.object(whispertrad.USER32, "SetWindowPos",
-                                   return_value=True), \
-                    mock.patch.object(whispertrad.USER32, "ShowWindow",
-                                      return_value=True):
-                threads = [threading.Thread(target=changer, daemon=True)
-                           for _ in range(3)]
-                for t in threads:
-                    t.start()
-                for t in threads:
-                    t.join(10)
-                # let any straggler anim thread notice the stop event
-                b.destroy()
-                time.sleep(0.2)
-
-            self.assertEqual(exceptions, [])
-            self.assertTrue(observed)
-            for mode, text, cnv_w, cnv_h, w, h in observed:
-                self.assertEqual((w, h), (cnv_w, cnv_h))
-                # (mode, dims) always belong to one single transition
-                self.assertEqual((cnv_w, cnv_h), expected[(mode, text)])
-        finally:
-            b.destroy()
+class BubbleReexportTest(unittest.TestCase):
+    def test_bubble_reexported(self):
+        self.assertIs(whispertrad.Bubble, bubble.Bubble)
+        self.assertIs(whispertrad._bubble_position, bubble.bubble_position)
 
 
 class LoggingSeamsTest(unittest.TestCase):
