@@ -60,6 +60,11 @@ Terms used across the WhisperTrad docs and design notes.
 
 ## 模型管理 (Model manager)
 
+- **Model resolution (模型解析)**: the deep module (`model_resolution.py`) that
+  owns "which model runs" — resolving preset ids and installed registry entries
+  into engine, source path, device/compute types, display labels, and local
+  checkpoint detection. Decoupled from configuration schema and persistence in
+  `settings.py`.
 - **模型管理 (Model manager)**: the Settings sidebar page where the user
   searches the model catalog, downloads models with live progress, and deletes
   installed ones. Distinct from the 模型 page, which only selects the active
@@ -76,11 +81,11 @@ Terms used across the WhisperTrad docs and design notes.
 - **語言→模型推薦表 (Language model shortlist)**: the curated per-language
   recommendation table behind the manager's language search; each language
   maps to a small set of suitable models with quality/speed/size trade-offs.
-- **Preset**: a named selection in `PRESETS` / `settings.model.preset` mapping
-  an engine (`funasr` | `whisper` | `auto`) to a model source. Distinct from
-  an installed model (the on-disk checkpoint): a preset may reference a
-  bundled or an installed model. _Avoid_: model (ambiguous between preset and
-  checkpoint).
+- **Preset**: a named selection in `model_resolution.PRESETS` / `settings.json`
+  (`model.preset`) mapping an engine (`funasr` | `whisper` | `auto`) to a model
+  source. Distinct from an installed model (the on-disk checkpoint): a preset
+  may reference a bundled or an installed model. _Avoid_: model (ambiguous
+  between preset and checkpoint).
 - **可寫模型目錄 (Writable models dir)**: where downloaded checkpoints live —
   dev `.models/`, frozen build the `models/` folder next to the exe. Bundled
   models stay in the immutable bundle root and are only *adopted* into the
