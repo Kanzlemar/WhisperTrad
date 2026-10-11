@@ -72,11 +72,22 @@ class Session:
         def worker():
             try:
                 cfg = self._get_settings()
-                if not self._recorder.save_wav(self._wav_scratch):
-                    self._log("no audio captured")
-                    self._bubble("error", hold_s=2.5)
-                    return
-                transcript = self._transcriber.transcribe(self._wav_scratch, cfg)
+                audio = None
+                if hasattr(self._recorder, "get_audio"):
+                    audio = self._recorder.get_audio()
+                if audio is not None:
+                    if getattr(audio, "size", len(audio)) == 0:
+                        self._log("no audio captured")
+                        self._bubble("error", hold_s=2.5)
+                        return
+                    audio_input = audio
+                else:
+                    if not self._recorder.save_wav(self._wav_scratch):
+                        self._log("no audio captured")
+                        self._bubble("error", hold_s=2.5)
+                        return
+                    audio_input = self._wav_scratch
+                transcript = self._transcriber.transcribe(audio_input, cfg)
                 backend = transcript.backend_label
                 self._log("transcribed backend=%s lang=%s text=[%s]"
                           % (backend, transcript.language, transcript.text))

@@ -42,12 +42,13 @@ def make_default_policies(cfg):
 
 
 class FakeRecorder:
-    def __init__(self, save_result=True, start_error=None):
+    def __init__(self, save_result=True, start_error=None, audio_data=None):
         self.started = []
         self.stopped = 0
         self.save_result = save_result
         self.start_error = start_error
         self.saved_path = None
+        self.audio_data = audio_data
 
     def start(self, device, sample_rate):
         if self.start_error:
@@ -60,6 +61,10 @@ class FakeRecorder:
     def save_wav(self, path):
         self.saved_path = path
         return self.save_result
+
+    def get_audio(self):
+        return self.audio_data
+
 
 
 class FakeTranscriber:
@@ -292,6 +297,35 @@ class BusyGuardTest(unittest.TestCase):
         captured[0]()
         self.assertFalse(r.session.busy)
         self.assertEqual(r.deliver.calls, [("hello", "paste")])
+
+
+class InMemoryAudioFlowTest(unittest.TestCase):
+    def test_in_memory_audio_bypasses_save_wav_and_passes_array_to_transcriber(self):
+        import numpy as np
+        fake_audio = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+        rec = FakeRecorder(audio_data=fake_audio)
+        r = Rig(recorder=rec)
+        r.session.start()
+        r.session.stop_and_deliver()
+        # save_wav should NOT have been called!
+        self.assertIsNone(rec.saved_path)
+        # Transcriber should have received the in-memory array directly
+        self.assertEqual(len(r.transcriber.calls), 1)
+        passed_audio, cfg = r.transcriber.calls[0]
+        self.assertIs(passed_audio, fake_audio)
+        self.assertEqual(r.deliver.calls, [("hello", "paste")])
+
+    def test_in_memory_empty_audio_triggers_error_bubble_without_transcribing(self):
+        import numpy as np
+        rec = FakeRecorder(audio_data=np.array([], dtype=np.float32))
+        r = Rig(recorder=rec)
+        r.session.start()
+        r.session.stop_and_deliver()
+        self.assertIsNone(rec.saved_path)
+        self.assertEqual(r.transcriber.calls, [])
+        self.assertEqual(r.deliver.calls, [])
+        self.assertIn(("error", "", 2.5), r.notifier.bubbles)
+
 
 
 if __name__ == "__main__":

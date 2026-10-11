@@ -160,7 +160,7 @@ class Transcriber:
         return "Whisper " + str(source)
 
     # ---- engines ----
-    def _transcribe_whisper(self, path, cfg, source):
+    def _transcribe_whisper(self, audio, cfg, source):
         _, _, device, compute_type = self._settings.preset_params(cfg)
         if source is None:
             source = self._settings.engine_fallback_source()
@@ -172,20 +172,20 @@ class Transcriber:
             raise FileNotFoundError("whisper checkpoint missing at " + source)
         model = self._get_whisper(source, device, compute_type)
         try:
-            segments, info = model.transcribe(path, vad_filter=True)
+            segments, info = model.transcribe(audio, vad_filter=True)
         except IndexError:
             # Some Cantonese fine-tunes carry no standard language tokens, so
             # auto-detection returns an empty list; force zh to keep dictation up.
             self._log("whisper language auto-detect failed, retrying with zh")
-            segments, info = model.transcribe(path, vad_filter=True, language="zh")
+            segments, info = model.transcribe(audio, vad_filter=True, language="zh")
         text = "".join(seg.text for seg in segments).strip()
         return Transcript(text, info.language, self._whisper_label(source),
                           backend_key="whisper", preset=self._whisper_label(source))
 
-    def _transcribe_funasr(self, path, cfg):
+    def _transcribe_funasr(self, audio, cfg):
         model = self._get_sensevoice()
         lang = _map_sense_lang(cfg["language"])
-        res = model.generate(input=path, language=lang, use_itn=True)
+        res = model.generate(input=audio, language=lang, use_itn=True)
         raw = res[0]["text"] if res and res[0].get("text") else ""
         text = _strip_sense_tags(raw)
         detected = _sense_lang(raw)
@@ -196,26 +196,26 @@ class Transcriber:
                           backend_key="sensevoice", preset="SenseVoice")
 
     # ---- public interface ----
-    def transcribe(self, wav_path, cfg):
-        """Transcribe one wav through the configured preset -> a Transcript."""
+    def transcribe(self, audio, cfg):
+        """Transcribe audio (wav path or in-memory numpy array) through the configured preset -> a Transcript."""
         engine, source, device, compute_type = self._settings.preset_params(cfg)
         if engine == "funasr":
             try:
-                return self._transcribe_funasr(wav_path, cfg)
+                return self._transcribe_funasr(audio, cfg)
             except Exception as e:
                 self._log("funasr failed, falling back to whisper: "
                           + repr(e))
-            return self._transcribe_whisper(wav_path, cfg,
+            return self._transcribe_whisper(audio, cfg,
                                             self._settings.engine_fallback_source())
         if engine == "auto":
             # SenseVoice is fast + good for Cantonese; route English to Whisper.
             try:
-                transcript = self._transcribe_funasr(wav_path, cfg)
+                transcript = self._transcribe_funasr(audio, cfg)
                 if transcript.language.startswith("en") and transcript.text:
                     self._log("auto: en detected, routing to whisper")
                     try:
                         return self._transcribe_whisper(
-                            wav_path, cfg, self._settings.engine_fallback_source())
+                            audio, cfg, self._settings.engine_fallback_source())
                     except FileNotFoundError as e:
                         self._log("auto: en whisper unavailable, keeping "
                                   "SenseVoice: " + str(e))
@@ -224,15 +224,16 @@ class Transcriber:
             except Exception as e:
                 self._log("auto funasr failed: " + repr(e))
             return self._transcribe_whisper(
-                wav_path, cfg, self._settings.engine_fallback_source())
+                audio, cfg, self._settings.engine_fallback_source())
         try:
-            return self._transcribe_whisper(wav_path, cfg, source)
+            return self._transcribe_whisper(audio, cfg, source)
         except FileNotFoundError as e:
             # The configured whisper model is gone (deleted out-of-band):
             # fall back to bundled SenseVoice so dictation never dies.
             self._log("whisper model unavailable, routing to SenseVoice: "
                       + str(e))
-            return self._transcribe_funasr(wav_path, cfg)
+            return self._transcribe_funasr(audio, cfg)
+
 
     def warmup(self, cfg):
         """Preload the active preset's model(s) so the first dictation skips

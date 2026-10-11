@@ -239,6 +239,13 @@ class Recorder:
                 self._chunks.append(tail)
             self._resampler = None
 
+    def get_audio(self):
+        """Return captured audio chunks as a 1D float32 numpy array, or None if empty."""
+        with self._lock:
+            if not self._chunks:
+                return None
+            return np.concatenate(self._chunks, axis=0).flatten().astype(np.float32)
+
     def save_wav(self, path):
         with self._lock:
             if not self._chunks:

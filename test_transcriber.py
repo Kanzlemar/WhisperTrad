@@ -79,6 +79,15 @@ class WhisperEngineTest(unittest.TestCase):
         t = tr.transcribe("x.wav", make_cfg("whisper-turbo"))
         self.assertEqual(t.backend_label, "Whisper large-v3-turbo")
 
+    def test_whisper_accepts_numpy_array(self):
+        import numpy as np
+        fake_audio = np.array([0.1, 0.2], dtype=np.float32)
+        tr, _, whisper = make_transcriber()
+        t = tr.transcribe(fake_audio, make_cfg("whisper-small"))
+        self.assertEqual(t.text, "whisper text")
+        self.assertIs(whisper.calls[0]["path"], fake_audio)
+
+
     def test_whisper_index_error_retries_with_zh(self):
         whisper = FakeWhisper(text="文", language="zh", raise_once=1)
         tr, _, _ = make_transcriber(whisper=whisper)
@@ -116,6 +125,16 @@ class SenseVoiceEngineTest(unittest.TestCase):
         t = tr.transcribe("x.wav", make_cfg("sensevoice"))
         self.assertEqual(t.text, "")
         self.assertEqual(t.language, "")
+
+    def test_sensevoice_accepts_numpy_array(self):
+        import numpy as np
+        fake_audio = np.array([0.1, 0.2], dtype=np.float32)
+        sense = FakeSense("<|yue|>早晨")
+        tr, _, _ = make_transcriber(sense=sense)
+        t = tr.transcribe(fake_audio, make_cfg("sensevoice"))
+        self.assertEqual(t.text, "早晨")
+        self.assertIs(sense.calls[0]["input"], fake_audio)
+
 
     def test_default_loader_raises_when_frozen_and_snapshot_missing(self):
         tr = Transcriber(settings_mod)
