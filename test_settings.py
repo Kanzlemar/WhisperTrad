@@ -7,25 +7,16 @@ import tempfile
 import threading
 import unittest
 
+import model_resolution as mr
 from settings import (
     DEFAULT_PRESET,
     DEFAULTS,
-    PRESETS,
-    PRESET_OPTIONS,
-    bundled_preset_options,
-    backend_label,
     delivery_mode,
-    engine_fallback_source,
     get_settings,
-    has_local_model,
     hotkey_match,
     load_settings,
     model_params,
-    preset_options_for,
-    preset_params,
-    preset_for_source,
     recording_params,
-    resolve_whisper_source,
     save_settings,
     settings_path,
     should_convert,
@@ -33,6 +24,17 @@ from settings import (
     ui_theme,
     validated_settings,
 )
+
+PRESETS = mr.PRESETS
+PRESET_OPTIONS = mr.PRESET_OPTIONS
+bundled_preset_options = mr.bundled_preset_options
+backend_label = mr.backend_label
+engine_fallback_source = mr.engine_fallback_source
+has_local_model = mr.has_local_model
+preset_options_for = mr.preset_options_for
+preset_params = mr.preset_params
+preset_for_source = mr.preset_for_source
+resolve_whisper_source = mr.resolve_whisper_source
 
 
 class SettingsDefaultsTest(unittest.TestCase):

@@ -5,20 +5,17 @@
 #
 # Ownership split: this module owns the config shape + validation and the
 # 已安裝模型 registry *reads* (``installed_models`` / ``installed_entry`` /
-# ``installed_for_source`` / ``is_installed``); model_resolution owns "which
-# model runs" (preset/installed id → engine, source, label — see its one-id
-# MODEL_DEFS table); model_manager owns registry mutations, catalog + search,
-# install/uninstall lifecycle. Consumers never go around these seams for
-# reads.
+# ``is_installed``); model_resolution owns "which model runs" (preset/installed
+# id -> engine, source, label -> see its one-id MODEL_DEFS table); model_manager
+# owns registry mutations, catalog + search, install/uninstall lifecycle.
+# Consumers never go around these seams for reads.
 import copy
 import json
 import os
 import tempfile
-from collections.abc import Mapping
 
 import hotkey_chord
 import model_resolution
-import paths
 
 DEFAULTS = {
     "recording": {
@@ -59,51 +56,8 @@ LANGUAGES = ("auto", "yue", "zh-CN", "zh-TW", "en")
 VALID_UI_THEMES = ("system", "light", "dark")
 BRAND_ACCENT = "#22D2FF"
 
-# Resolution facts live in model_resolution's one id table; the names below
-# are re-exported because load-bearing callers (GUI/tools/tests) import them
-# from settings.
-INSTALLED_PREFIX = model_resolution.INSTALLED_PREFIX  # preset ids for 已安裝模型 registry entries
+INSTALLED_PREFIX = model_resolution.INSTALLED_PREFIX
 DEFAULT_PRESET = model_resolution.DEFAULT_PRESET
-PRESET_OPTIONS = model_resolution.PRESET_OPTIONS
-BUNDLED_PRESETS = model_resolution.BUNDLED_IDS
-
-
-def ct2_dir():
-    """Repo-local CTranslate2 conversion directory (resolved at use-time).
-
-    An alias for :func:`paths.models_dir` kept for callers that predate
-    model_resolution; resolution itself resolves through ``paths`` via
-    :func:`model_resolution.preset_source`.
-    """
-    return paths.models_dir()
-
-
-class _PresetTable(Mapping):
-    """The named presets, a use-time view over model_resolution's one table.
-
-    ``engine``/``label``/``source`` all come from ``MODEL_DEFS``; CT2
-    checkpoint sources resolve per access, so a changed layout (or a
-    monkeypatched ``paths``) needs no re-import.
-    """
-
-    def __getitem__(self, preset):
-        if preset not in model_resolution.PRESET_IDS:
-            raise KeyError(preset)
-        return {"engine": model_resolution.engine_of(preset),
-                "source": model_resolution.preset_source(preset)}
-
-    def __iter__(self):
-        return iter(model_resolution.PRESET_IDS)
-
-    def __len__(self):
-        return len(model_resolution.PRESET_IDS)
-
-
-# The preset Mapping consumed by tools/tests/GUI; a view, not a second table.
-PRESETS = _PresetTable()
-
-PRESET_LABELS = {pid: model_resolution.MODEL_DEFS[pid]["label"]
-                 for pid in PRESET_OPTIONS}
 
 
 def settings_path(directory, flag="settings"):
@@ -254,7 +208,7 @@ def _validate_recording(cfg):
 def _validate_model(cfg, raw=None):
     model = cfg.setdefault("model", {})
     preset = model.get("preset")
-    if preset is None or (preset not in PRESETS
+    if preset is None or (preset not in model_resolution.PRESET_IDS
                           and not preset.startswith(INSTALLED_PREFIX)):
         # Legacy migration: a file that predates `preset` maps an explicit
         # legacy backend to the closest named preset. A brand-new config with
@@ -318,66 +272,6 @@ def installed_entry(cfg, model_id):
 def is_installed(cfg, model_id):
     """True when a model id is present in the 已安裝模型 registry."""
     return installed_entry(cfg, model_id) is not None
-
-
-def has_local_model(cfg):
-    """True when at least one usable local checkpoint exists for this config.
-
-    A downloaded registry entry whose checkpoint dir is still on disk counts;
-    so does an HF-size preset (faster-whisper fetches it on demand). An empty
-    install with nothing usable is the fresh no-bundled-models state the
-    warmup/startup notice redirects to 模型管理.
-    """
-    model = cfg.get("model") if isinstance(cfg, dict) else None
-    preset = (model or {}).get("preset", model_resolution.DEFAULT_PRESET)
-    engine, source = model_resolution.resolve(cfg, preset)
-    if engine == "funasr":
-        if isinstance(source, str) and source and os.path.isdir(source):
-            return True
-        # sensevoice with no local snapshot: funasr would fetch from the
-        # network at first use — usable, but not a local checkpoint.
-        return False
-    if engine == "whisper":
-        if isinstance(source, str) and os.path.isabs(source):
-            return os.path.isdir(source)
-        return True  # an HF size string loads on demand
-    if engine == "auto":
-        # auto warms SenseVoice first and only routes English to whisper; with
-        # no local SenseVoice snapshot there is nothing to serve, so it must
-        # not claim a local model (the whisper leg would silently fetch
-        # `small` from the Hub instead).
-        return any(os.path.isdir(e.get("source_dir") or "")
-                   for e in installed_models(cfg))
-    return False
-
-
-def installed_for_source(cfg, source):
-    """Registry entry whose source_dir equals an absolute `source` path."""
-    if not isinstance(source, str) or not os.path.isabs(source):
-        return None
-    for entry in installed_models(cfg):
-        if entry.get("source_dir") == source:
-            return entry
-    return None
-
-
-def installed_preset_options(cfg):
-    """Preset ids for installed-but-not-builtin (= downloadable) models.
-
-    Bundled preset ids are excluded: a re-downloaded bundled model resolves
-    through the registry first (see :func:`preset_params`), so it must not
-    appear a second time under its ``installed:`` id.
-    """
-    return model_resolution.installed_preset_options(cfg)
-
-
-def preset_options_for(cfg, frozen=None):
-    """Model-page dropdown options: bundled presets + installed models.
-
-    Adopted builtins already appear under their bundled preset id, so only
-    non-builtin installed models add an ``installed:`` option.
-    """
-    return model_resolution.preset_options_for(cfg, frozen)
 
 
 def _preset_backend(preset, cfg=None):
@@ -465,75 +359,6 @@ def model_params(cfg):
     else:
         compute_type = model.get("compute_type", "float16")
     return size, device, compute_type
-
-
-def preset_params(cfg):
-    """Return the (engine, source, device, compute_type) tuple for the preset.
-
-    `engine` is ``funasr`` / ``whisper`` / ``auto``; `source` is a faster-whisper
-    size string, an absolute CTranslate2 path, or None for SenseVoice/auto.
-    Engine/source resolution delegates to :mod:`model_resolution`; the
-    device/compute derivation mirrors :func:`model_params`.
-    """
-    engine, source = model_resolution.resolve(cfg)
-    device, compute_type = model_resolution.device_compute(cfg)
-    return engine, source, device, compute_type
-
-
-def resolve_whisper_source(source):
-    """A loadable faster-whisper source: a size string or an existing CT2 dir.
-
-    A missing local CTranslate2 dir resolves to the bundled
-    ``whisper-small-cantonese`` checkpoint (offline-safe); callers log the
-    fallback themselves. Thin delegate onto model_resolution.
-    """
-    return model_resolution.resolve_whisper_source(source)
-
-
-def bundled_fallback_source():
-    """Source path of the bundled Cantonese fallback checkpoint."""
-    return model_resolution.bundled_fallback_source()
-
-
-def bundled_preset_options(frozen=False):
-    """Presets offered to the user: bundled-only when frozen, all in dev.
-
-    Frozen builds ship only the three bundled checkpoints, so GUI/settings
-    never present a preset whose weights cannot be loaded offline.
-    """
-    return model_resolution.bundled_preset_options(frozen)
-
-
-def engine_fallback_source():
-    """Whisper source used when the funasr/auto engine fails at runtime.
-
-    Prefers the bundled Cantonese checkpoint when it is on disk (offline-safe),
-    otherwise falls back to the HF ``small`` size for a dev loop.
-    """
-    return model_resolution.engine_fallback_source()
-
-
-def preset_label(preset, cfg=None):
-    """Friendly display name for a preset id (falls back to the id itself)."""
-    return model_resolution.label_of(preset, cfg)
-
-
-def backend_label(cfg):
-    """Human-readable current-model string (the one owner of this label).
-
-    Tray, warmup log, ready notification and the settings window all read this
-    string; the transcriber keeps only its per-transcript result attribution.
-    """
-    return model_resolution.backend_label(cfg)
-
-
-def preset_for_source(source):
-    """Preset id whose checkpoint dir equals an absolute `source` path.
-
-    Used to label transcripts when the engine reports the resolved (absolute)
-    checkpoint path rather than the preset id picked by the user.
-    """
-    return model_resolution.preset_for_source(source)
 
 
 def recording_params(cfg):
