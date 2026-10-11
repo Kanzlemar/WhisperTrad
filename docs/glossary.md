@@ -11,6 +11,16 @@ Terms used across the WhisperTrad docs and design notes.
 - **ring_off**: per-frame offset (px) at which the pulsing halo is drawn around
   the body in recording / processing / locked states.
 
+## Control loop & Hotkey handling
+
+- **Dictation controller (聽寫控制器)**: the deep module (`DictationController` in
+  `controller.py`) owning modifier state, hotkey matching rules, tap vs hold
+  timing, and double-tap locked mode. The single seam between low-level OS key
+  events (`handle_event`) and the dictation session orchestration.
+- **Control loop (控制迴圈)**: the stateful pipeline that translates raw
+  virtual-key down/up events into session actions (start recording, release-stop
+  delivery, double-tap lock, tap discard, busy swallow).
+
 ## GUI modernisation (ADR-0002 / ADR-0003)
 
 - **Settings GUI**: the PySide6 settings window (`settings_gui.py`). Modernised

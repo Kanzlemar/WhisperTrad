@@ -1,35 +1,74 @@
 # controller.py - the dictation control loop behind one small interface.
 #
 # One seam ahead of the Win32 hook: feed ``handle_event(kind, vk)``, get a
-# swallow/ignore decision and the side effects (gesture press, session lock,
-# busy notification). The controller owns the hotkey modifier state between
-# events, the paused guard, and the bubble framing for locked mode — the state
-# whispertrad.py used to scatter across module globals. Session, gesture,
-# settings-getter, notify and bubble arrive as injected adapters so the loop is
-# unit-testable with synthetic key events and fakes.
+# swallow/ignore decision and the side effects (session start/stop/discard,
+# locked mode, bubble framing, busy notification). The controller owns the
+# hotkey modifier state between events, the paused guard, and the gesture
+# state machine (tap vs hold timing, double-tap window, locked stream) that
+# used to be split across hotkey_decision, gestures, and whispertrad.py.
+#
+# Session, settings-getter, notify, and bubble arrive as injected adapters.
+# Timer scheduling (schedule, cancel, now) is injectable so the control loop
+# and gesture timings are fully unit-testable with deterministic clocks.
+import threading
+import time
+
 import hotkey_chord
-import hotkey_decision
+
+HOLD_THRESHOLD_S = 0.3          # a press held >= this is a hold-to-talk
+DOUBLE_CLICK_WINDOW_S = 0.45    # two taps closer than this are a double-tap
+BUSY_NOTIFY = "Still processing, please wait..."
+
+
+def _default_schedule(delay, fn):
+    t = threading.Timer(delay, fn)
+    t.daemon = True
+    t.start()
+    return t
+
+
+def _default_cancel(handle):
+    if handle is not None:
+        try:
+            handle.cancel()
+        except Exception:
+            pass
 
 
 class DictationController:
-    """The app's control loop: key events in, gesture/session/bubble effects out.
+    """The app's control loop: key events in, session and bubble effects out.
 
-    Mirrors the behaviour the hook adapter used to implement directly:
-    ``handle_event`` cold-reads the settings snapshot, decides via the
-    hotkey_decision module, dispatches to the gesture, and swallows matched
-    chords. Double-tap locked mode is ``enter_locked``.
+    Owns modifier state, chord matching, busy/paused rules, and gesture timing
+    (tap, hold, double-tap, locked mode).
     """
 
-    def __init__(self, session, gesture, settings_getter,
-                 notify=None, bubble=None, log=None):
+    def __init__(self, session, settings_getter,
+                 notify=None, bubble=None, log=None,
+                 schedule=None, cancel=None, now=None,
+                 hold_threshold_s=HOLD_THRESHOLD_S,
+                 double_click_window_s=DOUBLE_CLICK_WINDOW_S,
+                 gesture=None):
         self._session = session
-        self._gesture = gesture
         self._get_settings = settings_getter
         self._notify = notify or (lambda msg, **kw: None)
         self._bubble = bubble or (lambda mode, **kw: None)
         self._log = log or (lambda msg: None)
+
+        self._schedule = schedule or _default_schedule
+        self._cancel = cancel or _default_cancel
+        self._now = now or time.monotonic
+        self._hold_s = hold_threshold_s
+        self._window_s = double_click_window_s
+
         self._hotkey_state = dict.fromkeys(hotkey_chord.FLAG_NAMES, False)
         self._paused = False
+
+        # Gesture state machine: IDLE | PRESSING | WAIT | LOCKED
+        self._gesture_state = "IDLE"
+        self._key_down = False
+        self._down_t = None
+        self._hold_timer = None
+        self._window_timer = None
 
     @property
     def paused(self):
@@ -44,38 +83,107 @@ class DictationController:
     def handle_event(self, kind, vk):
         """Feed one key event; returns True when the key must be swallowed.
 
-        ``kind`` is "down" or "up"; ``vk`` is the Win32 virtual-key code. The
-        modifier state is owned here, between events; the decision module is
-        pure.
+        ``kind`` is "down" or "up"; ``vk`` is the Win32 virtual-key code.
         """
+        self._hotkey_state = hotkey_chord.update_modifiers(
+            self._hotkey_state, kind, vk)
+
+        if self._paused:
+            return False
+
         cfg = self._get_settings()
-        hk = cfg["hotkey"]
-        busy = self._session is not None and self._session.busy
-        action, updated = hotkey_decision.decide(
-            kind, vk, self._hotkey_state, hk, busy, self._paused)
-        self._hotkey_state = updated
-        return self._dispatch(action)
+        hk = cfg.get("hotkey", {})
+
+        if kind == "down":
+            if not hotkey_chord.match(hk, self._hotkey_state, vk):
+                return False
+
+            if self._session is not None and getattr(self._session, "busy", False):
+                self._notify(BUSY_NOTIFY)
+                return True
+
+            self._on_press_down()
+            return True
+
+        if kind == "up":
+            # press_up asymmetry: base-key release fires even when chord not fully held
+            if vk == hk.get("vk"):
+                self._on_press_up()
+                return False
+            return False
+
+        return False
 
     def enter_locked(self):
         """Double-tap: drop the trial tap's audio and run a fresh locked stream."""
-        self._session.discard()
-        if self._session.start():
-            self._bubble("locked")
+        if self._session is not None:
+            self._session.discard()
+            if self._session.start():
+                self._bubble("locked")
 
-    def _dispatch(self, action):
-        """Apply a decision-module action to the gesture/session/bubble."""
-        if action == hotkey_decision.ACTION_PRESS_DOWN:
-            if self._gesture is not None:
-                self._gesture.press_down()
-                return True
-            return False
-        if action == hotkey_decision.ACTION_PRESS_UP:
-            if self._gesture is not None:
-                self._gesture.press_up()
-            return False
-        if action == hotkey_decision.ACTION_SWALLOW:
-            if self._gesture is not None:
-                self._notify(hotkey_decision.BUSY_NOTIFY)
-                return True
-            return False
-        return False  # ACTION_IGNORE
+    # ---- Internal gesture state transitions ----
+
+    def _on_press_down(self):
+        if self._key_down:
+            return  # key repeat
+        self._key_down = True
+
+        if self._gesture_state == "LOCKED":
+            # One press while locked: run full pipeline and return to idle
+            self._gesture_state = "IDLE"
+            if self._session is not None:
+                self._session.stop_and_deliver()
+            return
+
+        if self._gesture_state == "WAIT":
+            # Second tap inside window: enter LOCKED mode
+            self._cancel(self._window_timer)
+            self._window_timer = None
+            self._gesture_state = "LOCKED"
+            self.enter_locked()
+            return
+
+        self._gesture_state = "PRESSING"
+        self._down_t = self._now()
+        if self._session is not None:
+            self._session.start()
+        self._hold_timer = self._schedule(self._hold_s, self._hold_fired)
+
+    def _on_press_up(self):
+        if not self._key_down:
+            return
+        self._key_down = False
+
+        if self._gesture_state == "LOCKED":
+            return  # releasing the second tap's key; stay locked
+
+        if self._gesture_state == "PRESSING":
+            self._cancel(self._hold_timer)
+            self._hold_timer = None
+            elapsed = self._now() - self._down_t
+            if elapsed >= self._hold_s:
+                # Held long enough: hold-to-talk stop and deliver
+                self._gesture_state = "IDLE"
+                if self._session is not None:
+                    self._session.stop_and_deliver()
+            else:
+                # Short tap: wait for possible double-tap
+                self._gesture_state = "WAIT"
+                self._window_timer = self._schedule(
+                    self._window_s, self._window_fired)
+            return
+
+        # IDLE: leftover up from a locked-stop press, ignored
+
+    def _hold_fired(self):
+        if self._gesture_state == "PRESSING" and self._key_down:
+            self._hold_timer = None
+            if self._session is not None and getattr(self._session, "recording", False):
+                self._bubble("recording")
+
+    def _window_fired(self):
+        if self._gesture_state == "WAIT":
+            self._window_timer = None
+            self._gesture_state = "IDLE"
+            if self._session is not None:
+                self._session.discard()

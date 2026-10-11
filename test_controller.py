@@ -1,32 +1,74 @@
 # Tests for the dictation controller module (controller).
 #
 # The control loop — hotkey state between events, busy/paused rules, the
-# gesture→session→bubble framing and swallow/ignore decisions — lives behind
-# one small interface with injected adapters, so the Win32 hook adapter no
-# longer needs module-global surgery to be tested. All tests feed synthetic key
+# gesture timing, session lifecycle and bubble framing — lives behind one
+# small interface with injected adapters. All tests feed synthetic key
 # events through the controller with fakes; no Win32, no files, no globals.
 import copy
 import unittest
 
-import hotkey_decision
 import settings as settings_mod
-from controller import DictationController
+from controller import (
+    BUSY_NOTIFY,
+    DOUBLE_CLICK_WINDOW_S,
+    HOLD_THRESHOLD_S,
+    DictationController,
+)
 
 VK_CONTROL = 0x11
 VK_LWIN = 0x5B
+VK_MENU = 0x12
+VK_SHIFT = 0x10
 VK_F = 0x46
 
 
-class FakeGesture:
+class FakeClock:
     def __init__(self):
-        self.downs = 0
-        self.ups = 0
+        self.t = 0.0
 
-    def press_down(self):
-        self.downs += 1
+    def now(self):
+        return self.t
 
-    def press_up(self):
-        self.ups += 1
+    def advance(self, dt):
+        self.t += dt
+
+
+class FakeScheduler:
+    """Timers are recorded and fired deterministically."""
+
+    def __init__(self):
+        self._seq = 0
+        self.pending = []
+
+    def schedule(self, delay, fn):
+        self._seq += 1
+        self.pending.append((self._seq, delay, fn))
+        return self._seq
+
+    def cancel(self, handle):
+        self.pending = [p for p in self.pending if p[0] != handle]
+
+    def fire(self, handle=None):
+        if handle is None:
+            if self.pending:
+                return self._fire(self.pending[0][0])
+            return None
+        return self._fire(handle)
+
+    def fire_all(self):
+        fired = 0
+        while self.pending:
+            self._fire(self.pending[0][0])
+            fired += 1
+        return fired
+
+    def _fire(self, handle):
+        for i, p in enumerate(self.pending):
+            if p[0] == handle:
+                self.pending.pop(i)
+                p[2]()
+                return handle
+        return None
 
 
 class FakeSession:
@@ -34,6 +76,7 @@ class FakeSession:
         self.busy = False
         self.recording = False
         self.started = 0
+        self.stops = 0
         self.discards = 0
         self._start_ok = True
 
@@ -42,6 +85,10 @@ class FakeSession:
         if self._start_ok:
             self.recording = True
         return self._start_ok
+
+    def stop_and_deliver(self):
+        self.stops += 1
+        self.recording = False
 
     def discard(self):
         self.discards += 1
@@ -54,72 +101,84 @@ def default_cfg():
 
 class ControllerTestBase(unittest.TestCase):
     def setUp(self):
-        self.gesture = FakeGesture()
         self.session = FakeSession()
-        cfg = default_cfg()
+        self.cfg = default_cfg()
         self.notified = []
         self.bubbles = []
         self.logged = []
+        self.clock = FakeClock()
+        self.scheduler = FakeScheduler()
+
         self.controller = DictationController(
             session=self.session,
-            gesture=self.gesture,
-            settings_getter=lambda: cfg,
+            settings_getter=lambda: self.cfg,
             notify=lambda msg, **kw: self.notified.append(msg),
             bubble=lambda mode, **kw: self.bubbles.append(mode),
             log=lambda msg: self.logged.append(msg),
+            schedule=self.scheduler.schedule,
+            cancel=self.scheduler.cancel,
+            now=self.clock.now,
         )
 
 
-class HotkeyControlLoopTest(ControllerTestBase):
-    def test_full_chord_dispatches_press_down_and_swallows(self):
+class ChordMatchingTest(ControllerTestBase):
+    def test_full_chord_down_swallows_and_starts_session(self):
         self.assertFalse(self.controller.handle_event("down", VK_CONTROL))
         self.assertTrue(self.controller.handle_event("down", VK_LWIN))
-        self.assertEqual(self.gesture.downs, 1)
+        self.assertEqual(self.session.started, 1)
         self.assertEqual(self.notified, [])
 
-    def test_base_release_dispatches_press_up_not_swallowed(self):
-        self.controller.handle_event("down", VK_LWIN)
-        self.assertFalse(self.controller.handle_event("up", VK_LWIN))
-        self.assertEqual(self.gesture.ups, 1)
-
-    def test_busy_swallow_notifies_and_never_gestures(self):
-        self.session.busy = True
-        self.controller.handle_event("down", VK_CONTROL)
-        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
-        self.assertEqual(self.gesture.downs, 0)
-        self.assertEqual(self.notified, [hotkey_decision.BUSY_NOTIFY])
-
-    def test_paused_mutes_without_gesture_or_notification(self):
-        self.controller.toggle_pause()
+    def test_partial_chord_does_not_swallow_or_start(self):
         self.assertFalse(self.controller.handle_event("down", VK_LWIN))
-        self.assertEqual(self.gesture.downs, 0)
-        self.assertEqual(self.notified, [])
-
-    def test_partial_chord_does_not_swallow(self):
-        self.assertFalse(self.controller.handle_event("down", VK_LWIN))
-        self.assertEqual(self.gesture.downs, 0)
+        self.assertEqual(self.session.started, 0)
 
     def test_modifier_state_persists_between_events(self):
         self.controller.handle_event("down", VK_CONTROL)
         self.assertFalse(self.controller.handle_event("down", VK_F))
-        # the ctrl flag is still held: the chord fires on the base key
+        # Ctrl is still held; base key matches chord
         self.assertTrue(self.controller.handle_event("down", VK_LWIN))
-        self.assertEqual(self.gesture.downs, 1)
-        self.controller.handle_event("up", VK_CONTROL)
-        self.controller.handle_event("up", VK_LWIN)
+        self.assertEqual(self.session.started, 1)
 
     def test_non_matching_base_key_never_triggers(self):
         self.controller.handle_event("down", VK_CONTROL)
         self.assertFalse(self.controller.handle_event("down", VK_F))
-        self.assertEqual(self.gesture.downs, 0)
+        self.assertEqual(self.session.started, 0)
 
     def test_right_ctrl_counts_as_the_ctrl_modifier(self):
         self.controller.handle_event("down", 0xA2)  # VK_RCONTROL
         self.assertTrue(self.controller.handle_event("down", VK_LWIN))
-        self.assertEqual(self.gesture.downs, 1)
+        self.assertEqual(self.session.started, 1)
+
+    def test_alt_and_shift_modifiers_tracked(self):
+        self.assertFalse(self.controller.handle_event("down", VK_MENU))
+        self.assertFalse(self.controller.handle_event("down", VK_SHIFT))
+        # Extra modifiers held -> Ctrl+Win should not match
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertFalse(self.controller.handle_event("down", VK_LWIN))
+
+    def test_custom_hotkey_configuration(self):
+        self.cfg["hotkey"]["vk"] = VK_F
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertFalse(self.controller.handle_event("down", VK_LWIN))
+        self.assertTrue(self.controller.handle_event("down", VK_F))
+        self.assertEqual(self.session.started, 1)
 
 
-class PauseToggleTest(ControllerTestBase):
+class BusyAndPauseGuardTest(ControllerTestBase):
+    def test_busy_swallows_down_and_notifies_without_starting(self):
+        self.session.busy = True
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
+        self.assertEqual(self.session.started, 0)
+        self.assertEqual(self.notified, [BUSY_NOTIFY])
+
+    def test_paused_mutes_without_starting_or_notifying(self):
+        self.controller.toggle_pause()
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertFalse(self.controller.handle_event("down", VK_LWIN))
+        self.assertEqual(self.session.started, 0)
+        self.assertEqual(self.notified, [])
+
     def test_toggle_pause_flips_and_reports(self):
         self.assertFalse(self.controller.paused)
         self.assertTrue(self.controller.toggle_pause())
@@ -127,31 +186,85 @@ class PauseToggleTest(ControllerTestBase):
         self.assertFalse(self.controller.toggle_pause())
         self.assertFalse(self.controller.paused)
 
-    def test_hotkey_allowed_mirrors_pause_norm(self):
-        self.assertFalse(self.controller.paused)
-        self.assertTrue(not self.controller.paused)
 
-
-class LockedModeTest(ControllerTestBase):
-    def test_double_tap_discards_then_locks(self):
-        self.session._start_ok = True
-        self.controller.enter_locked()
-        self.assertEqual(self.session.discards, 1)
+class GestureTimingTest(ControllerTestBase):
+    def test_hold_to_talk_workflow(self):
+        # Hold Ctrl+Win down
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
         self.assertEqual(self.session.started, 1)
-        self.assertEqual(self.bubbles, ["locked"])
 
-    def test_locked_start_failure_does_not_bubble(self):
-        self.session._start_ok = False
-        self.controller.enter_locked()
+        # Time advances beyond hold threshold (0.3s)
+        self.clock.advance(0.35)
+
+        # Release base key -> triggers stop_and_deliver
+        self.assertFalse(self.controller.handle_event("up", VK_LWIN))
+        self.assertEqual(self.session.stops, 1)
+        self.assertEqual(self.session.discards, 0)
+
+    def test_hold_timer_bubbles_recording_hint(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+
+        # Hold timer fires while still pressed
+        self.scheduler.fire_all()
+        self.assertIn("recording", self.bubbles)
+
+    def test_short_tap_alone_discards_after_window(self):
+        # Quick tap (< 0.3s)
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+        self.clock.advance(0.1)
+        self.controller.handle_event("up", VK_LWIN)
+
+        # Not delivered yet, waiting for possible second tap
+        self.assertEqual(self.session.stops, 0)
+        self.assertEqual(self.session.discards, 0)
+
+        # Window expires (0.45s)
+        self.scheduler.fire_all()
         self.assertEqual(self.session.discards, 1)
+        self.assertEqual(self.session.stops, 0)
+
+    def test_double_tap_enters_locked_mode(self):
+        self.controller.handle_event("down", VK_CONTROL)
+
+        # Tap 1
+        self.controller.handle_event("down", VK_LWIN)
+        self.clock.advance(0.1)
+        self.controller.handle_event("up", VK_LWIN)
+
+        # Tap 2 inside window (< 0.45s)
+        self.clock.advance(0.15)
+        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
+
+        # First tap discarded, new locked session started
+        self.assertEqual(self.session.discards, 1)
+        self.assertEqual(self.session.started, 2)
+        self.assertIn("locked", self.bubbles)
+
+        # Releasing Tap 2 does not stop locked session
+        self.controller.handle_event("up", VK_LWIN)
+        self.assertEqual(self.session.stops, 0)
+
+        # Tap 3 stops locked recording and delivers
+        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
+        self.assertEqual(self.session.stops, 1)
+
+    def test_key_repeat_ignored_while_held(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
         self.assertEqual(self.session.started, 1)
-        self.assertEqual(self.bubbles, [])
 
-    def test_enter_locked_mirrors_former_wiring(self):
-        """The GestureDetector's on_double_tap used _enter_locked directly;
-        the controller owns the same behaviour behind the seam."""
-        self.controller.enter_locked()
-        self.assertEqual(self.session.discards, 1)
+        # OS key repeat
+        self.controller.handle_event("down", VK_LWIN)
+        self.assertEqual(self.session.started, 1)
+
+    def test_base_release_asymmetry(self):
+        # Base key up without prior down matches hook contract
+        self.assertFalse(self.controller.handle_event("up", VK_LWIN))
+        # Non-base key up is ignored
+        self.assertFalse(self.controller.handle_event("up", VK_CONTROL))
 
 
 if __name__ == "__main__":
