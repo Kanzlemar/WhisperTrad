@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import model_resolution as _mr  # noqa: E402
 import settings as _s  # noqa: E402
 from audio_io import Recorder  # noqa: E402
 from transcriber import Transcriber  # noqa: E402
@@ -29,7 +30,7 @@ class WhisperTranscriber:
         cfg = copy.deepcopy(_s.DEFAULTS)
         cfg["model"]["device"] = device
         cfg["model"]["compute_type"] = compute_type
-        if preset and preset in _s.PRESETS:
+        if preset and preset in _mr.PRESETS:
             cfg["model"]["preset"] = preset
         elif backend == "funasr":
             cfg["model"]["preset"] = "sensevoice"
@@ -38,7 +39,7 @@ class WhisperTranscriber:
         else:
             cfg["model"]["preset"] = "whisper-small"
         self._cfg = cfg
-        self._transcriber = Transcriber(_s)
+        self._transcriber = Transcriber(_mr)
 
     def transcribe_file(self, wav_path, language=None):
         if language:
