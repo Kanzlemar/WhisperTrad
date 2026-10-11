@@ -1,6 +1,6 @@
 # Spec — Collapse Dictation Control Loop
 
-Status: in-progress
+Status: completed
 
 ## Problem Statement
 
