@@ -12,6 +12,7 @@
 # delegates here, so the import dependency points one way (no settings import).
 import os
 import sys
+from collections.abc import Mapping
 
 import paths
 
@@ -78,6 +79,33 @@ MODEL_DEFS = {
     "whisper-large-v3-turbo": {"engine": "whisper",
                                "label": "Whisper large-v3-turbo", "source": None},
 }
+
+
+class _PresetTable(Mapping):
+    """The named presets, a use-time view over MODEL_DEFS.
+
+    `engine`/`label`/`source` all come from MODEL_DEFS; CT2 checkpoint sources
+    resolve per access, so a changed layout (or a monkeypatched paths) needs
+    no re-import.
+    """
+
+    def __getitem__(self, preset):
+        if preset not in PRESET_IDS:
+            raise KeyError(preset)
+        return {"engine": engine_of(preset),
+                "source": preset_source(preset)}
+
+    def __iter__(self):
+        return iter(PRESET_IDS)
+
+    def __len__(self):
+        return len(PRESET_IDS)
+
+
+# The preset Mapping consumed by tools/tests/GUI; a view, not a second table.
+PRESETS = _PresetTable()
+
+PRESET_LABELS = {pid: MODEL_DEFS[pid]["label"] for pid in PRESET_OPTIONS}
 
 
 def preset_source(pid):
@@ -183,6 +211,53 @@ def label_of(preset, cfg=None):
         return preset[len(INSTALLED_PREFIX):]
     info = MODEL_DEFS.get(preset) if isinstance(preset, str) else None
     return info["label"] if info else preset
+
+
+def preset_label(preset, cfg=None):
+    """Friendly display name for a preset id (alias for label_of)."""
+    return label_of(preset, cfg)
+
+
+def preset_params(cfg):
+    """Return the (engine, source, device, compute_type) tuple for the preset.
+
+    `engine` is funasr / whisper / auto; `source` is a faster-whisper size
+    string, an absolute CTranslate2 path, or None for SenseVoice/auto.
+    """
+    engine, source = resolve(cfg)
+    device, compute_type = device_compute(cfg)
+    return engine, source, device, compute_type
+
+
+def has_local_model(cfg):
+    """True when at least one usable local checkpoint exists for this config.
+
+    A downloaded registry entry whose checkpoint dir is still on disk counts;
+    so does an HF-size preset (faster-whisper fetches it on demand). An empty
+    install with nothing usable is the fresh no-bundled-models state the
+    warmup/startup notice redirects to 模型管理.
+    """
+    model = cfg.get("model") if isinstance(cfg, dict) else None
+    preset = (model or {}).get("preset", DEFAULT_PRESET)
+    engine, source = resolve(cfg, preset)
+    if engine == "funasr":
+        if isinstance(source, str) and source and os.path.isdir(source):
+            return True
+        # sensevoice with no local snapshot: funasr would fetch from the
+        # network at first use — usable, but not a local checkpoint.
+        return False
+    if engine == "whisper":
+        if isinstance(source, str) and os.path.isabs(source):
+            return os.path.isdir(source)
+        return True  # an HF size string loads on demand
+    if engine == "auto":
+        # auto warms SenseVoice first and only routes English to whisper; with
+        # no local SenseVoice snapshot there is nothing to serve, so it must
+        # not claim a local model (the whisper leg would silently fetch
+        # `small` from the Hub instead).
+        return any(os.path.isdir(e.get("source_dir") or "")
+                   for e in _installed(cfg))
+    return False
 
 
 def preset_for_source(source):

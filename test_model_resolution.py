@@ -37,7 +37,7 @@ class OneIdSpaceTest(unittest.TestCase):
 
     def test_preset_view_is_a_subset_of_the_one_table(self):
         for pid in mr.PRESET_IDS:
-            self.assertEqual(settings_mod.PRESETS[pid]["engine"],
+            self.assertEqual(mr.PRESETS[pid]["engine"],
                              mr.MODEL_DEFS[pid]["engine"])
 
     def test_bundled_ids_are_empty_no_model_ships(self):
@@ -46,7 +46,7 @@ class OneIdSpaceTest(unittest.TestCase):
 
     def test_label_owner_is_the_one_table(self):
         expected = {pid: mr.MODEL_DEFS[pid]["label"] for pid in mr.PRESET_OPTIONS}
-        self.assertEqual(dict(settings_mod.PRESET_LABELS), expected)
+        self.assertEqual(dict(mr.PRESET_LABELS), expected)
 
 
 class ResolveTest(unittest.TestCase):
@@ -262,21 +262,17 @@ class EngineOfTest(unittest.TestCase):
                                        _cfg(installed=installed)))
 
 
-class SettingsDelegationTest(unittest.TestCase):
-    def test_settings_preset_params_matches_resolve(self):
+class ModelResolutionPresetParamsTest(unittest.TestCase):
+    def test_preset_params_matches_resolve(self):
         for preset in ("sensevoice", "whisper-turbo", "whisper-large-v2-cantonese"):
             cfg = _cfg(preset)
-            engine, source, _, _ = settings_mod.preset_params(cfg)
+            engine, source, _, _ = mr.preset_params(cfg)
             self.assertEqual((engine, source), mr.resolve(cfg, preset))
 
-    def test_settings_preset_label_delegates(self):
+    def test_preset_label_aliases_label_of(self):
         for preset in ("sensevoice", "whisper-turbo", "nope"):
-            self.assertEqual(settings_mod.preset_label(preset),
+            self.assertEqual(mr.preset_label(preset),
                              mr.label_of(preset))
-
-    def test_settings_backend_label_delegates(self):
-        cfg = _cfg("whisper-turbo")
-        self.assertEqual(settings_mod.backend_label(cfg), mr.backend_label(cfg))
 
 
 if __name__ == "__main__":
