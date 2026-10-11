@@ -314,13 +314,15 @@ def get_settings(cfg_path):
     return load_settings(cfg_path)
 
 
+import converter
+
+
 def should_convert(cfg, language):
-    """Whether transcribed text for `language` should pass through the trad converter."""
-    if not cfg["convert_to_traditional"]:
-        return False
-    if not bool(language):
-        return False
-    return language.startswith("zh") or language.startswith("yue")
+    """Whether transcribed text for `language` should pass through the trad converter.
+
+    Delegates to converter.should_convert (single owner of text shaping policy).
+    """
+    return converter.should_convert(cfg, language)
 
 
 def delivery_mode(cfg):

@@ -13,7 +13,7 @@ import threading
 
 class Session:
     def __init__(self, recorder, transcriber, converter, deliver, settings_getter,
-                 recording_params, should_convert, delivery_mode,
+                 recording_params, should_convert=None, delivery_mode=None,
                  log=None, bubble=None, hide_bubble=None, wav_scratch="",
                  run_in_background=None):
         self._recorder = recorder
@@ -23,7 +23,7 @@ class Session:
         self._get_settings = settings_getter
         self._recording_params = recording_params
         self._should_convert = should_convert
-        self._delivery_mode = delivery_mode
+        self._delivery_mode = delivery_mode or (lambda cfg: "paste")
         self._log = log or (lambda msg: None)
         self._bubble = bubble or (lambda mode, text="", hold_s=0: None)
         self._hide_bubble = hide_bubble or (lambda: None)
@@ -97,7 +97,11 @@ class Session:
                     self._bubble("error", hold_s=2.5)
                     return
                 text = transcript.text
-                if self._should_convert(cfg, transcript.language or ""):
+                if hasattr(self._converter, "shape"):
+                    text = self._converter.shape(text, transcript.language or "", cfg)
+                    if text != transcript.text:
+                        self._log("converted=[" + text + "]")
+                elif self._should_convert and self._should_convert(cfg, transcript.language or ""):
                     text = self._converter.convert(text)
                     self._log("converted=[" + text + "]")
                 used = self._deliver(text, self._delivery_mode(cfg))
