@@ -349,21 +349,21 @@ class SaveWavTest(unittest.TestCase):
 
 
 class GetAudioTest(unittest.TestCase):
-    def test_get_audio_returns_none_when_no_audio(self):
+    def test_get_audio_returns_empty_array_when_no_audio(self):
         r = audio_io.Recorder()
-        self.assertIsNone(r.get_audio())
+        audio = r.get_audio()
+        self.assertIsInstance(audio, np.ndarray)
+        self.assertEqual(len(audio), 0)
 
-    def test_get_audio_returns_concatenated_float32_array(self):
+    def test_get_audio_returns_concatenated_float32_array_clipped(self):
         r = audio_io.Recorder()
-        c1 = np.array([0.1, 0.2], dtype=np.float32)
-        c2 = np.array([0.3, 0.4], dtype=np.float32)
+        c1 = np.array([0.1, 1.5], dtype=np.float32)
+        c2 = np.array([-2.0, 0.4], dtype=np.float32)
         r._chunks = [c1, c2]
         audio = r.get_audio()
         self.assertIsInstance(audio, np.ndarray)
         self.assertEqual(audio.dtype, np.float32)
-        self.assertEqual(audio.tolist(), [0.10000000149011612, 0.20000000298023224,
-                                          0.30000001192092896, 0.4000000059604645])
-
+        np.testing.assert_allclose(audio, [0.1, 1.0, -1.0, 0.4], atol=1e-5)
 
 
 class RecorderStartContractTest(unittest.TestCase):

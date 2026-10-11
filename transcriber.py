@@ -234,7 +234,6 @@ class Transcriber:
                       + str(e))
             return self._transcribe_funasr(audio, cfg)
 
-
     def warmup(self, cfg):
         """Preload the active preset's model(s) so the first dictation skips
         the cold-load cost. Runs synchronously; callers decide the thread."""

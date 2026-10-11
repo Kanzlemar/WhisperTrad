@@ -95,6 +95,18 @@ class PasteModeTest(unittest.TestCase):
         d.deliver("text", "paste")
         self.assertEqual(em.scheduled_restores, [])
 
+    def test_paste_mode_does_not_restore_if_clipboard_was_empty_string(self):
+        em = FakeEmitters()
+        em.current_clipboard = ""
+        d = Delivery(set_clipboard=em.set_clipboard,
+                     send_ctrl_v=em.send_ctrl_v,
+                     get_clipboard=em.get_clipboard,
+                     schedule_restore=em.schedule_restore,
+                     restore_clipboard=True)
+        d.deliver("text", "paste")
+        self.assertEqual(em.scheduled_restores, [])
+
+
     def test_paste_mode_does_not_restore_when_restore_disabled(self):
         em = FakeEmitters()
         em.current_clipboard = "existing text"
@@ -156,7 +168,6 @@ class TypeModeTest(unittest.TestCase):
             self.assertTrue(0 <= u <= 0xFFFF)
 
     def test_default_send_unicode_with_emoji_does_not_overflow(self):
-        from delivery import Delivery
         captured_inputs = []
         def fake_send_input(n, arr, cb):
             for i in range(n):

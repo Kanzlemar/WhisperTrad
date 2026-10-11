@@ -113,17 +113,17 @@ class Delivery:
             text = text.replace("\r", "").replace("\n", "")
             self._send_unicode(text)
             return "type"
-        old = None
+        prior_text = None
         if self._restore_clipboard:
             try:
-                old = self._get_clipboard()
+                prior_text = self._get_clipboard()
             except Exception as e:
                 self._log("clipboard get failed: " + repr(e))
         if not self._set_clipboard(text):
             self._log("clipboard set failed")
         self._send_ctrl_v()
-        if old is not None:
-            self._schedule_restore(old)
+        if prior_text:
+            self._schedule_restore(prior_text)
         return "paste"
 
     # ---- default adapters (real win32) ----
@@ -149,7 +149,7 @@ class Delivery:
     def _default_schedule_restore(self, text):
         def worker():
             try:
-                time.sleep(self._restore_delay_s)
+                self._sleep(self._restore_delay_s)
                 self._set_clipboard(text)
                 self._log("clipboard restored")
             except Exception as e:
