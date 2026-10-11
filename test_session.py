@@ -212,6 +212,25 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(r.converter.calls, ["简体"])
         self.assertEqual(r.deliver.calls, [("conv:简体", "paste")])
 
+    def test_shaper_interface_called_directly(self):
+        class FakeShaper:
+            def __init__(self):
+                self.calls = []
+
+            def shape(self, text, language, cfg):
+                self.calls.append((text, language, cfg))
+                return "shaped:" + text
+
+        shaper = FakeShaper()
+        t = Transcript("简体", "zh", "SenseVoice")
+        r = Rig(transcriber=FakeTranscriber(transcript=t), converter=shaper)
+        r.session.start()
+        r.session.stop_and_deliver()
+        self.assertEqual(len(shaper.calls), 1)
+        self.assertEqual(shaper.calls[0][0], "简体")
+        self.assertEqual(shaper.calls[0][1], "zh")
+        self.assertEqual(r.deliver.calls, [("shaped:简体", "paste")])
+
     def test_convert_policy_false_skips_converter(self):
         """The injected should_convert decides the route, not the language."""
         t = Transcript("简体", "zh", "SenseVoice")

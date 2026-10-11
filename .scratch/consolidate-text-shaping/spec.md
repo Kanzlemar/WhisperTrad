@@ -1,6 +1,6 @@
 # Spec — Consolidate Text Shaping Behind One Seam
 
-Status: in-progress
+Status: completed
 
 ## Problem Statement
 

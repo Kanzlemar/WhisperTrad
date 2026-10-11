@@ -105,3 +105,7 @@ Terms used across the WhisperTrad docs and design notes.
   rendered at the screen bottom via a Win32 layered window (`WS_EX_LAYERED`),
   per-pixel alpha blending (`UpdateLayeredWindow`), 32bpp premultiplied BGRA DIB
   rasterization, and thread-safe snapshot rendering (`_BubbleSnap`).
+- **Text shaping (`converter.py`)**: the unified text post-processing seam
+  encapsulating language gating (`should_convert`), OpenCC `s2hk` conversion,
+  and Cantonese colloquial phrase corrections (`POST_FIX`) behind a single
+  `shape(text, language, cfg)` interface.
