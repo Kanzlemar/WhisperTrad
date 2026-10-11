@@ -13,10 +13,19 @@ class FakeEmitters:
         self.ctrl_v = 0
         self.unicode = []
         self.logs = []
+        self.current_clipboard = None
+        self.scheduled_restores = []
+
+    def get_clipboard(self):
+        return self.current_clipboard
 
     def set_clipboard(self, text):
         self.clipboard.append(text)
+        self.current_clipboard = text
         return self.clipboard_result
+
+    def schedule_restore(self, text):
+        self.scheduled_restores.append(text)
 
     def send_ctrl_v(self):
         self.ctrl_v += 1
@@ -60,6 +69,57 @@ class PasteModeTest(unittest.TestCase):
         self.assertEqual(used, "paste")
         self.assertEqual(em.ctrl_v, 1)
         self.assertEqual(em.logs, ["clipboard set failed"])
+
+    def test_paste_mode_snapshots_and_schedules_clipboard_restore(self):
+        em = FakeEmitters()
+        em.current_clipboard = "previously copied password"
+        d = Delivery(set_clipboard=em.set_clipboard,
+                     send_ctrl_v=em.send_ctrl_v,
+                     get_clipboard=em.get_clipboard,
+                     schedule_restore=em.schedule_restore,
+                     restore_clipboard=True)
+        used = d.deliver("new dictated text", "paste")
+        self.assertEqual(used, "paste")
+        self.assertEqual(em.clipboard, ["new dictated text"])
+        self.assertEqual(em.ctrl_v, 1)
+        self.assertEqual(em.scheduled_restores, ["previously copied password"])
+
+    def test_paste_mode_does_not_restore_if_clipboard_was_empty(self):
+        em = FakeEmitters()
+        em.current_clipboard = None
+        d = Delivery(set_clipboard=em.set_clipboard,
+                     send_ctrl_v=em.send_ctrl_v,
+                     get_clipboard=em.get_clipboard,
+                     schedule_restore=em.schedule_restore,
+                     restore_clipboard=True)
+        d.deliver("text", "paste")
+        self.assertEqual(em.scheduled_restores, [])
+
+    def test_paste_mode_does_not_restore_when_restore_disabled(self):
+        em = FakeEmitters()
+        em.current_clipboard = "existing text"
+        d = Delivery(set_clipboard=em.set_clipboard,
+                     send_ctrl_v=em.send_ctrl_v,
+                     get_clipboard=em.get_clipboard,
+                     schedule_restore=em.schedule_restore,
+                     restore_clipboard=False)
+        d.deliver("text", "paste")
+        self.assertEqual(em.scheduled_restores, [])
+
+    def test_paste_mode_clipboard_get_exception_does_not_crash(self):
+        em = FakeEmitters()
+        def faulty_get():
+            raise RuntimeError("Clipboard locked by another app")
+        d = Delivery(set_clipboard=em.set_clipboard,
+                     send_ctrl_v=em.send_ctrl_v,
+                     get_clipboard=faulty_get,
+                     schedule_restore=em.schedule_restore,
+                     restore_clipboard=True,
+                     log=em.log)
+        used = d.deliver("text", "paste")
+        self.assertEqual(used, "paste")
+        self.assertEqual(em.ctrl_v, 1)
+        self.assertTrue(any("clipboard get failed" in msg for msg in em.logs))
 
 
 class TypeModeTest(unittest.TestCase):

@@ -7,6 +7,7 @@
 # the choice/ordering logic is unit-testable without a real desktop.
 import ctypes
 import ctypes.wintypes as wt
+import threading
 import time
 
 CF_UNICODETEXT = 13
@@ -51,6 +52,8 @@ USER32.OpenClipboard.restype = wt.BOOL
 USER32.OpenClipboard.argtypes = [wt.HWND]
 USER32.EmptyClipboard.restype = wt.BOOL
 USER32.CloseClipboard.restype = wt.BOOL
+USER32.GetClipboardData.restype = wt.HANDLE
+USER32.GetClipboardData.argtypes = [wt.UINT]
 USER32.SetClipboardData.restype = wt.HANDLE
 USER32.SetClipboardData.argtypes = [wt.UINT, wt.HGLOBAL]
 KERNEL32.GlobalAlloc.restype = wt.HGLOBAL
@@ -70,10 +73,16 @@ class Delivery:
     """
 
     def __init__(self, set_clipboard=None, send_ctrl_v=None, send_unicode=None,
+                 get_clipboard=None, schedule_restore=None,
+                 restore_clipboard=True, restore_delay_s=0.15,
                  log=None):
         self._set_clipboard = set_clipboard or self._default_clipboard
         self._send_ctrl_v = send_ctrl_v or self._default_send_ctrl_v
         self._send_unicode = send_unicode or self._default_send_unicode
+        self._get_clipboard = get_clipboard or self._default_get_clipboard
+        self._schedule_restore = schedule_restore or self._default_schedule_restore
+        self._restore_clipboard = restore_clipboard
+        self._restore_delay_s = restore_delay_s
         self._log = log or (lambda msg: None)
 
     # ---- public interface ----
@@ -87,12 +96,51 @@ class Delivery:
             text = text.replace("\r", "").replace("\n", "")
             self._send_unicode(text)
             return "type"
+        old = None
+        if self._restore_clipboard:
+            try:
+                old = self._get_clipboard()
+            except Exception as e:
+                self._log("clipboard get failed: " + repr(e))
         if not self._set_clipboard(text):
             self._log("clipboard set failed")
         self._send_ctrl_v()
+        if old is not None:
+            self._schedule_restore(old)
         return "paste"
 
     # ---- default adapters (real win32) ----
+    def _default_get_clipboard(self):
+        if not USER32.OpenClipboard(None):
+            return None
+        try:
+            hmem = USER32.GetClipboardData(CF_UNICODETEXT)
+            if not hmem:
+                return None
+            mem = KERNEL32.GlobalLock(hmem)
+            if not mem:
+                return None
+            try:
+                return ctypes.wstring_at(mem)
+            finally:
+                KERNEL32.GlobalUnlock(hmem)
+        except Exception:
+            return None
+        finally:
+            USER32.CloseClipboard()
+
+    def _default_schedule_restore(self, text):
+        def worker():
+            try:
+                time.sleep(self._restore_delay_s)
+                self._set_clipboard(text)
+                self._log("clipboard restored")
+            except Exception as e:
+                self._log("clipboard restore failed: " + repr(e))
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
     def _default_clipboard(self, text):
         if not USER32.OpenClipboard(None):
             return False
