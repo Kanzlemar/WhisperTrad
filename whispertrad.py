@@ -378,6 +378,31 @@ def _settings_gui_boot():
             _log_win = None
 
 
+def diagnose_mic():
+    """Tray action: time one open per host API entry for the configured mic.
+
+    Runs off the tray thread because it opens real device streams, and it is a
+    one-shot action rather than part of dictation: the answer goes to the log
+    in full detail and to the bubble as one comparison line.
+    """
+    def worker():
+        try:
+            rec = current_settings().get("recording", {})
+            enum_ms, rows = audio_io.diagnose_open_times(
+                rec.get("device", "default"), rec.get("sample_rate", 16000))
+            for row in rows:
+                log("MIC DIAG %-16s index=%d rate=%d %.0fms%s" % (
+                    row["hostapi"], row["index"], row["rate"],
+                    row["ms"] or 0.0,
+                    "" if row["error"] is None else " error=" + row["error"]))
+            notify(audio_io.format_diagnosis(enum_ms, rows), hold_s=8)
+        except Exception as e:
+            log("mic diagnosis failed: " + repr(e))
+            notify("咪高峰診斷失敗", hold_s=4)
+
+    threading.Thread(target=worker, daemon=True, name="mic-diagnosis").start()
+
+
 def _start_tray():
     """Optional pystray tray icon: 設定 / 暫停錄音 / 開啟 Debug Log / 退出.
 
@@ -407,6 +432,7 @@ def _start_tray():
                 checked=lambda item: _controller is not None and _controller.paused,
             ),
             pystray.MenuItem("開啟 Debug Log", lambda: open_log_viewer()),
+            pystray.MenuItem("咪高峰診斷", lambda: diagnose_mic()),
             pystray.MenuItem("退出", lambda: quit_app()),
         )
         icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "

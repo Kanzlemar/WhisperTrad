@@ -401,5 +401,74 @@ class RecorderStartContractTest(unittest.TestCase):
             self.assertEqual(kwargs["samplerate"], 16000)
 
 
+class DiagnoseOpenTimesTest(unittest.TestCase):
+    """Ticket 01: the one-shot tray diagnostic must cover every host API.
+
+    Dictation only ever opens the WASAPI variant, so the diagnostic answers a
+    different question: does *any* host API open this mic quickly after idle?
+    """
+
+    DEVICES = [
+        {"name": "Mic (Webcam)", "hostapi": 0, "max_input_channels": 1,
+         "default_samplerate": 48000},
+        {"name": "Speakers", "hostapi": 0, "max_input_channels": 0,
+         "default_samplerate": 48000},
+        {"name": "Mic (Webcam)", "hostapi": 1, "max_input_channels": 1,
+         "default_samplerate": 44100},
+    ]
+    APIS = [{"name": "MME"}, {"name": "Windows WASAPI"}]
+
+    def _run(self, open_stream):
+        return audio_io.diagnose_open_times(
+            "Mic", 16000,
+            query_devices=lambda: self.DEVICES,
+            query_hostapis=lambda: self.APIS,
+            open_stream=open_stream)
+
+    def test_covers_every_matching_entry_and_names_the_host_api(self):
+        seen = []
+
+        def open_stream(index, rate):
+            seen.append((index, rate))
+            return mock.Mock()
+
+        _, rows = self._run(open_stream)
+        self.assertEqual(seen, [(0, 48000), (2, 44100)])
+        self.assertEqual([r["hostapi"] for r in rows], ["MME",
+                                                        "Windows WASAPI"])
+        self.assertEqual([r["rate"] for r in rows], [48000, 44100])
+
+    def test_records_open_cost_per_entry(self):
+        def open_stream(index, rate):
+            if index == 0:
+                import time
+                time.sleep(0.05)
+            return mock.Mock()
+
+        _, rows = self._run(open_stream)
+        self.assertGreaterEqual(rows[0]["ms"], 40.0)
+        self.assertLess(rows[1]["ms"], 40.0)
+
+    def test_failed_open_is_reported_not_raised(self):
+        def open_stream(index, rate):
+            raise Exception("invalid rate")
+
+        _, rows = self._run(open_stream)
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn("invalid rate", row["error"])
+            self.assertIsNotNone(row["ms"])
+
+    def test_output_only_devices_are_skipped(self):
+        _, rows = self._run(lambda index, rate: mock.Mock())
+        self.assertNotIn(1, [r["index"] for r in rows])
+
+    def test_format_names_the_fastest_entry(self):
+        _, rows = self._run(lambda index, rate: mock.Mock())
+        text = audio_io.format_diagnosis(12.3, rows)
+        self.assertIn("enum=", text)
+        self.assertIn("WASAPI", text)
+
+
 if __name__ == "__main__":
     unittest.main()

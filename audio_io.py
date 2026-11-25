@@ -6,6 +6,7 @@
 # resample ladder (``open_capture`` — used by the recorder and the GUI mic
 # test alike), and the recorder.
 import threading
+import time
 import wave
 
 import numpy as np
@@ -116,6 +117,74 @@ def open_capture(device, sample_rate, open_stream=None, query_devices=None,
         stream = open_stream(None, sample_rate)
         timing.mark("open_default")
         return stream, sample_rate
+
+
+def diagnose_open_times(device, sample_rate=16000, query_devices=None,
+                        query_hostapis=None, open_stream=None):
+    """Time one open per candidate entry of ``device``, across every host API.
+
+    Dictation opens only the WASAPI variant (``resolve_device``'s rule), so a
+    one-shot diagnostic has to answer a different question: does *any* host
+    API open this mic quickly once it has gone idle? Returns
+    ``(enumeration_ms, rows)`` where each row is
+    ``{index, name, hostapi, rate, ms, error}``; a failed open is reported in
+    ``error`` rather than raised, because the whole point is the comparison.
+    """
+    if query_devices is None:
+        import sounddevice as sd
+        query_devices = sd.query_devices
+        query_hostapis = sd.query_hostapis
+    if open_stream is None:
+        def open_stream(index, rate):
+            import sounddevice as sd
+            return sd.InputStream(device=index, samplerate=rate,
+                                  channels=1, dtype="float32")
+
+    t0 = time.perf_counter()
+    devices = query_devices()
+    enum_ms = (time.perf_counter() - t0) * 1000.0
+    try:
+        hostapis = query_hostapis() or []
+    except Exception:
+        hostapis = []
+
+    norm = str(device or "").lower()
+    candidates = [i for i, d in enumerate(devices)
+                  if d.get("max_input_channels", 0) > 0
+                  and (not norm or norm == "default"
+                       or norm in str(d.get("name", "")).lower())]
+
+    rows = []
+    for i in candidates:
+        d = devices[i]
+        api = d.get("hostapi", -1)
+        rate = int(d.get("default_samplerate") or sample_rate)
+        row = {"index": i, "name": d.get("name", ""),
+               "hostapi": hostapis[api]["name"] if 0 <= api < len(hostapis) else "?",
+               "rate": rate, "ms": None, "error": None}
+        t0 = time.perf_counter()
+        try:
+            stream = open_stream(i, rate)
+            row["ms"] = (time.perf_counter() - t0) * 1000.0
+            try:
+                stream.close()
+            except Exception:
+                pass
+        except Exception as e:  # noqa: BLE001 - a failed probe is the data
+            row["ms"] = (time.perf_counter() - t0) * 1000.0
+            row["error"] = repr(e)
+        rows.append(row)
+    return enum_ms, rows
+
+
+def format_diagnosis(enum_ms, rows):
+    """One short line for the bubble: enumeration cost plus each entry's open."""
+    parts = ["enum=%.0fms" % enum_ms]
+    for row in rows:
+        parts.append("%s@%d=%s" % (
+            row["hostapi"], row["rate"],
+            "%.0fms" % row["ms"] if row["error"] is None else "FAIL"))
+    return "MIC DIAG " + " ".join(parts)
 
 
 class Resampler:

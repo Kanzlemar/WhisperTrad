@@ -153,6 +153,53 @@ class LogRotationTest(unittest.TestCase):
         self.assertFalse(whispertrad.rotate_log(self.log_path, max_bytes=100))
 
 
+class MicDiagnosisTest(unittest.TestCase):
+    """Ticket 01: the tray diagnostic is a one-shot, off-thread measurement."""
+
+    def test_diagnosis_logs_every_row_and_notifies_once(self):
+        from unittest import mock
+        lines, notes = [], []
+        rows = [{"index": 0, "name": "Mic", "hostapi": "MME", "rate": 48000,
+                 "ms": 12.0, "error": None},
+                {"index": 2, "name": "Mic", "hostapi": "Windows WASAPI",
+                 "rate": 44100, "ms": 9.0, "error": None}]
+        with mock.patch.object(
+                whispertrad, "current_settings",
+                return_value={"recording": {"device": "Mic",
+                                            "sample_rate": 16000}}), \
+             mock.patch.object(whispertrad.audio_io, "diagnose_open_times",
+                               return_value=(3.0, rows)), \
+             mock.patch.object(whispertrad, "log", lines.append), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            whispertrad.diagnose_mic()
+            for _ in range(200):        # the worker is a real thread
+                if notes:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("MIC DIAG", notes[0])
+        logged = [line for line in lines if "MIC DIAG" in line]
+        self.assertEqual(len(logged), 2)
+        self.assertTrue(any("WASAPI" in line for line in logged))
+
+    def test_diagnosis_failure_is_visible_not_raised(self):
+        from unittest import mock
+        notes = []
+        with mock.patch.object(whispertrad, "current_settings",
+                               side_effect=RuntimeError("no store")), \
+             mock.patch.object(whispertrad, "log", lambda msg: None), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            whispertrad.diagnose_mic()
+            for _ in range(200):
+                if notes:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("診斷失敗", notes[0])
+
+
 class StartTrayMissingDepsTest(unittest.TestCase):
     """Regression: _start_tray() swallowed a missing pystray/PIL silently, so
     a launch under an interpreter without them (e.g. Python 3.14 instead of
