@@ -69,8 +69,9 @@ class LoggingSeamsTest(unittest.TestCase):
             whispertrad.log("diagnostic line")
         with open(log_path, "r", encoding="utf-8") as f:
             content = f.read()
-        # log() prefixes each line with an HH:MM:SS timestamp
-        self.assertRegex(content, r"^\d{2}:\d{2}:\d{2} diagnostic line\n$")
+        # log() prefixes each line with an HH:MM:SS.mmm timestamp: latency work
+        # needs sub-second resolution or a slow press is unmeasurable.
+        self.assertRegex(content, r"^\d{2}:\d{2}:\d{2}\.\d{3} diagnostic line\n$")
 
     def test_excepthooks_route_traceback_to_log(self):
         received = []
@@ -111,6 +112,45 @@ class LoggingSeamsTest(unittest.TestCase):
         finally:
             sys.excepthook = sys.__excepthook__
             threading.excepthook = threading.__excepthook__
+
+
+class LogRotationTest(unittest.TestCase):
+    """Ticket 01: the log must not grow across app versions forever."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.log_path = os.path.join(self._tmp.name, "app.log")
+
+    def _write(self, path, size):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("x" * size)
+
+    def test_undersized_log_is_left_alone(self):
+        self._write(self.log_path, 10)
+        self.assertFalse(whispertrad.rotate_log(self.log_path, max_bytes=100))
+        self.assertTrue(os.path.exists(self.log_path))
+        self.assertFalse(os.path.exists(self.log_path + ".1"))
+
+    def test_oversized_log_moves_to_one_previous_file(self):
+        self._write(self.log_path, 500)
+        self.assertTrue(whispertrad.rotate_log(self.log_path, max_bytes=100))
+        self.assertFalse(os.path.exists(self.log_path))
+        with open(self.log_path + ".1", "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.read()), 500)
+
+    def test_rotation_keeps_exactly_one_previous_file(self):
+        self._write(self.log_path + ".1", 7)
+        self._write(self.log_path, 500)
+        self.assertTrue(whispertrad.rotate_log(self.log_path, max_bytes=100))
+        with open(self.log_path + ".1", "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.read()), 500)  # replaced, not appended
+        self.assertEqual(
+            [n for n in os.listdir(self._tmp.name) if n.startswith("app.log")],
+            ["app.log.1"])
+
+    def test_missing_log_is_not_an_error(self):
+        self.assertFalse(whispertrad.rotate_log(self.log_path, max_bytes=100))
 
 
 class StartTrayMissingDepsTest(unittest.TestCase):
@@ -567,7 +607,7 @@ class TruthfulStartupStatusTest(unittest.TestCase):
                 whispertrad.paths, "build_stamp_file",
                 return_value=os.path.join(tmp.name, "build.json")):
             content = self.run_main_capture_log(tmp)
-        self.assertRegex(content, r"(?m)^..:..:.. dev run \(no build stamp\)$")
+        self.assertRegex(content, r"(?m)^..:..:..\.\d{3} dev run \(no build stamp\)$")
 
     def test_banner_includes_stamp_hash_and_date_when_present(self):
         import json as _json

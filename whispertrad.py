@@ -79,12 +79,42 @@ def current_settings():
     return settings_mod.get_settings(paths.settings_file())
 
 
+LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
 def log(msg):
+    """Append one timestamped line to app.log.
+
+    Milliseconds matter here: the whole point of the dictation-latency work is
+    a press that can take seconds, and a second-resolution stamp cannot tell a
+    300 ms open from a 10 s one.
+    """
     try:
+        now = time.time()
+        stamp = time.strftime("%H:%M:%S", time.localtime(now))
         with open(paths.log_path(), "a", encoding="utf-8") as f:
-            f.write(time.strftime("%H:%M:%S") + " " + msg + "\n")
+            f.write("%s.%03d %s\n" % (stamp, int(now * 1000) % 1000, msg))
     except Exception:
         pass
+
+
+def rotate_log(path, max_bytes=LOG_MAX_BYTES):
+    """Move an oversized log aside as ``<path>.1``; keep exactly one previous.
+
+    app.log is append-only across app versions, so without this a latency
+    report is buried among several builds' worth of lines. Returns True when a
+    rotation actually happened.
+    """
+    try:
+        if max_bytes <= 0 or os.path.getsize(path) < max_bytes:
+            return False
+    except OSError:
+        return False
+    try:
+        os.replace(path, path + ".1")  # replaces any older previous file
+        return True
+    except OSError:
+        return False
 
 
 def redirect_stdio(log_path):
@@ -430,6 +460,10 @@ def main():
     global _controller, _cfg_store
 
     _main_thread_id = KERNEL32.GetCurrentThreadId()
+
+    # Rotate before anything writes: a log spanning several app versions makes
+    # a latency report unreadable, and the diagnostic work depends on the log.
+    rotate_log(paths.log_path())
 
     # No console in a windowed build: send everything to app.log instead.
     out, err = redirect_stdio(paths.log_path())
