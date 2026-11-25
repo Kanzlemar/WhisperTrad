@@ -1,13 +1,15 @@
 # session.py - the record->deliver lifecycle behind a small interface.
 #
-# Gesture events drive it: ``start()`` on press, ``stop_and_deliver()`` at the
-# end of a hold (or a locked-mode stop), ``discard()`` for a stray tap. The
-# dependencies (recorder, transcriber, converter, deliver, notifier) arrive as
-# injected adapters so the orchestration is unit-testable; the settings
-# decisions it applies — the recording device/sample rate, whether to convert
-# to Traditional, and the delivery mode — arrive as injected policy callables
-# through the same seam. The tough global state it used to drag around now
-# concentrates here.
+# Gesture events drive it: ``start_async()`` on press (the mic opens off the
+# hook thread, so the session sits in ``opening`` until it lands),
+# ``stop_and_deliver()`` at the end of a hold (or a locked-mode stop),
+# ``stop_if_opening()`` for a release that arrives before the mic is ready,
+# and ``discard()`` for a stray tap. The dependencies (recorder, transcriber,
+# converter, deliver, notifier) arrive as injected adapters so the
+# orchestration is unit-testable; the settings decisions it applies — the
+# recording device/sample rate, whether to convert to Traditional, and the
+# delivery mode — arrive as injected policy callables through the same seam.
+# The tough global state it used to drag around now concentrates here.
 import threading
 
 import timing
@@ -43,6 +45,10 @@ class Session:
         self.state = IDLE
         self._state_lock = threading.Lock()
         self._open_token = 0
+        # Only one open may be in flight: a second one racing the first would
+        # share one Recorder, so the stale worker's cleanup could stop the
+        # stream a newer press just opened.
+        self._opening_in_flight = False
 
     @staticmethod
     def _default_background(fn):
@@ -51,6 +57,7 @@ class Session:
 
     def start(self):
         """Open the mic. Returns False (with an error bubble) on failure."""
+        press = timing.current()   # this press, not whatever replaced it
         if self.busy:
             return False
         cfg = self._get_settings()
@@ -61,7 +68,7 @@ class Session:
             self._log("RECORD START FAILED: " + repr(e))
             self._bubble("error", hold_s=2.5)
             timing.mark("start_failed")
-            timing.finish(self._log)
+            timing.finish(self._log, press)
             with self._state_lock:
                 self.state = IDLE
             return False
@@ -80,19 +87,19 @@ class Session:
         until a release cancels it — see ``stop_if_opening``).
         """
         with self._state_lock:
-            if self.busy or self.recording or self.state == OPENING:
+            if self.busy or self.recording or self._opening_in_flight:
                 return False
             self.state = OPENING
+            self._opening_in_flight = True
             self._open_token += 1
             token = self._open_token
 
         def worker():
             ok = self.start()
             with self._state_lock:
+                self._opening_in_flight = False
                 stale = token != self._open_token
-                if not stale and ok:
-                    pass   # start() already published RECORDING
-                elif not stale and not ok:
+                if stale or not ok:
                     self.state = IDLE
             if stale:
                 # a release overtook the open: keep no mic
@@ -102,8 +109,6 @@ class Session:
                     except Exception:
                         pass
                 self.recording = False
-                with self._state_lock:
-                    self.state = IDLE
                 return
             if ok and on_ready is not None:
                 on_ready()
@@ -133,6 +138,12 @@ class Session:
     def stop_and_deliver(self):
         """Stop, transcribe, convert, and deliver — one full dictation cycle."""
         if self.busy:
+            return
+        if self.state == OPENING:
+            # Nothing was captured yet, so there is nothing to deliver: cancel
+            # the press and say so rather than delivering an empty transcript
+            # and leaving the late open unowned (ADR-0007).
+            self.stop_if_opening()
             return
         self.recording = False
         self.busy = True

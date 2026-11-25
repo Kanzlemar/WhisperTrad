@@ -12,8 +12,8 @@ import timing  # noqa: E402
 
 class PressRecorderTest(unittest.TestCase):
     def setUp(self):
-        timing._current = None
-        self.addCleanup(setattr, timing, "_current", None)
+        timing.reset()
+        self.addCleanup(timing.reset)
         self.lines = []
 
     def test_summary_carries_every_mark_in_order(self):
@@ -59,13 +59,20 @@ class PressRecorderTest(unittest.TestCase):
         timing.begin(0x5B)
         self.assertEqual(timing.current().vk, 0x5B)
 
+    def test_a_stale_worker_cannot_close_the_press_that_replaced_it(self):
+        stale = timing.begin(0x11)
+        timing.begin(0x5B)
+        self.assertIsNone(timing.finish(self.lines.append, stale))
+        self.assertEqual(self.lines, [])
+        self.assertIsNotNone(timing.current())   # the newer press survives
+
 
 class PressPathSegmentsTest(unittest.TestCase):
     """Ticket 01: the capture ladder must report where the time went."""
 
     def setUp(self):
-        timing._current = None
-        self.addCleanup(setattr, timing, "_current", None)
+        timing.reset()
+        self.addCleanup(timing.reset)
         self.lines = []
 
     def _fake_sd(self):
@@ -93,10 +100,14 @@ class PressPathSegmentsTest(unittest.TestCase):
             timing.mark("bubble")
             timing.finish(self.lines.append)
         line = self.lines[0]
-        for name in ("query_devices", "resolve", "open_requested",
+        for name in ("query_devices", "resolve", "open_requested_failed",
                      "query_native", "open_native", "bubble"):
             self.assertIn(name + "=", line)
-        self.assertLess(line.index("open_requested="), line.index("open_native="))
+        # a failed attempt is named as one, so a 3 s failure cannot hide as
+        # a 40 ms success in the summary
+        self.assertNotIn(" open_requested=", line)
+        self.assertLess(line.index("open_requested_failed="),
+                        line.index("open_native="))
 
     def test_recorder_start_marks_stream_start(self):
         with mock.patch.dict(sys.modules):

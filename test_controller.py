@@ -12,6 +12,7 @@ from controller import (
     BUSY_NOTIFY,
     DOUBLE_CLICK_WINDOW_S,
     HOLD_THRESHOLD_S,
+    OPENING_NOTIFY,
     DictationController,
 )
 
@@ -83,6 +84,7 @@ class FakeSession:
         self.pending_ready = None
         self._start_ok = True
         self._defer = False     # simulate a mic that opens slowly
+        self._opening_in_flight = False
 
     def start(self):
         self.started += 1
@@ -92,10 +94,11 @@ class FakeSession:
         return self._start_ok
 
     def start_async(self, on_ready=None):
-        if self.busy or self.recording or self.state == "opening":
+        if self.busy or self.recording or self._opening_in_flight:
             return False
         if self._defer:
             self.state = "opening"
+            self._opening_in_flight = True
             self.pending_ready = on_ready
             return True
         ok = self.start()
@@ -105,6 +108,7 @@ class FakeSession:
 
     def finish_opening(self):
         """Simulate the worker landing: flip to recording and call back."""
+        self._opening_in_flight = False
         self.state = "recording"
         self.recording = True
         ready, self.pending_ready = self.pending_ready, None
@@ -340,6 +344,15 @@ class SlowOpenTest(ControllerTestBase):
         self.session.finish_opening()
         self.controller.handle_event("up", VK_LWIN)
         self.assertEqual(self.session.stops, 1)
+
+    def test_retry_while_the_previous_open_is_still_in_flight_is_refused(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+        self.controller.handle_event("up", VK_LWIN)      # cancels the press
+        self.notified.clear()
+        self.controller.handle_event("down", VK_LWIN)    # the retry
+        self.assertEqual(self.session.started, 0)        # no second open
+        self.assertIn(OPENING_NOTIFY, self.notified)
 
 
 if __name__ == "__main__":

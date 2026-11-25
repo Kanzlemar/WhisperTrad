@@ -68,8 +68,20 @@ def resolve_device(configured, devices=None, hostapis=None):
     return cand[0]
 
 
+def _try_open(open_stream, index, rate):
+    """One ladder attempt: ``(stream, None)`` or ``(None, exception)``.
+
+    The ladder owns the policy, so a failed attempt is data rather than an
+    error here; the caller decides whether it is the last one.
+    """
+    try:
+        return open_stream(index, rate), None
+    except Exception as e:  # noqa: BLE001 - the ladder decides what it means
+        return None, e
+
+
 def open_capture(device, sample_rate, open_stream=None, query_devices=None,
-                 log=None, cache=None):
+                 query_hostapis=None, log=None, cache=None):
     """Open an input stream through the fallback ladder; returns (stream, rate).
 
     `device` is a settings-style value (``"default"``/name/index). The stream
@@ -81,65 +93,86 @@ def open_capture(device, sample_rate, open_stream=None, query_devices=None,
 
     `cache` is the learn-once table (ADR-0006): keyed by ``(device,
     sample_rate)``, it remembers the index and rate that actually opened, so
-    every later dictation opens once instead of replaying the ladder. A stale
-    entry (device unplugged, replugged at another index) is dropped and the
-    ladder runs again. The system default device is never cached: "default"
-    means whatever the OS picks, so pinning it would be wrong.
+    every later dictation opens once instead of replaying the ladder. The
+    system default device is never cached: "default" means whatever the OS
+    picks, so pinning it would be wrong.
 
-    `open_stream(device_index, rate)` and `query_devices()` are injectable
-    (tests fake them); the open_stream default builds a sounddevice
-    InputStream (mono float32). Returns the opened stream and the rate it was
-    opened at (``== sample_rate`` when no resampling is needed). This is the
-    one owner of the ladder: Recorder and the GUI mic test both call it.
+    The learned entry is reopened without re-enumerating, which is the point:
+    a replug that hands the same index to a different device is opened until
+    it fails, and only then re-learned. Verifying the index would cost the
+    enumeration the cache exists to avoid.
+
+    One enumeration serves both the device resolution and the native rate; a
+    ladder that queried per step would pay the cost it is trying to remove.
+
+    `open_stream(device_index, rate)`, `query_devices()` and
+    `query_hostapis()` are injectable (tests fake them); the open_stream
+    default builds a sounddevice InputStream (mono float32). Returns the
+    opened stream and the rate it was opened at (``== sample_rate`` when no
+    resampling is needed). This is the one owner of the ladder: Recorder and
+    the GUI mic test both call it.
     """
     log = log or (lambda msg: None)
     if query_devices is None:
         import sounddevice as sd
         query_devices = sd.query_devices
+    if query_hostapis is None:
+        import sounddevice as sd
+        query_hostapis = sd.query_hostapis
     if open_stream is None:
-        def open_stream(device_index, rate):
-            import sounddevice as sd
-            return sd.InputStream(device=device_index, samplerate=rate,
-                                  channels=1, dtype="float32")
+        open_stream = _default_open_stream
+
     key = (str(device), int(sample_rate))
     learned = cache.get(key) if cache is not None else None
     if learned is not None:
-        try:
-            stream = open_stream(learned["index"], learned["rate"])
+        stream, _ = _try_open(open_stream, learned["index"], learned["rate"])
+        if stream is not None:
             timing.mark("open_learned")
             return stream, learned["rate"]
-        except Exception:  # noqa: BLE001 - stale entry: re-learn below
-            cache.pop(key, None)
+        cache.pop(key, None)      # stale entry: re-learn below
 
-    def remember(index, rate):
+    devices = query_devices()
+    try:
+        hostapis = query_hostapis()
+    except Exception:
+        hostapis = []
+    timing.mark("query_devices")
+    index = resolve_device(device, devices=devices, hostapis=hostapis)
+    timing.mark("resolve")
+
+    def remember(rate):
         if cache is not None and index is not None:
             cache[key] = {"index": index, "rate": int(rate)}
 
-    index = resolve_device(device)
-    timing.mark("resolve")
-    try:
-        stream = open_stream(index, sample_rate)
+    stream, err = _try_open(open_stream, index, sample_rate)
+    if stream is not None:
         timing.mark("open_requested")
-        remember(index, sample_rate)
+        remember(sample_rate)
         return stream, sample_rate
-    except Exception:
-        timing.mark("open_requested")
-        if index is None:
-            raise
-    native = int(query_devices()[index]["default_samplerate"])
+    timing.mark("open_requested_failed")
+    if index is None:
+        raise err
+
+    native = int(devices[index]["default_samplerate"])
     timing.mark("query_native")
-    try:
-        stream = open_stream(index, native)
+    stream, _ = _try_open(open_stream, index, native)
+    if stream is not None:
         timing.mark("open_native")
-        remember(index, native)
+        remember(native)
         return stream, native
-    except Exception:  # noqa: BLE001 - device-specific open failures
-        timing.mark("open_native")
-        log(f"device {device!r} failed even at its native {native}Hz, "
-            "falling back to the default device")
-        stream = open_stream(None, sample_rate)
-        timing.mark("open_default")
-        return stream, sample_rate
+    timing.mark("open_native_failed")
+    log(f"device {device!r} failed even at its native {native}Hz, "
+        "falling back to the default device")
+    stream = open_stream(None, sample_rate)   # the last resort propagates
+    timing.mark("open_default")
+    return stream, sample_rate
+
+
+def _default_open_stream(device_index, rate):
+    """The one sounddevice InputStream factory both owners of the seam share."""
+    import sounddevice as sd
+    return sd.InputStream(device=device_index, samplerate=rate,
+                          channels=1, dtype="float32")
 
 
 def diagnose_open_times(device, sample_rate=16000, query_devices=None,
@@ -158,10 +191,7 @@ def diagnose_open_times(device, sample_rate=16000, query_devices=None,
         query_devices = sd.query_devices
         query_hostapis = sd.query_hostapis
     if open_stream is None:
-        def open_stream(index, rate):
-            import sounddevice as sd
-            return sd.InputStream(device=index, samplerate=rate,
-                                  channels=1, dtype="float32")
+        open_stream = _default_open_stream
 
     t0 = time.perf_counter()
     devices = query_devices()
@@ -184,11 +214,17 @@ def diagnose_open_times(device, sample_rate=16000, query_devices=None,
         rate = int(d.get("default_samplerate") or sample_rate)
         row = {"index": i, "name": d.get("name", ""),
                "hostapi": hostapis[api]["name"] if 0 <= api < len(hostapis) else "?",
-               "rate": rate, "ms": None, "error": None}
+               "rate": rate, "ms": None, "start_ms": None, "error": None}
         t0 = time.perf_counter()
         try:
             stream = open_stream(i, rate)
             row["ms"] = (time.perf_counter() - t0) * 1000.0
+            t1 = time.perf_counter()
+            try:
+                stream.start()
+            except Exception:  # noqa: BLE001 - start cost is still data
+                pass
+            row["start_ms"] = (time.perf_counter() - t1) * 1000.0
             try:
                 stream.close()
             except Exception:
@@ -204,9 +240,12 @@ def format_diagnosis(enum_ms, rows):
     """One short line for the bubble: enumeration cost plus each entry's open."""
     parts = ["enum=%.0fms" % enum_ms]
     for row in rows:
-        parts.append("%s@%d=%s" % (
-            row["hostapi"], row["rate"],
-            "%.0fms" % row["ms"] if row["error"] is None else "FAIL"))
+        if row["error"] is not None:
+            parts.append("%s@%d=FAIL" % (row["hostapi"], row["rate"]))
+        else:
+            parts.append("%s@%d=%.0f+%.0fms" % (
+                row["hostapi"], row["rate"], row["ms"],
+                row.get("start_ms") or 0.0))
     return "MIC DIAG " + " ".join(parts)
 
 

@@ -31,6 +31,9 @@ press 過咗 300 ms tap 門檻才出,咁一個誤觸嘅短按就唔會閃一個 
   stream 喺 worker 開,成功才轉 `RECORDING` 並回呼。
 - 300 ms 內 ready → 行為同今日一樣,出黃色 recording,短按零閃爍。
 - 300 ms 後仍未 ready → 出「開啟咪高峰…」狀態(唔同色),ready 才轉黃。
+  **渲染方式**:用現有 text pill(帶文字),唔新增第四個 raster mode ——
+  加 mode 要改 bubble 嘅逐像素 rasteriser,而一個帶字嘅 pill 已經同時做
+  到「唔同外觀」同「講清楚發生咩事」。原本寫嘅「唔同色圈」係過度指定。
 - `OPENING` 期間 release → 當短 tap:discard + 誠實 error bubble,
   **唔會**產生假 hold,亦唔會交付空 audio。
 - 手勢計時唔再包含 open 時間:有效按壓時長以 keydown→keyup 計,

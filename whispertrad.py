@@ -417,10 +417,11 @@ def diagnose_mic():
             enum_ms, rows = audio_io.diagnose_open_times(
                 rec.get("device", "default"), rec.get("sample_rate", 16000))
             for row in rows:
-                log("MIC DIAG %-16s index=%d rate=%d %.0fms%s" % (
-                    row["hostapi"], row["index"], row["rate"],
-                    row["ms"] or 0.0,
-                    "" if row["error"] is None else " error=" + row["error"]))
+                log("MIC DIAG %-16s index=%d rate=%d open=%.0fms start=%.0fms%s"
+                    % (row["hostapi"], row["index"], row["rate"],
+                       row["ms"] or 0.0, row.get("start_ms") or 0.0,
+                       "" if row["error"] is None
+                       else " error=" + row["error"]))
             notify(audio_io.format_diagnosis(enum_ms, rows), hold_s=8)
         except Exception as e:
             log("mic diagnosis failed: " + repr(e))
@@ -430,7 +431,7 @@ def diagnose_mic():
 
 
 def _start_tray():
-    """Optional pystray tray icon: 設定 / 暫停錄音 / 開啟 Debug Log / 退出.
+    """Optional pystray tray icon: 設定 / 暫停錄音 / 咪高峰診斷 / Debug Log / 退出.
 
     Without pystray/PIL (wrong interpreter — e.g. Python 3.14 next to the
     bat-pinned 3.10) the icon cannot exist and Settings would be unreachable,

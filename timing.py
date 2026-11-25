@@ -54,12 +54,27 @@ def mark(name):
         press.mark(name)
 
 
-def finish(log):
-    """Emit the summary once and close the press; None without a press."""
+def reset():
+    """Drop the press in flight (tests, and a hard stop).
+
+    Production code closes a press with ``finish``; this exists so tests do
+    not have to poke the module's globals.
+    """
     global _current
-    press = _current
-    if press is None:
+    with _lock:
+        _current = None
+
+
+def finish(log, press=None):
+    """Emit the summary once and close the press; None without a press.
+
+    ``press`` names the record the caller means: a slow worker finishing a
+    cancelled press must not close the press that replaced it.
+    """
+    global _current
+    current = _current
+    if current is None or (press is not None and press is not current):
         return None
     _current = None
-    log(press.summary())
-    return press
+    log(current.summary())
+    return current

@@ -242,6 +242,25 @@ class AsyncStartTest(unittest.TestCase):
         self.assertEqual(self.r.session.state, "idle")
         self.assertFalse(self.r.session.recording)
 
+    def test_retry_while_the_open_is_in_flight_is_refused(self):
+        self.session.start_async()
+        self.session.stop_if_opening()
+        # the first open has not landed yet: a second one would share the
+        # recorder and the stale worker would stop the newer stream
+        self.assertFalse(self.session.start_async())
+        self.assertEqual(self.session.state, "idle")
+
+    def test_stop_and_deliver_during_opening_cancels_instead_of_delivering(self):
+        self.session.start_async()
+        self.session.stop_and_deliver()
+        self.assertFalse(self.session.busy)
+        self.assertEqual(self.r.deliver.calls, [])
+        self.assertEqual(self.session.state, "idle")
+        self.runner.run_all()               # the late open lands anyway
+        self.assertEqual(self.r.recorder.stopped, 1)   # and is released
+        self.assertFalse(self.session.recording)
+        self.assertEqual(self.session.state, "idle")
+
 
 class PipelineTest(unittest.TestCase):
     def test_stop_and_deliver_delivers_exactly_once_with_label(self):
