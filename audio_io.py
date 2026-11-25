@@ -69,7 +69,7 @@ def resolve_device(configured, devices=None, hostapis=None):
 
 
 def open_capture(device, sample_rate, open_stream=None, query_devices=None,
-                 log=None):
+                 log=None, cache=None):
     """Open an input stream through the fallback ladder; returns (stream, rate).
 
     `device` is a settings-style value (``"default"``/name/index). The stream
@@ -78,6 +78,13 @@ def open_capture(device, sample_rate, open_stream=None, query_devices=None,
     rate, and the caller resamples down in-process; when the native rate also
     fails, the system default device is tried at `sample_rate`. ``None`` is
     returned from no path — the last failure propagates.
+
+    `cache` is the learn-once table (ADR-0006): keyed by ``(device,
+    sample_rate)``, it remembers the index and rate that actually opened, so
+    every later dictation opens once instead of replaying the ladder. A stale
+    entry (device unplugged, replugged at another index) is dropped and the
+    ladder runs again. The system default device is never cached: "default"
+    means whatever the OS picks, so pinning it would be wrong.
 
     `open_stream(device_index, rate)` and `query_devices()` are injectable
     (tests fake them); the open_stream default builds a sounddevice
@@ -94,11 +101,26 @@ def open_capture(device, sample_rate, open_stream=None, query_devices=None,
             import sounddevice as sd
             return sd.InputStream(device=device_index, samplerate=rate,
                                   channels=1, dtype="float32")
+    key = (str(device), int(sample_rate))
+    learned = cache.get(key) if cache is not None else None
+    if learned is not None:
+        try:
+            stream = open_stream(learned["index"], learned["rate"])
+            timing.mark("open_learned")
+            return stream, learned["rate"]
+        except Exception:  # noqa: BLE001 - stale entry: re-learn below
+            cache.pop(key, None)
+
+    def remember(index, rate):
+        if cache is not None and index is not None:
+            cache[key] = {"index": index, "rate": int(rate)}
+
     index = resolve_device(device)
     timing.mark("resolve")
     try:
         stream = open_stream(index, sample_rate)
         timing.mark("open_requested")
+        remember(index, sample_rate)
         return stream, sample_rate
     except Exception:
         timing.mark("open_requested")
@@ -109,6 +131,7 @@ def open_capture(device, sample_rate, open_stream=None, query_devices=None,
     try:
         stream = open_stream(index, native)
         timing.mark("open_native")
+        remember(index, native)
         return stream, native
     except Exception:  # noqa: BLE001 - device-specific open failures
         timing.mark("open_native")
@@ -270,6 +293,7 @@ class Recorder:
         self._stream = None
         self._resampler = None
         self._lock = threading.Lock()
+        self._rate_cache = {}   # learn-once table for open_capture (ADR-0006)
 
     def start(self, device=None, sample_rate=None):
         import sounddevice as sd
@@ -297,7 +321,7 @@ class Recorder:
                 dtype="float32", callback=cb)
 
         stream, opened = open_capture(device, sample_rate, open_stream=open,
-                                      log=self._log)
+                                      log=self._log, cache=self._rate_cache)
         self._stream = stream
         if opened != sample_rate:
             self._resampler = Resampler(opened, sample_rate)

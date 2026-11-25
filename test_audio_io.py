@@ -470,5 +470,67 @@ class DiagnoseOpenTimesTest(unittest.TestCase):
         self.assertIn("WASAPI", text)
 
 
+class LearnedDeviceRateTest(unittest.TestCase):
+    """Ticket 02 / ADR-0006: pay the ladder once per device, then open once."""
+
+    def _fake_sd(self, fails=((0, 16000),)):
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+             "default_samplerate": 48000}]
+        fake_sd.query_hostapis.return_value = []
+        stream = mock.Mock()
+
+        def _input(**kwargs):
+            if (kwargs.get("device"), kwargs.get("samplerate")) in fails:
+                raise Exception("open failed for %s" % kwargs)
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        sys.modules["sounddevice"] = fake_sd
+        return fake_sd, stream
+
+    def test_second_open_uses_the_learned_rate_in_one_call(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd()
+            cache = {}
+            audio_io.open_capture("Mic", 16000, cache=cache)
+            self.assertEqual(len(fake_sd.InputStream.call_args_list), 2)
+            fake_sd.InputStream.reset_mock()
+            _, opened = audio_io.open_capture("Mic", 16000, cache=cache)
+            calls = fake_sd.InputStream.call_args_list
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].kwargs["samplerate"], 48000)
+            self.assertEqual(opened, 48000)
+
+    def test_learned_open_never_reenumerates_the_devices(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd()
+            cache = {}
+            audio_io.open_capture("Mic", 16000, cache=cache)
+            fake_sd.query_devices.reset_mock()
+            fake_sd.query_hostapis.reset_mock()
+            audio_io.open_capture("Mic", 16000, cache=cache)
+            self.assertEqual(fake_sd.query_devices.call_count, 0)
+            self.assertEqual(fake_sd.query_hostapis.call_count, 0)
+
+    def test_stale_learned_rate_falls_back_to_the_ladder(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((0, 16000), (0, 96000)))
+            cache = {("Mic", 16000): {"index": 0, "rate": 96000}}
+            _, opened = audio_io.open_capture("Mic", 16000, cache=cache)
+            self.assertEqual(opened, 48000)
+            self.assertEqual(cache[("Mic", 16000)]["rate"], 48000)
+
+    def test_default_device_is_never_cached(self):
+        with mock.patch.dict(sys.modules):
+            self._fake_sd(fails=())
+            cache = {}
+            audio_io.open_capture("default", 16000, cache=cache)
+            self.assertEqual(cache, {})
+
+
 if __name__ == "__main__":
     unittest.main()
