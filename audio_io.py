@@ -10,6 +10,8 @@ import wave
 
 import numpy as np
 
+import timing
+
 
 def list_input_devices():
     """Input devices as [{index, name}]; empty when sounddevice is unavailable."""
@@ -41,6 +43,7 @@ def resolve_device(configured, devices=None, hostapis=None):
             hostapis = sd.query_hostapis()
         except Exception:
             hostapis = []
+        timing.mark("query_devices")
     if not configured or configured == "default":
         return None
     try:
@@ -91,18 +94,28 @@ def open_capture(device, sample_rate, open_stream=None, query_devices=None,
             return sd.InputStream(device=device_index, samplerate=rate,
                                   channels=1, dtype="float32")
     index = resolve_device(device)
+    timing.mark("resolve")
     try:
-        return open_stream(index, sample_rate), sample_rate
+        stream = open_stream(index, sample_rate)
+        timing.mark("open_requested")
+        return stream, sample_rate
     except Exception:
+        timing.mark("open_requested")
         if index is None:
             raise
     native = int(query_devices()[index]["default_samplerate"])
+    timing.mark("query_native")
     try:
-        return open_stream(index, native), native
+        stream = open_stream(index, native)
+        timing.mark("open_native")
+        return stream, native
     except Exception:  # noqa: BLE001 - device-specific open failures
+        timing.mark("open_native")
         log(f"device {device!r} failed even at its native {native}Hz, "
             "falling back to the default device")
-        return open_stream(None, sample_rate), sample_rate
+        stream = open_stream(None, sample_rate)
+        timing.mark("open_default")
+        return stream, sample_rate
 
 
 class Resampler:
@@ -223,6 +236,7 @@ class Recorder:
                       "native %dHz, resampling to %dHz"
                       % (device, sample_rate, opened, sample_rate))
         self._stream.start()
+        timing.mark("stream_start")
 
     def stop(self):
         if self._stream:

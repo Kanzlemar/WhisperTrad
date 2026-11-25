@@ -10,6 +10,8 @@
 # concentrates here.
 import threading
 
+import timing
+
 
 class Session:
     def __init__(self, recorder, transcriber, converter, deliver, settings_getter,
@@ -48,6 +50,8 @@ class Session:
         except Exception as e:
             self._log("RECORD START FAILED: " + repr(e))
             self._bubble("error", hold_s=2.5)
+            timing.mark("start_failed")
+            timing.finish(self._log)
             return False
         self.recording = True
         self._log("REC_START")
@@ -124,3 +128,5 @@ class Session:
         except Exception:
             pass
         self._hide_bubble()
+        timing.mark("discard")
+        timing.finish(self._log)

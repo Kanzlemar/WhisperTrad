@@ -261,19 +261,20 @@ def quit_app():
         USER32.PostThreadMessageW(_main_thread_id, WM_QUIT, 0, 0)
 
 
-def handle_event(kind, vk):
+def handle_event(kind, vk, hook_in_t=None):
     """Delegate one key event to the dictation controller.
 
     ``_controller`` is wired in ``main()``; before that (or without a hook) the
     event is ignored. Returns True when the key must be swallowed.
     """
     if _controller is not None:
-        return _controller.handle_event(kind, vk)
+        return _controller.handle_event(kind, vk, hook_in_t=hook_in_t)
     return False
 
 
 def hook_proc(nCode, wParam, lParam):
     """Thin Win32 adapter: decode the event, then delegate to handle_event."""
+    t_in = time.perf_counter()
     if nCode >= 0:
         kbd = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         vk = kbd.vkCode
@@ -283,7 +284,7 @@ def hook_proc(nCode, wParam, lParam):
             kind = "up"
         else:
             kind = None
-        if kind is not None and handle_event(kind, vk):
+        if kind is not None and handle_event(kind, vk, t_in):
             return 1  # swallow so it doesn't reach the OS
     return USER32.CallNextHookEx(None, nCode, wParam, lParam)
 

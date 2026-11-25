@@ -14,6 +14,7 @@ import threading
 import time
 
 import hotkey_chord
+import timing
 
 HOLD_THRESHOLD_S = 0.3          # a press held >= this is a hold-to-talk
 DOUBLE_CLICK_WINDOW_S = 0.45    # two taps closer than this are a double-tap
@@ -80,10 +81,12 @@ class DictationController:
         self._paused = not self._paused
         return self._paused
 
-    def handle_event(self, kind, vk):
+    def handle_event(self, kind, vk, hook_in_t=None):
         """Feed one key event; returns True when the key must be swallowed.
 
         ``kind`` is "down" or "up"; ``vk`` is the Win32 virtual-key code.
+        ``hook_in_t`` is the hook's ``perf_counter()`` at entry, so the latency
+        record is anchored at the key event and not at the chord decision.
         """
         self._hotkey_state = hotkey_chord.update_modifiers(
             self._hotkey_state, kind, vk)
@@ -102,7 +105,10 @@ class DictationController:
                 self._notify(BUSY_NOTIFY)
                 return True
 
+            timing.begin(vk, hook_in_t)
+            timing.mark("chord")
             self._on_press_down()
+            timing.mark("start_returned")
             return True
 
         if kind == "up":
@@ -180,6 +186,9 @@ class DictationController:
             self._hold_timer = None
             if self._session is not None and getattr(self._session, "recording", False):
                 self._bubble("recording")
+                timing.mark("bubble")
+            # the press is measured up to its visible outcome, whatever it was
+            timing.finish(self._log)
 
     def _window_fired(self):
         if self._gesture_state == "WAIT":
