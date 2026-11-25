@@ -178,6 +178,71 @@ class StartStopTest(unittest.TestCase):
         self.assertEqual(r.notifier.hides, 1)
 
 
+class DeferredRunner:
+    """A run_in_background that parks the worker until the test runs it."""
+
+    def __init__(self):
+        self.fns = []
+
+    def __call__(self, fn):
+        self.fns.append(fn)
+
+    def run_all(self):
+        fns, self.fns = self.fns, []
+        for fn in fns:
+            fn()
+
+
+class AsyncStartTest(unittest.TestCase):
+    """ADR-0007: the open must not block the keyboard hook's thread."""
+
+    def setUp(self):
+        self.runner = DeferredRunner()
+        self.r = Rig(runner=self.runner)
+        self.session = self.r.session
+
+    def test_start_async_returns_before_the_mic_is_open(self):
+        self.assertTrue(self.session.start_async())
+        self.assertEqual(self.session.state, "opening")
+        self.assertFalse(self.session.recording)
+        self.assertEqual(self.r.recorder.started, [])
+
+    def test_worker_publishes_recording_and_calls_ready(self):
+        ready = []
+        self.session.start_async(on_ready=lambda: ready.append(1))
+        self.runner.run_all()
+        self.assertEqual(self.session.state, "recording")
+        self.assertTrue(self.session.recording)
+        self.assertEqual(ready, [1])
+
+    def test_release_while_opening_cancels_and_releases_the_mic(self):
+        self.session.start_async()
+        self.assertTrue(self.session.stop_if_opening())
+        self.assertEqual(self.session.state, "idle")
+        self.assertFalse(self.session.recording)
+        self.assertEqual(self.r.notifier.bubbles[-1][0], "error")
+        self.runner.run_all()             # the late open lands anyway
+        self.assertEqual(self.r.recorder.stopped, 1)   # and is released
+        self.assertEqual(self.session.state, "idle")
+
+    def test_stop_if_opening_is_a_no_op_once_recording(self):
+        self.session.start_async()
+        self.runner.run_all()
+        self.assertFalse(self.session.stop_if_opening())
+
+    def test_second_start_while_opening_is_refused(self):
+        self.session.start_async()
+        self.assertFalse(self.session.start_async())
+
+    def test_failed_open_returns_to_idle(self):
+        self.r = Rig(recorder=FakeRecorder(start_error=OSError("no mic")),
+                     runner=self.runner)
+        self.r.session.start_async()
+        self.runner.run_all()
+        self.assertEqual(self.r.session.state, "idle")
+        self.assertFalse(self.r.session.recording)
+
+
 class PipelineTest(unittest.TestCase):
     def test_stop_and_deliver_delivers_exactly_once_with_label(self):
         r = Rig()

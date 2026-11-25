@@ -75,24 +75,60 @@ class FakeSession:
     def __init__(self):
         self.busy = False
         self.recording = False
+        self.state = "idle"
         self.started = 0
         self.stops = 0
         self.discards = 0
+        self.opening_cancels = 0
+        self.pending_ready = None
         self._start_ok = True
+        self._defer = False     # simulate a mic that opens slowly
 
     def start(self):
         self.started += 1
         if self._start_ok:
             self.recording = True
+            self.state = "recording"
         return self._start_ok
+
+    def start_async(self, on_ready=None):
+        if self.busy or self.recording or self.state == "opening":
+            return False
+        if self._defer:
+            self.state = "opening"
+            self.pending_ready = on_ready
+            return True
+        ok = self.start()
+        if ok and on_ready is not None:
+            on_ready()
+        return ok
+
+    def finish_opening(self):
+        """Simulate the worker landing: flip to recording and call back."""
+        self.state = "recording"
+        self.recording = True
+        ready, self.pending_ready = self.pending_ready, None
+        if ready is not None:
+            ready()
+
+    def stop_if_opening(self):
+        if self.state != "opening":
+            return False
+        self.state = "idle"
+        self.recording = False
+        self.pending_ready = None
+        self.opening_cancels += 1
+        return True
 
     def stop_and_deliver(self):
         self.stops += 1
         self.recording = False
+        self.state = "idle"
 
     def discard(self):
         self.discards += 1
         self.recording = False
+        self.state = "idle"
 
 
 def default_cfg():
@@ -265,6 +301,45 @@ class GestureTimingTest(ControllerTestBase):
         self.assertFalse(self.controller.handle_event("up", VK_LWIN))
         # Non-base key up is ignored
         self.assertFalse(self.controller.handle_event("up", VK_CONTROL))
+
+
+class SlowOpenTest(ControllerTestBase):
+    """ADR-0007: a slow mic open must be honest and must not fake a hold."""
+
+    def setUp(self):
+        super().setUp()
+        self.session._defer = True
+
+    def test_hold_gate_shows_opening_when_the_mic_is_not_ready(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+        self.scheduler.fire_all()          # the 300 ms gate passes
+        self.assertNotIn("recording", self.bubbles)
+        self.assertIn("text", self.bubbles)
+
+    def test_recording_bubble_lands_when_the_open_completes(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+        self.scheduler.fire_all()
+        self.session.finish_opening()
+        self.assertIn("recording", self.bubbles)
+
+    def test_release_while_opening_drops_the_press(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+        self.clock.advance(0.05)           # released well inside the open
+        self.controller.handle_event("up", VK_LWIN)
+        self.assertEqual(self.session.opening_cancels, 1)
+        self.assertEqual(self.session.stops, 0)     # no phantom hold
+        self.assertEqual(self.session.discards, 0)  # the cancel owns it
+
+    def test_release_after_the_open_still_stops_normally(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)
+        self.clock.advance(0.4)
+        self.session.finish_opening()
+        self.controller.handle_event("up", VK_LWIN)
+        self.assertEqual(self.session.stops, 1)
 
 
 if __name__ == "__main__":

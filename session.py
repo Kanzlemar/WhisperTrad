@@ -12,6 +12,10 @@ import threading
 
 import timing
 
+IDLE = "idle"
+OPENING = "opening"
+RECORDING = "recording"
+
 
 class Session:
     def __init__(self, recorder, transcriber, converter, deliver, settings_getter,
@@ -33,6 +37,12 @@ class Session:
         self._run_in_background = run_in_background or self._default_background
         self.recording = False
         self.busy = False
+        # Lifecycle (ADR-0007): idle -> opening -> recording. `recording` stays
+        # the "audio is really being captured" flag so existing readers keep
+        # their meaning; `state` adds the in-between the mic needs.
+        self.state = IDLE
+        self._state_lock = threading.Lock()
+        self._open_token = 0
 
     @staticmethod
     def _default_background(fn):
@@ -52,9 +62,72 @@ class Session:
             self._bubble("error", hold_s=2.5)
             timing.mark("start_failed")
             timing.finish(self._log)
+            with self._state_lock:
+                self.state = IDLE
             return False
         self.recording = True
+        with self._state_lock:
+            self.state = RECORDING
         self._log("REC_START")
+        return True
+
+    def start_async(self, on_ready=None):
+        """Start capturing without blocking the caller; True when one started.
+
+        The open runs inside the low-level keyboard hook, so doing it inline
+        means a slow mic delays every key event and can get the hook dropped by
+        Windows. The session sits in ``opening`` until the worker lands (or
+        until a release cancels it — see ``stop_if_opening``).
+        """
+        with self._state_lock:
+            if self.busy or self.recording or self.state == OPENING:
+                return False
+            self.state = OPENING
+            self._open_token += 1
+            token = self._open_token
+
+        def worker():
+            ok = self.start()
+            with self._state_lock:
+                stale = token != self._open_token
+                if not stale and ok:
+                    pass   # start() already published RECORDING
+                elif not stale and not ok:
+                    self.state = IDLE
+            if stale:
+                # a release overtook the open: keep no mic
+                if ok:
+                    try:
+                        self._recorder.stop()
+                    except Exception:
+                        pass
+                self.recording = False
+                with self._state_lock:
+                    self.state = IDLE
+                return
+            if ok and on_ready is not None:
+                on_ready()
+
+        self._run_in_background(worker)
+        return True
+
+    def stop_if_opening(self):
+        """A release landed while the mic was still opening (ADR-0007).
+
+        Treat it as a stray tap: cancel the open, keep no recording, and say so
+        — instead of turning the queued release into a phantom "hold" that
+        delivers an empty transcript.
+        """
+        with self._state_lock:
+            if self.state != OPENING:
+                return False
+            self._open_token += 1
+            self.state = IDLE
+        self.recording = False
+        self._log("RELEASE WHILE OPENING - dropping this press")
+        self._bubble("error", text="咪高峰未開好 · 請再撳一次", hold_s=3)
+        timing.mark("opening_release")
+        timing.finish(self._log)
         return True
 
     def stop_and_deliver(self):
@@ -63,6 +136,8 @@ class Session:
             return
         self.recording = False
         self.busy = True
+        with self._state_lock:
+            self.state = IDLE
         self._log("REC_STOP, transcribing")
         self._bubble("processing")
         try:
@@ -123,6 +198,9 @@ class Session:
     def discard(self):
         """Stop and drop any recording without transcribing (a stray tap)."""
         self.recording = False
+        with self._state_lock:
+            self.state = IDLE
+            self._open_token += 1     # also invalidate an in-flight open
         try:
             self._recorder.stop()
         except Exception:

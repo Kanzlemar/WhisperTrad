@@ -272,6 +272,29 @@ def handle_event(kind, vk, hook_in_t=None):
     return False
 
 
+HOOK_SLOW_S = 2.0
+
+
+def hook_watch(elapsed_s):
+    """Warn when one hook callback ran long enough for Windows to drop it.
+
+    A blocking low-level keyboard hook is bypassed after Windows' patience
+    runs out and can be silently unhooked, which kills the hotkey until the
+    app restarts. The warning itself must never run inline, so it goes to a
+    thread. Returns True when it fired.
+    """
+    if elapsed_s <= HOOK_SLOW_S:
+        return False
+
+    def warn():
+        msg = "hook blocked %.1fs - Windows may drop the hotkey" % elapsed_s
+        log(msg)
+        notify(msg, hold_s=5)
+
+    threading.Thread(target=warn, daemon=True, name="hook-watch").start()
+    return True
+
+
 def hook_proc(nCode, wParam, lParam):
     """Thin Win32 adapter: decode the event, then delegate to handle_event."""
     t_in = time.perf_counter()
@@ -284,8 +307,11 @@ def hook_proc(nCode, wParam, lParam):
             kind = "up"
         else:
             kind = None
-        if kind is not None and handle_event(kind, vk, t_in):
-            return 1  # swallow so it doesn't reach the OS
+        if kind is not None:
+            swallow = handle_event(kind, vk, t_in)
+            hook_watch(time.perf_counter() - t_in)
+            if swallow:
+                return 1  # swallow so it doesn't reach the OS
     return USER32.CallNextHookEx(None, nCode, wParam, lParam)
 
 

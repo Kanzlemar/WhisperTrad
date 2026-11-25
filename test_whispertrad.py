@@ -153,6 +153,34 @@ class LogRotationTest(unittest.TestCase):
         self.assertFalse(whispertrad.rotate_log(self.log_path, max_bytes=100))
 
 
+class HookWatchTest(unittest.TestCase):
+    """ADR-0007: a hook callback long enough for Windows to drop it must shout."""
+
+    def test_short_callback_stays_silent(self):
+        from unittest import mock
+        lines, notes = [], []
+        with mock.patch.object(whispertrad, "log", lines.append), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            self.assertFalse(whispertrad.hook_watch(0.2))
+        self.assertEqual(lines, [])
+        self.assertEqual(notes, [])
+
+    def test_long_callback_warns_without_blocking_the_hook(self):
+        from unittest import mock
+        lines, notes = [], []
+        with mock.patch.object(whispertrad, "log", lines.append), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            self.assertTrue(whispertrad.hook_watch(3.0))
+            for _ in range(200):
+                if lines and notes:
+                    break
+                time.sleep(0.01)
+        self.assertTrue(any("hook blocked" in line for line in lines))
+        self.assertEqual(len(notes), 1)
+
+
 class MicDiagnosisTest(unittest.TestCase):
     """Ticket 01: the tray diagnostic is a one-shot, off-thread measurement."""
 

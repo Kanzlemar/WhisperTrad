@@ -70,6 +70,7 @@ class DictationController:
         self._down_t = None
         self._hold_timer = None
         self._window_timer = None
+        self._hold_passed = False   # the press cleared the 300 ms tap gate
 
     @property
     def paused(self):
@@ -124,8 +125,21 @@ class DictationController:
         """Double-tap: drop the trial tap's audio and run a fresh locked stream."""
         if self._session is not None:
             self._session.discard()
-            if self._session.start():
+            if self._session.start_async(self._opened):
                 self._bubble("locked")
+
+    def _opened(self):
+        """The mic finished opening on the session's worker thread.
+
+        The visible outcome is the hold gate's call, not the open's: a press
+        still inside the 300 ms window must not flash a mic (ADR-0007), so only
+        a press that already passed the gate flips to the recording bubble.
+        """
+        timing.mark("open_done")
+        if self._hold_passed and self._gesture_state in ("PRESSING", "LOCKED"):
+            self._bubble("recording")
+            timing.mark("bubble")
+            timing.finish(self._log)
 
     # ---- Internal gesture state transitions ----
 
@@ -150,9 +164,10 @@ class DictationController:
             return
 
         self._gesture_state = "PRESSING"
+        self._hold_passed = False
         self._down_t = self._now()
         if self._session is not None:
-            self._session.start()
+            self._session.start_async(self._opened)
         self._hold_timer = self._schedule(self._hold_s, self._hold_fired)
 
     def _on_press_up(self):
@@ -166,6 +181,13 @@ class DictationController:
         if self._gesture_state == "PRESSING":
             self._cancel(self._hold_timer)
             self._hold_timer = None
+            # A release that lands while the mic is still opening is a stray
+            # tap, not a hold: the open's cost must never become a phantom
+            # hold with an empty transcript (ADR-0007).
+            if self._session is not None and self._session.stop_if_opening():
+                self._gesture_state = "IDLE"
+                self._hold_passed = False
+                return
             elapsed = self._now() - self._down_t
             if elapsed >= self._hold_s:
                 # Held long enough: hold-to-talk stop and deliver
@@ -184,11 +206,16 @@ class DictationController:
     def _hold_fired(self):
         if self._gesture_state == "PRESSING" and self._key_down:
             self._hold_timer = None
+            self._hold_passed = True
             if self._session is not None and getattr(self._session, "recording", False):
                 self._bubble("recording")
                 timing.mark("bubble")
-            # the press is measured up to its visible outcome, whatever it was
-            timing.finish(self._log)
+                # the press is measured up to its visible outcome
+                timing.finish(self._log)
+            elif (self._session is not None
+                  and getattr(self._session, "state", "") == "opening"):
+                # slow mic: say it is opening instead of showing nothing
+                self._bubble("text", text="開啟咪高峰…")
 
     def _window_fired(self):
         if self._gesture_state == "WAIT":
