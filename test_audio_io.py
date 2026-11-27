@@ -401,6 +401,65 @@ class RecorderStartContractTest(unittest.TestCase):
             self.assertEqual(kwargs["samplerate"], 16000)
 
 
+class RecorderStartFailureTest(unittest.TestCase):
+    """A stream that opens but refuses to start must not wedge the recorder.
+
+    The ladder only vets ``open``; ``Pa_StartStream`` can still fail on a stale
+    WASAPI handle (AUDCLNT_E_UNSUPPORTED_FORMAT after the device churned
+    underneath a long-running process). Leaving that stream assigned leaks a
+    client per press, and keeping the learned index/rate makes every later
+    press retry the same broken path until the app is restarted.
+    """
+
+    MIC = {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+           "default_samplerate": 48000}
+
+    def _fake_sd(self, start_error):
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [dict(self.MIC)]
+        fake_sd.query_hostapis.return_value = []
+        opened = []
+
+        def _input(**kwargs):
+            if kwargs.get("samplerate") == 16000:
+                raise Exception("Invalid sample rate")   # the C270 case
+            stream = mock.Mock()
+            opened.append(stream)
+            if start_error is not None and len(opened) == 2:
+                stream.start.side_effect = start_error
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        sys.modules["sounddevice"] = fake_sd
+        return fake_sd, opened
+
+    def test_failed_start_closes_the_stream_and_forgets_the_learned_path(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, opened = self._fake_sd(
+                Exception("Error starting stream: Unanticipated host error "
+                          "AUDCLNT_E_UNSUPPORTED_FORMAT"))
+            r = audio_io.Recorder(sample_rate=16000, device="Mic")
+            r.start()                                   # learns 48000
+            self.assertIn(("Mic", 16000), r._rate_cache)
+            r.stop()
+
+            with self.assertRaises(Exception):
+                r.start()                               # the wedged press
+
+            self.assertIsNone(r._stream)                # no half-open stream
+            self.assertTrue(opened[1].close.called)     # and it was released
+            self.assertNotIn(("Mic", 16000), r._rate_cache)
+
+            # the next press must re-enumerate instead of replaying the
+            # poisoned index/rate straight from the cache
+            queries = fake_sd.query_devices.call_count
+            r.start()
+            self.assertGreater(fake_sd.query_devices.call_count, queries)
+            r.stop()
+
+
 class DiagnoseOpenTimesTest(unittest.TestCase):
     """Ticket 01: the one-shot tray diagnostic must cover every host API.
 

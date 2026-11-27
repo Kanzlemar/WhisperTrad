@@ -362,22 +362,43 @@ class Recorder:
         stream, opened = open_capture(device, sample_rate, open_stream=open,
                                       log=self._log, cache=self._rate_cache)
         self._stream = stream
-        if opened != sample_rate:
-            self._resampler = Resampler(opened, sample_rate)
-            self._log("recorder device %r: %dHz unsupported, opened at "
-                      "native %dHz, resampling to %dHz"
-                      % (device, sample_rate, opened, sample_rate))
-        self._stream.start()
+        try:
+            if opened != sample_rate:
+                self._resampler = Resampler(opened, sample_rate)
+                self._log("recorder device %r: %dHz unsupported, opened at "
+                          "native %dHz, resampling to %dHz"
+                          % (device, sample_rate, opened, sample_rate))
+            stream.start()
+        except Exception:
+            # The ladder only vets ``open``; Pa_StartStream can still fail on a
+            # stream it could not vet — a stale WASAPI handle after the device
+            # list churned under a long-running process, or a device another
+            # client took over. Keep no half-open stream holding the mic, and
+            # forget what the ladder learned so the next press re-enumerates
+            # and replays the ladder instead of retrying this path, unchanged,
+            # until the app is restarted.
+            self._close_stream()
+            self._resampler = None
+            self._rate_cache.pop((str(device), int(sample_rate)), None)
+            raise
         timing.mark("stream_start")
 
+    def _close_stream(self):
+        """Close and forget the stream, whatever state it is in."""
+        stream, self._stream = self._stream, None
+        if stream is None:
+            return
+        try:
+            stream.stop()
+        except Exception:
+            pass
+        try:
+            stream.close()
+        except Exception:
+            pass
+
     def stop(self):
-        if self._stream:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
+        self._close_stream()
         if self._resampler is not None:
             with self._lock:
                 tail = self._resampler.flush().astype(np.float32)
