@@ -8,6 +8,7 @@ import copy
 import unittest
 
 import settings as settings_mod
+import timing
 from controller import (
     BUSY_NOTIFY,
     DOUBLE_CLICK_WINDOW_S,
@@ -353,6 +354,34 @@ class SlowOpenTest(ControllerTestBase):
         self.controller.handle_event("down", VK_LWIN)    # the retry
         self.assertEqual(self.session.started, 0)        # no second open
         self.assertIn(OPENING_NOTIFY, self.notified)
+
+
+class LockedModeTimingTest(ControllerTestBase):
+    """Ticket 01: a locked-mode dictation is measured like any other press."""
+
+    def setUp(self):
+        super().setUp()
+        timing.reset()
+
+    def tearDown(self):
+        timing.reset()
+
+    def _enter_locked(self):
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)      # tap 1
+        self.clock.advance(0.1)
+        self.controller.handle_event("up", VK_LWIN)
+        self.clock.advance(0.15)
+        self.controller.handle_event("down", VK_LWIN)      # tap 2 -> locked
+
+    def test_locked_dictation_emits_one_press_summary(self):
+        self._enter_locked()
+        summaries = [line for line in self.logged if line.startswith("T press")]
+        self.assertEqual(len(summaries), 1)
+
+    def test_locked_dictation_shows_the_recording_bubble(self):
+        self._enter_locked()
+        self.assertIn("recording", self.bubbles)
 
 
 if __name__ == "__main__":
