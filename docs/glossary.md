@@ -20,6 +20,18 @@ Terms used across the WhisperTrad docs and design notes.
 - **Control loop (控制迴圈)**: the stateful pipeline that translates raw
   virtual-key down/up events into session actions (start recording, release-stop
   delivery, double-tap lock, tap discard, busy swallow).
+- **Press (一次按壓)**: one Ctrl+Win press, from the hook's keydown to its
+  visible outcome. Every press (locked-mode ones included) closes with one
+  `T press …` line in `app.log`, carrying each capture segment (`timing.py`).
+- **Opening (開啟中)**: the session state between the press and the mic being
+  ready (`IDLE | OPENING | RECORDING`). Shown as the 「開啟咪高峰…」 text pill
+  once the press has cleared the hold gate.
+- **Hold gate (300 ms gate)**: the threshold a press must clear before the
+  yellow recording bubble may appear; below it the press is a stray tap and
+  must not flash a mic (ADR-0007).
+- **Learned entry (學識嘅開法)**: the cached `{index, rate}` that an
+  `open_capture` ladder learned for a device, so the next dictation opens the
+  stream once instead of re-running the ladder (ADR-0006).
 
 ## GUI modernisation (ADR-0002 / ADR-0003)
 
@@ -40,8 +52,12 @@ Terms used across the WhisperTrad docs and design notes.
   shows a live level metre, and plays the take back through the system default
   output.
 - **Tray menu**: the pystray right-click menu. Actions: Settings, 暫停錄音
-  (pause/resume the hotkey), 開啟 Debug Log (open the debug log viewer), 退出
-  (quit).
+  (pause/resume the hotkey), 開啟 Debug Log (open the debug log viewer),
+  咪高峰診斷 (one-shot host-API open-time measurement), 退出 (quit).
+- **Mic diagnostic (咪高峰診斷)**: the tray action that opens the configured
+  device once per host API (MME / DirectSound / WASAPI / WDM-KS) and logs each
+  open + `stream.start()` time. One-shot by design: it never runs on the
+  dictation path, and it does not feed the learn-once cache.
 - **Pause**: the tray toggle that lets the hotkey stop triggering recording
   without quitting the app.
 - **Debug log**: `app.log`, the single sink for every diagnostic — `log()`
@@ -49,7 +65,8 @@ Terms used across the WhisperTrad docs and design notes.
   unhandled-exception tracebacks via `excepthook`/`threading.excepthook`. The
   windowed build sets `console=False` (PyInstaller) and redirects
   stdout/stderr to it, so no console pops at startup and nothing `print()`s
-  into the void.
+  into the void. It rotates at 2 MB into `app.log.1` (exactly one previous
+  file kept), so a latency report is not buried under several builds' lines.
 - **Debug log viewer**: the Qt window opened from the tray's 開啟 Debug Log
   action. Loads the full `app.log` history on open, then live-tails new lines
   (auto-scroll follows unless the user scrolls up); copy + follow-the-tail

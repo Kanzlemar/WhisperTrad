@@ -29,8 +29,9 @@ Ladder 由「每次重行」改為「學一次,之後直開」:
   嘅 rate 開**一次** stream。
 - 失敗階梯保留(requested → native → 系統預設),但只喺第一次、
   或者 device / host API 改變之後才重行。
-- Cache 以 device identity 為 key(唔係得 index —— index 會隨插拔同
-  device 次序變),device 名或 host API 一變就當 cache miss。
+- Cache 以 `(device, sample_rate)` 為 key,entry 只記 `{index, rate}`。
+  Key 保留 device 名而唔係得 index —— index 會隨插拔同 device 次序變;
+  device 名一變就係 cache miss。
 
 ## Considered Options
 
@@ -58,4 +59,7 @@ Ladder 由「每次重行」改為「學一次,之後直開」:
   `Recorder` 擁有，dictation 之外嘅 caller（包括 GUI 咪高峰測試）每次
   仍然行一次完整階梯；一次測試唔值得記住 device。
 - Cache 要處理 device 消失/新增:resolve 失敗就清 cache 重行階梯。
+- 第二個清 cache 嘅觸發點(實作落地後加入):`Recorder.start()` 失敗都會
+  丟棄該個 learned entry,下次 press 重行完整階梯 —— 寧願重付一次階梯,
+  都唔好攞住一個已知開唔到嘅 rate 打落去。
 - `open_capture` 嘅回傳值仍然係 `(stream, rate)`,對外簽名不變。

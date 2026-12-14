@@ -153,6 +153,9 @@ Status: ready-for-agent
 - **唔用第二個 capture owner**：所有 open/armed 行為都經同一個 capture
   seam（`open_capture` 家族），唔新增第二個「warm stream」擁有者，
   以免同 settings 咪高峰測試分叉。
+  - 例外（已接受）：咪高峰診斷要逐個 host API 量**原始** open 時間，所以
+    佢用同一個 `InputStream` 工廠自己開 stream，唔經 `open_capture` 階梯；
+    佢唔寫 learn-once cache，亦唔會喺 dictation 路徑上跑。
 - **唔改互動模型**：仍然係「撳一次開始、再撳一次停」，唔改成 pure toggle。
 
 ## Testing Decisions
@@ -171,8 +174,11 @@ Status: ready-for-agent
      300 ms gate 不變、慢 open 時出「開啟咪高峰…」、ready 後轉 recording。
 - 待命模式以注入嘅 clock 斷言 10 分鐘自動 disarm、pause 會 disarm、
   pre-roll 被丟棄。
-- 被刻意推翻嘅舊 test：native fallback 嘅 InputStream 次數斷言
-  （2 次 → 1 次；全 fallback 3 次 → 2 次）。要一併更新，唔可以放生。
+- **修正（2026-12-15）**：原稿寫「native fallback 次數 2 → 1、全 fallback
+  3 → 2」。實作落地面對嘅事實係冷啟動第一次**必然**要行完整階梯（未學到
+  rate，冇嘢可以直開），所以既有 pinned 次數斷言 **2 / 3 維持不變**；
+  新契約只係「由第二次 press 起只開一次 stream、零 re-enumeration」，另加
+  test 釘住。ADR-0006 Consequences 已同步。
 - Prior art：`OpenCaptureTest`、`RecorderNativeRateFallbackTest`、
   `StartStopTest`、`PipelineTest`、`GestureTimingTest`、
   `MicTestChoreographyTest`（settings 咪高峰測試共用同一 ladder）、

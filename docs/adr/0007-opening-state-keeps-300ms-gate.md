@@ -27,8 +27,9 @@ press 過咗 300 ms tap 門檻才出,咁一個誤觸嘅短按就唔會閃一個 
 引入第三個狀態,唔改 300 ms 門檻本身:
 
 - Session 生命週期變成 `IDLE | OPENING | RECORDING`(另加 `busy`)。
-- `start()` 改為 `start_async(on_ready)`:press 即刻入 `OPENING` 並返,
-  stream 喺 worker 開,成功才轉 `RECORDING` 並回呼。
+- `start_async(on_ready)` 係 hook 路徑:一入 `OPENING` 即返,stream 喺
+  worker 開,成功才轉 `RECORDING` 並回呼。`start()` 本身保持公開、同步
+  (直接呼叫者與 test 假件仍然用佢)。
 - 300 ms 內 ready → 行為同今日一樣,出黃色 recording,短按零閃爍。
 - 300 ms 後仍未 ready → 出「開啟咪高峰…」狀態(唔同色),ready 才轉黃。
   **渲染方式**:用現有 text pill(帶文字),唔新增第四個 raster mode ——
@@ -52,8 +53,12 @@ press 過咗 300 ms tap 門檻才出,咁一個誤觸嘅短按就唔會閃一個 
 
 - `GestureTimingTest` 要加 OPENING 語義嘅 test;原本「hold timer 出
   recording bubble」嘅 test 仍然要綠。
-- Bubble 多一個 `opening` mode(顏色同 recording 唔同),動畫循環唔變。
-- `Session.start()` 由同步變異步,所有呼叫點(session / controller /
-  test 假件)要跟住改。`busy` 語義不變。
+- Bubble 唔新增 mode:「開啟咪高峰…」用現有 text pill 呈現(帶文字),
+  動畫循環唔變。
+- `Session.start()` 保持公開、同步;新增 `start_async(on_ready)` 做 hook
+  路徑,controller 由 `start()` 轉用它。`busy` 語義不變。
+- `OPENING` 期間取消只 invalidate 個 open token;實際關 stream 由
+  in-flight worker 落腳時做(`Session.stop_if_opening`),所以 mic 指示燈
+  會亮到嗰次 open 結束為止 —— 期間 `recording` 全程維持 False。
 - 錄音期間 hook callback 變成 µs 級,順帶消除「Windows 靜靜拔掉過慢
   low-level hook」嘅風險。另加 callback 停留 >2 秒嘅 watchdog。
