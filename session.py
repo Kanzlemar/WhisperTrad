@@ -55,8 +55,15 @@ class Session:
         t = threading.Thread(target=fn, daemon=True)
         t.start()
 
-    def start(self):
-        """Open the mic. Returns False (with an error bubble) on failure."""
+    def start(self, token=None):
+        """Open the mic. Returns False (with an error bubble) on failure.
+
+        ``token`` is the open generation ``start_async`` owns. When a release
+        cancelled that press while the stream was still opening, the token no
+        longer matches, so the mic is closed again and ``recording`` is never
+        published for a press the user already dropped: publishing it, even
+        briefly, would let a later stop deliver an empty transcript (ADR-0007).
+        """
         press = timing.current()   # this press, not whatever replaced it
         if self.busy:
             return False
@@ -72,9 +79,22 @@ class Session:
             with self._state_lock:
                 self.state = IDLE
             return False
-        self.recording = True
         with self._state_lock:
-            self.state = RECORDING
+            cancelled = token is not None and token != self._open_token
+            if cancelled:
+                self.state = IDLE
+            else:
+                self.state = RECORDING
+                self.recording = True
+        if cancelled:
+            try:
+                self._recorder.stop()
+            except Exception:
+                pass
+            self._log("OPEN OVERTAKEN BY RELEASE - mic closed, press dropped")
+            timing.mark("open_cancelled")
+            timing.finish(self._log, press)
+            return False
         self._log("REC_START")
         return True
 
@@ -95,21 +115,13 @@ class Session:
             token = self._open_token
 
         def worker():
-            ok = self.start()
+            ok = self.start(token=token)
             with self._state_lock:
-                self._opening_in_flight = False
-                stale = token != self._open_token
-                if stale or not ok:
+                if not ok:
                     self.state = IDLE
-            if stale:
-                # a release overtook the open: keep no mic
-                if ok:
-                    try:
-                        self._recorder.stop()
-                    except Exception:
-                        pass
-                self.recording = False
-                return
+                # cleared only after start() finished its cleanup: a retry
+                # while the stream is still closing would share one Recorder
+                self._opening_in_flight = False
             if ok and on_ready is not None:
                 on_ready()
 

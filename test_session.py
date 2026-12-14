@@ -66,6 +66,26 @@ class FakeRecorder:
         return self.audio_data
 
 
+class ObserverRecorder(FakeRecorder):
+    """A fake recorder that snapshots the session's public state when it closes.
+
+    The session's contract is that a press the user already released is never
+    published as ``recording``; the only moment observable from outside is the
+    moment the mic is closed, so the state is read there.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.rig = None
+        self.state_at_stop = []
+
+    def stop(self):
+        super().stop()
+        if self.rig is not None:
+            session = self.rig.session
+            self.state_at_stop.append((session.state, session.recording))
+
+
 
 class FakeTranscriber:
     def __init__(self, transcript=None, error=None):
@@ -260,6 +280,22 @@ class AsyncStartTest(unittest.TestCase):
         self.assertEqual(self.r.recorder.stopped, 1)   # and is released
         self.assertFalse(self.session.recording)
         self.assertEqual(self.session.state, "idle")
+
+
+    def test_a_cancelled_open_never_publishes_recording(self):
+        # A release that lands mid-open must close the mic and drop the press.
+        # Publishing RECORDING even briefly would let a later stop deliver an
+        # empty transcript, which ADR-0007 explicitly forbids.
+        recorder = ObserverRecorder()
+        self.r = Rig(recorder=recorder, runner=self.runner)
+        recorder.rig = self.r
+        self.session = self.r.session
+
+        self.session.start_async()
+        self.assertTrue(self.session.stop_if_opening())
+        self.runner.run_all()               # the late open lands anyway
+
+        self.assertEqual(recorder.state_at_stop, [("idle", False)])
 
 
 class PipelineTest(unittest.TestCase):
