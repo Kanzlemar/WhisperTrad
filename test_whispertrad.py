@@ -69,8 +69,9 @@ class LoggingSeamsTest(unittest.TestCase):
             whispertrad.log("diagnostic line")
         with open(log_path, "r", encoding="utf-8") as f:
             content = f.read()
-        # log() prefixes each line with an HH:MM:SS timestamp
-        self.assertRegex(content, r"^\d{2}:\d{2}:\d{2} diagnostic line\n$")
+        # log() prefixes each line with an HH:MM:SS.mmm timestamp: latency work
+        # needs sub-second resolution or a slow press is unmeasurable.
+        self.assertRegex(content, r"^\d{2}:\d{2}:\d{2}\.\d{3} diagnostic line\n$")
 
     def test_excepthooks_route_traceback_to_log(self):
         received = []
@@ -111,6 +112,120 @@ class LoggingSeamsTest(unittest.TestCase):
         finally:
             sys.excepthook = sys.__excepthook__
             threading.excepthook = threading.__excepthook__
+
+
+class LogRotationTest(unittest.TestCase):
+    """Ticket 01: the log must not grow across app versions forever."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.log_path = os.path.join(self._tmp.name, "app.log")
+
+    def _write(self, path, size):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("x" * size)
+
+    def test_undersized_log_is_left_alone(self):
+        self._write(self.log_path, 10)
+        self.assertFalse(whispertrad.rotate_log(self.log_path, max_bytes=100))
+        self.assertTrue(os.path.exists(self.log_path))
+        self.assertFalse(os.path.exists(self.log_path + ".1"))
+
+    def test_oversized_log_moves_to_one_previous_file(self):
+        self._write(self.log_path, 500)
+        self.assertTrue(whispertrad.rotate_log(self.log_path, max_bytes=100))
+        self.assertFalse(os.path.exists(self.log_path))
+        with open(self.log_path + ".1", "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.read()), 500)
+
+    def test_rotation_keeps_exactly_one_previous_file(self):
+        self._write(self.log_path + ".1", 7)
+        self._write(self.log_path, 500)
+        self.assertTrue(whispertrad.rotate_log(self.log_path, max_bytes=100))
+        with open(self.log_path + ".1", "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.read()), 500)  # replaced, not appended
+        self.assertEqual(
+            [n for n in os.listdir(self._tmp.name) if n.startswith("app.log")],
+            ["app.log.1"])
+
+    def test_missing_log_is_not_an_error(self):
+        self.assertFalse(whispertrad.rotate_log(self.log_path, max_bytes=100))
+
+
+class HookWatchTest(unittest.TestCase):
+    """ADR-0007: a hook callback long enough for Windows to drop it must shout."""
+
+    def test_short_callback_stays_silent(self):
+        from unittest import mock
+        lines, notes = [], []
+        with mock.patch.object(whispertrad, "log", lines.append), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            self.assertFalse(whispertrad.hook_watch(0.2))
+        self.assertEqual(lines, [])
+        self.assertEqual(notes, [])
+
+    def test_long_callback_warns_without_blocking_the_hook(self):
+        from unittest import mock
+        lines, notes = [], []
+        with mock.patch.object(whispertrad, "log", lines.append), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            self.assertTrue(whispertrad.hook_watch(3.0))
+            for _ in range(200):
+                if lines and notes:
+                    break
+                time.sleep(0.01)
+        self.assertTrue(any("hook blocked" in line for line in lines))
+        self.assertEqual(len(notes), 1)
+
+
+class MicDiagnosisTest(unittest.TestCase):
+    """Ticket 01: the tray diagnostic is a one-shot, off-thread measurement."""
+
+    def test_diagnosis_logs_every_row_and_notifies_once(self):
+        from unittest import mock
+        lines, notes = [], []
+        rows = [{"index": 0, "name": "Mic", "hostapi": "MME", "rate": 48000,
+                 "ms": 12.0, "error": None},
+                {"index": 2, "name": "Mic", "hostapi": "Windows WASAPI",
+                 "rate": 44100, "ms": 9.0, "error": None}]
+        with mock.patch.object(
+                whispertrad, "current_settings",
+                return_value={"recording": {"device": "Mic",
+                                            "sample_rate": 16000}}), \
+             mock.patch.object(whispertrad.audio_io, "diagnose_open_times",
+                               return_value=(3.0, rows)), \
+             mock.patch.object(whispertrad, "log", lines.append), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            whispertrad.diagnose_mic()
+            for _ in range(200):        # the worker is a real thread
+                if notes:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("MIC DIAG", notes[0])
+        logged = [line for line in lines if "MIC DIAG" in line]
+        self.assertEqual(len(logged), 2)
+        self.assertTrue(any("WASAPI" in line for line in logged))
+
+    def test_diagnosis_failure_is_visible_not_raised(self):
+        from unittest import mock
+        notes = []
+        with mock.patch.object(whispertrad, "current_settings",
+                               side_effect=RuntimeError("no store")), \
+             mock.patch.object(whispertrad, "log", lambda msg: None), \
+             mock.patch.object(whispertrad, "notify",
+                               lambda msg, **kw: notes.append(msg)):
+            whispertrad.diagnose_mic()
+            for _ in range(200):
+                if notes:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("診斷失敗", notes[0])
 
 
 class StartTrayMissingDepsTest(unittest.TestCase):
@@ -567,7 +682,7 @@ class TruthfulStartupStatusTest(unittest.TestCase):
                 whispertrad.paths, "build_stamp_file",
                 return_value=os.path.join(tmp.name, "build.json")):
             content = self.run_main_capture_log(tmp)
-        self.assertRegex(content, r"(?m)^..:..:.. dev run \(no build stamp\)$")
+        self.assertRegex(content, r"(?m)^..:..:..\.\d{3} dev run \(no build stamp\)$")
 
     def test_banner_includes_stamp_hash_and_date_when_present(self):
         import json as _json

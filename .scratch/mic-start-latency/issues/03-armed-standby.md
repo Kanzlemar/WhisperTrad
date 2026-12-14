@@ -7,7 +7,8 @@
 
 **Blocked by:** 01 (量度要先證實歸因), 02 (待命模式建喺非同步 open 之上)
 
-**Status:** ready-for-agent
+**Status:** blocked — waiting on the ticket 01 measurement (device wake vs
+ladder vs enumeration). Not implemented, by design.
 
 > **Conditional:** 只有 ticket 01 證實 10 秒坐喺「device 喚醒」
 > (`open@native` >70% 且其他 host API 冇更快路)才實作。若歸因落喺

@@ -1,9 +1,11 @@
 # Tests for the audio_io module. Pure stdlib + numpy; no audio engine needed
 # for resolution/encoding logic.
+import ctypes
 import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -399,6 +401,258 @@ class RecorderStartContractTest(unittest.TestCase):
             _, kwargs = fake_sd.InputStream.call_args
             self.assertIsNone(kwargs["device"])  # "default" -> system default
             self.assertEqual(kwargs["samplerate"], 16000)
+
+
+class RecorderStartFailureTest(unittest.TestCase):
+    """A stream that opens but refuses to start must not wedge the recorder.
+
+    The ladder only vets ``open``; ``Pa_StartStream`` can still fail on a stale
+    WASAPI handle (AUDCLNT_E_UNSUPPORTED_FORMAT after the device churned
+    underneath a long-running process). Leaving that stream assigned leaks a
+    client per press, and keeping the learned index/rate makes every later
+    press retry the same broken path until the app is restarted.
+    """
+
+    MIC = {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+           "default_samplerate": 48000}
+
+    def _fake_sd(self, start_error):
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [dict(self.MIC)]
+        fake_sd.query_hostapis.return_value = []
+        opened = []
+
+        def _input(**kwargs):
+            if kwargs.get("samplerate") == 16000:
+                raise Exception("Invalid sample rate")   # the C270 case
+            stream = mock.Mock()
+            opened.append(stream)
+            if start_error is not None and len(opened) == 2:
+                stream.start.side_effect = start_error
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        sys.modules["sounddevice"] = fake_sd
+        return fake_sd, opened
+
+    def test_failed_start_closes_the_stream_and_forgets_the_learned_path(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, opened = self._fake_sd(
+                Exception("Error starting stream: Unanticipated host error "
+                          "AUDCLNT_E_UNSUPPORTED_FORMAT"))
+            r = audio_io.Recorder(sample_rate=16000, device="Mic")
+            r.start()                                   # learns 48000
+            self.assertIn(("Mic", 16000), r._rate_cache)
+            r.stop()
+
+            with self.assertRaises(Exception):
+                r.start()                               # the wedged press
+
+            self.assertIsNone(r._stream)                # no half-open stream
+            self.assertTrue(opened[1].close.called)     # and it was released
+            self.assertNotIn(("Mic", 16000), r._rate_cache)
+
+            # the next press must re-enumerate instead of replaying the
+            # poisoned index/rate straight from the cache
+            queries = fake_sd.query_devices.call_count
+            r.start()
+            self.assertGreater(fake_sd.query_devices.call_count, queries)
+            r.stop()
+
+
+class ThreadApartmentTest(unittest.TestCase):
+    """A dictation opens on a fresh worker thread on every press (ADR-0007).
+
+    PortAudio's WASAPI backend will not start a stream on a thread without a
+    COM apartment: measured on the C270, 0 of 6 starts succeed without one and
+    6 of 6 with one (the failure surfaces as AUDCLNT_E_UNSUPPORTED_FORMAT).
+    Python threads start with none, so the capture seam has to establish it —
+    for the thread doing the opening, not once for the process.
+    """
+
+    def _run_on_new_thread(self, fn):
+        out = []
+        t = threading.Thread(target=lambda: out.append(fn()))
+        t.start()
+        t.join()
+        return out[0]
+
+    def test_establishes_the_apartment_once_per_thread(self):
+        calls = []
+
+        def fake_co_initialize(unk, flags):
+            calls.append(threading.get_ident())
+            return 0   # S_OK
+
+        with mock.patch.object(ctypes.windll.ole32, "CoInitializeEx",
+                               side_effect=fake_co_initialize):
+            def body():
+                return (audio_io.ensure_com_initialized(),
+                        audio_io.ensure_com_initialized())
+
+            self.assertEqual(self._run_on_new_thread(body), (True, True))
+            self.assertEqual(len(calls), 1)   # the second call reused it
+
+            self._run_on_new_thread(body)
+            self.assertEqual(len(calls), 2)   # a new thread needs its own
+
+    def test_recorder_start_initialises_the_apartment_on_its_thread(self):
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1}]
+        fake_sd.query_hostapis.return_value = []
+        seen = []
+        real = audio_io.ensure_com_initialized
+
+        def spy():
+            seen.append(threading.get_ident())
+            return real()
+
+        with mock.patch.dict(sys.modules), \
+                mock.patch.object(audio_io, "ensure_com_initialized", spy):
+            sys.modules["sounddevice"] = fake_sd
+            r = audio_io.Recorder(sample_rate=16000, device="Mic")
+
+            def body():
+                r.start()
+                return threading.get_ident()
+
+            opener = self._run_on_new_thread(body)
+            r.stop()
+        self.assertEqual(seen[0], opener)   # initialised on the opening thread
+
+
+class DiagnoseOpenTimesTest(unittest.TestCase):
+    """Ticket 01: the one-shot tray diagnostic must cover every host API.
+
+    Dictation only ever opens the WASAPI variant, so the diagnostic answers a
+    different question: does *any* host API open this mic quickly after idle?
+    """
+
+    DEVICES = [
+        {"name": "Mic (Webcam)", "hostapi": 0, "max_input_channels": 1,
+         "default_samplerate": 48000},
+        {"name": "Speakers", "hostapi": 0, "max_input_channels": 0,
+         "default_samplerate": 48000},
+        {"name": "Mic (Webcam)", "hostapi": 1, "max_input_channels": 1,
+         "default_samplerate": 44100},
+    ]
+    APIS = [{"name": "MME"}, {"name": "Windows WASAPI"}]
+
+    def _run(self, open_stream):
+        return audio_io.diagnose_open_times(
+            "Mic", 16000,
+            query_devices=lambda: self.DEVICES,
+            query_hostapis=lambda: self.APIS,
+            open_stream=open_stream)
+
+    def test_covers_every_matching_entry_and_names_the_host_api(self):
+        seen = []
+
+        def open_stream(index, rate):
+            seen.append((index, rate))
+            return mock.Mock()
+
+        _, rows = self._run(open_stream)
+        self.assertEqual(seen, [(0, 48000), (2, 44100)])
+        self.assertEqual([r["hostapi"] for r in rows], ["MME",
+                                                        "Windows WASAPI"])
+        self.assertEqual([r["rate"] for r in rows], [48000, 44100])
+
+    def test_records_open_cost_per_entry(self):
+        def open_stream(index, rate):
+            if index == 0:
+                import time
+                time.sleep(0.05)
+            return mock.Mock()
+
+        _, rows = self._run(open_stream)
+        self.assertGreaterEqual(rows[0]["ms"], 40.0)
+        self.assertLess(rows[1]["ms"], 40.0)
+
+    def test_failed_open_is_reported_not_raised(self):
+        def open_stream(index, rate):
+            raise Exception("invalid rate")
+
+        _, rows = self._run(open_stream)
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn("invalid rate", row["error"])
+            self.assertIsNotNone(row["ms"])
+
+    def test_output_only_devices_are_skipped(self):
+        _, rows = self._run(lambda index, rate: mock.Mock())
+        self.assertNotIn(1, [r["index"] for r in rows])
+
+    def test_format_names_the_fastest_entry(self):
+        _, rows = self._run(lambda index, rate: mock.Mock())
+        text = audio_io.format_diagnosis(12.3, rows)
+        self.assertIn("enum=", text)
+        self.assertIn("WASAPI", text)
+
+
+class LearnedDeviceRateTest(unittest.TestCase):
+    """Ticket 02 / ADR-0006: pay the ladder once per device, then open once."""
+
+    def _fake_sd(self, fails=((0, 16000),)):
+        if "sounddevice" in sys.modules:
+            del sys.modules["sounddevice"]
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1,
+             "default_samplerate": 48000}]
+        fake_sd.query_hostapis.return_value = []
+        stream = mock.Mock()
+
+        def _input(**kwargs):
+            if (kwargs.get("device"), kwargs.get("samplerate")) in fails:
+                raise Exception("open failed for %s" % kwargs)
+            return stream
+
+        fake_sd.InputStream.side_effect = _input
+        sys.modules["sounddevice"] = fake_sd
+        return fake_sd, stream
+
+    def test_second_open_uses_the_learned_rate_in_one_call(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd()
+            cache = {}
+            audio_io.open_capture("Mic", 16000, cache=cache)
+            self.assertEqual(len(fake_sd.InputStream.call_args_list), 2)
+            fake_sd.InputStream.reset_mock()
+            _, opened = audio_io.open_capture("Mic", 16000, cache=cache)
+            calls = fake_sd.InputStream.call_args_list
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].kwargs["samplerate"], 48000)
+            self.assertEqual(opened, 48000)
+
+    def test_learned_open_never_reenumerates_the_devices(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd()
+            cache = {}
+            audio_io.open_capture("Mic", 16000, cache=cache)
+            fake_sd.query_devices.reset_mock()
+            fake_sd.query_hostapis.reset_mock()
+            audio_io.open_capture("Mic", 16000, cache=cache)
+            self.assertEqual(fake_sd.query_devices.call_count, 0)
+            self.assertEqual(fake_sd.query_hostapis.call_count, 0)
+
+    def test_stale_learned_rate_falls_back_to_the_ladder(self):
+        with mock.patch.dict(sys.modules):
+            fake_sd, _ = self._fake_sd(fails=((0, 16000), (0, 96000)))
+            cache = {("Mic", 16000): {"index": 0, "rate": 96000}}
+            _, opened = audio_io.open_capture("Mic", 16000, cache=cache)
+            self.assertEqual(opened, 48000)
+            self.assertEqual(cache[("Mic", 16000)]["rate"], 48000)
+
+    def test_default_device_is_never_cached(self):
+        with mock.patch.dict(sys.modules):
+            self._fake_sd(fails=())
+            cache = {}
+            audio_io.open_capture("default", 16000, cache=cache)
+            self.assertEqual(cache, {})
 
 
 if __name__ == "__main__":

@@ -1,14 +1,22 @@
 # session.py - the record->deliver lifecycle behind a small interface.
 #
-# Gesture events drive it: ``start()`` on press, ``stop_and_deliver()`` at the
-# end of a hold (or a locked-mode stop), ``discard()`` for a stray tap. The
-# dependencies (recorder, transcriber, converter, deliver, notifier) arrive as
-# injected adapters so the orchestration is unit-testable; the settings
-# decisions it applies — the recording device/sample rate, whether to convert
-# to Traditional, and the delivery mode — arrive as injected policy callables
-# through the same seam. The tough global state it used to drag around now
-# concentrates here.
+# Gesture events drive it: ``start_async()`` on press (the mic opens off the
+# hook thread, so the session sits in ``opening`` until it lands),
+# ``stop_and_deliver()`` at the end of a hold (or a locked-mode stop),
+# ``stop_if_opening()`` for a release that arrives before the mic is ready,
+# and ``discard()`` for a stray tap. The dependencies (recorder, transcriber,
+# converter, deliver, notifier) arrive as injected adapters so the
+# orchestration is unit-testable; the settings decisions it applies — the
+# recording device/sample rate, whether to convert to Traditional, and the
+# delivery mode — arrive as injected policy callables through the same seam.
+# The tough global state it used to drag around now concentrates here.
 import threading
+
+import timing
+
+IDLE = "idle"
+OPENING = "opening"
+RECORDING = "recording"
 
 
 class Session:
@@ -31,14 +39,32 @@ class Session:
         self._run_in_background = run_in_background or self._default_background
         self.recording = False
         self.busy = False
+        # Lifecycle (ADR-0007): idle -> opening -> recording. `recording` stays
+        # the "audio is really being captured" flag so existing readers keep
+        # their meaning; `state` adds the in-between the mic needs.
+        self.state = IDLE
+        self._state_lock = threading.Lock()
+        self._open_token = 0
+        # Only one open may be in flight: a second one racing the first would
+        # share one Recorder, so the stale worker's cleanup could stop the
+        # stream a newer press just opened.
+        self._opening_in_flight = False
 
     @staticmethod
     def _default_background(fn):
         t = threading.Thread(target=fn, daemon=True)
         t.start()
 
-    def start(self):
-        """Open the mic. Returns False (with an error bubble) on failure."""
+    def start(self, token=None):
+        """Open the mic. Returns False (with an error bubble) on failure.
+
+        ``token`` is the open generation ``start_async`` owns. When a release
+        cancelled that press while the stream was still opening, the token no
+        longer matches, so the mic is closed again and ``recording`` is never
+        published for a press the user already dropped: publishing it, even
+        briefly, would let a later stop deliver an empty transcript (ADR-0007).
+        """
+        press = timing.current()   # this press, not whatever replaced it
         if self.busy:
             return False
         cfg = self._get_settings()
@@ -48,17 +74,93 @@ class Session:
         except Exception as e:
             self._log("RECORD START FAILED: " + repr(e))
             self._bubble("error", hold_s=2.5)
+            timing.mark("start_failed")
+            timing.finish(self._log, press)
+            with self._state_lock:
+                self.state = IDLE
             return False
-        self.recording = True
+        with self._state_lock:
+            cancelled = token is not None and token != self._open_token
+            if cancelled:
+                self.state = IDLE
+            else:
+                self.state = RECORDING
+                self.recording = True
+        if cancelled:
+            try:
+                self._recorder.stop()
+            except Exception:
+                pass
+            self._log("OPEN OVERTAKEN BY RELEASE - mic closed, press dropped")
+            timing.mark("open_cancelled")
+            timing.finish(self._log, press)
+            return False
         self._log("REC_START")
+        return True
+
+    def start_async(self, on_ready=None):
+        """Start capturing without blocking the caller; True when one started.
+
+        The open runs inside the low-level keyboard hook, so doing it inline
+        means a slow mic delays every key event and can get the hook dropped by
+        Windows. The session sits in ``opening`` until the worker lands (or
+        until a release cancels it — see ``stop_if_opening``).
+        """
+        with self._state_lock:
+            if self.busy or self.recording or self._opening_in_flight:
+                return False
+            self.state = OPENING
+            self._opening_in_flight = True
+            self._open_token += 1
+            token = self._open_token
+
+        def worker():
+            ok = self.start(token=token)
+            with self._state_lock:
+                if not ok:
+                    self.state = IDLE
+                # cleared only after start() finished its cleanup: a retry
+                # while the stream is still closing would share one Recorder
+                self._opening_in_flight = False
+            if ok and on_ready is not None:
+                on_ready()
+
+        self._run_in_background(worker)
+        return True
+
+    def stop_if_opening(self):
+        """A release landed while the mic was still opening (ADR-0007).
+
+        Treat it as a stray tap: cancel the open, keep no recording, and say so
+        — instead of turning the queued release into a phantom "hold" that
+        delivers an empty transcript.
+        """
+        with self._state_lock:
+            if self.state != OPENING:
+                return False
+            self._open_token += 1
+            self.state = IDLE
+        self.recording = False
+        self._log("RELEASE WHILE OPENING - dropping this press")
+        self._bubble("error", text="咪高峰未開好 · 請再撳一次", hold_s=3)
+        timing.mark("opening_release")
+        timing.finish(self._log)
         return True
 
     def stop_and_deliver(self):
         """Stop, transcribe, convert, and deliver — one full dictation cycle."""
         if self.busy:
             return
+        if self.state == OPENING:
+            # Nothing was captured yet, so there is nothing to deliver: cancel
+            # the press and say so rather than delivering an empty transcript
+            # and leaving the late open unowned (ADR-0007).
+            self.stop_if_opening()
+            return
         self.recording = False
         self.busy = True
+        with self._state_lock:
+            self.state = IDLE
         self._log("REC_STOP, transcribing")
         self._bubble("processing")
         try:
@@ -119,8 +221,13 @@ class Session:
     def discard(self):
         """Stop and drop any recording without transcribing (a stray tap)."""
         self.recording = False
+        with self._state_lock:
+            self.state = IDLE
+            self._open_token += 1     # also invalidate an in-flight open
         try:
             self._recorder.stop()
         except Exception:
             pass
         self._hide_bubble()
+        timing.mark("discard")
+        timing.finish(self._log)

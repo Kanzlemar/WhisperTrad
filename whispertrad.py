@@ -79,12 +79,42 @@ def current_settings():
     return settings_mod.get_settings(paths.settings_file())
 
 
+LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
 def log(msg):
+    """Append one timestamped line to app.log.
+
+    Milliseconds matter here: the whole point of the dictation-latency work is
+    a press that can take seconds, and a second-resolution stamp cannot tell a
+    300 ms open from a 10 s one.
+    """
     try:
+        now = time.time()
+        stamp = time.strftime("%H:%M:%S", time.localtime(now))
         with open(paths.log_path(), "a", encoding="utf-8") as f:
-            f.write(time.strftime("%H:%M:%S") + " " + msg + "\n")
+            f.write("%s.%03d %s\n" % (stamp, int(now * 1000) % 1000, msg))
     except Exception:
         pass
+
+
+def rotate_log(path, max_bytes=LOG_MAX_BYTES):
+    """Move an oversized log aside as ``<path>.1``; keep exactly one previous.
+
+    app.log is append-only across app versions, so without this a latency
+    report is buried among several builds' worth of lines. Returns True when a
+    rotation actually happened.
+    """
+    try:
+        if max_bytes <= 0 or os.path.getsize(path) < max_bytes:
+            return False
+    except OSError:
+        return False
+    try:
+        os.replace(path, path + ".1")  # replaces any older previous file
+        return True
+    except OSError:
+        return False
 
 
 def redirect_stdio(log_path):
@@ -231,19 +261,43 @@ def quit_app():
         USER32.PostThreadMessageW(_main_thread_id, WM_QUIT, 0, 0)
 
 
-def handle_event(kind, vk):
+def handle_event(kind, vk, hook_in_t=None):
     """Delegate one key event to the dictation controller.
 
     ``_controller`` is wired in ``main()``; before that (or without a hook) the
     event is ignored. Returns True when the key must be swallowed.
     """
     if _controller is not None:
-        return _controller.handle_event(kind, vk)
+        return _controller.handle_event(kind, vk, hook_in_t=hook_in_t)
     return False
+
+
+HOOK_SLOW_S = 2.0
+
+
+def hook_watch(elapsed_s):
+    """Warn when one hook callback ran long enough for Windows to drop it.
+
+    A blocking low-level keyboard hook is bypassed after Windows' patience
+    runs out and can be silently unhooked, which kills the hotkey until the
+    app restarts. The warning itself must never run inline, so it goes to a
+    thread. Returns True when it fired.
+    """
+    if elapsed_s <= HOOK_SLOW_S:
+        return False
+
+    def warn():
+        msg = "hook blocked %.1fs - Windows may drop the hotkey" % elapsed_s
+        log(msg)
+        notify(msg, hold_s=5)
+
+    threading.Thread(target=warn, daemon=True, name="hook-watch").start()
+    return True
 
 
 def hook_proc(nCode, wParam, lParam):
     """Thin Win32 adapter: decode the event, then delegate to handle_event."""
+    t_in = time.perf_counter()
     if nCode >= 0:
         kbd = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         vk = kbd.vkCode
@@ -253,8 +307,11 @@ def hook_proc(nCode, wParam, lParam):
             kind = "up"
         else:
             kind = None
-        if kind is not None and handle_event(kind, vk):
-            return 1  # swallow so it doesn't reach the OS
+        if kind is not None:
+            swallow = handle_event(kind, vk, t_in)
+            hook_watch(time.perf_counter() - t_in)
+            if swallow:
+                return 1  # swallow so it doesn't reach the OS
     return USER32.CallNextHookEx(None, nCode, wParam, lParam)
 
 
@@ -347,8 +404,34 @@ def _settings_gui_boot():
             _log_win = None
 
 
+def diagnose_mic():
+    """Tray action: time one open per host API entry for the configured mic.
+
+    Runs off the tray thread because it opens real device streams, and it is a
+    one-shot action rather than part of dictation: the answer goes to the log
+    in full detail and to the bubble as one comparison line.
+    """
+    def worker():
+        try:
+            rec = current_settings().get("recording", {})
+            enum_ms, rows = audio_io.diagnose_open_times(
+                rec.get("device", "default"), rec.get("sample_rate", 16000))
+            for row in rows:
+                log("MIC DIAG %-16s index=%d rate=%d open=%.0fms start=%.0fms%s"
+                    % (row["hostapi"], row["index"], row["rate"],
+                       row["ms"] or 0.0, row.get("start_ms") or 0.0,
+                       "" if row["error"] is None
+                       else " error=" + row["error"]))
+            notify(audio_io.format_diagnosis(enum_ms, rows), hold_s=8)
+        except Exception as e:
+            log("mic diagnosis failed: " + repr(e))
+            notify("咪高峰診斷失敗", hold_s=4)
+
+    threading.Thread(target=worker, daemon=True, name="mic-diagnosis").start()
+
+
 def _start_tray():
-    """Optional pystray tray icon: 設定 / 暫停錄音 / 開啟 Debug Log / 退出.
+    """Optional pystray tray icon: 設定 / 暫停錄音 / 咪高峰診斷 / Debug Log / 退出.
 
     Without pystray/PIL (wrong interpreter — e.g. Python 3.14 next to the
     bat-pinned 3.10) the icon cannot exist and Settings would be unreachable,
@@ -376,6 +459,7 @@ def _start_tray():
                 checked=lambda item: _controller is not None and _controller.paused,
             ),
             pystray.MenuItem("開啟 Debug Log", lambda: open_log_viewer()),
+            pystray.MenuItem("咪高峰診斷", lambda: diagnose_mic()),
             pystray.MenuItem("退出", lambda: quit_app()),
         )
         icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "
@@ -430,6 +514,10 @@ def main():
     global _controller, _cfg_store
 
     _main_thread_id = KERNEL32.GetCurrentThreadId()
+
+    # Rotate before anything writes: a log spanning several app versions makes
+    # a latency report unreadable, and the diagnostic work depends on the log.
+    rotate_log(paths.log_path())
 
     # No console in a windowed build: send everything to app.log instead.
     out, err = redirect_stdio(paths.log_path())
