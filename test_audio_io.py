@@ -1,9 +1,11 @@
 # Tests for the audio_io module. Pure stdlib + numpy; no audio engine needed
 # for resolution/encoding logic.
+import ctypes
 import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -458,6 +460,68 @@ class RecorderStartFailureTest(unittest.TestCase):
             r.start()
             self.assertGreater(fake_sd.query_devices.call_count, queries)
             r.stop()
+
+
+class ThreadApartmentTest(unittest.TestCase):
+    """A dictation opens on a fresh worker thread on every press (ADR-0007).
+
+    PortAudio's WASAPI backend will not start a stream on a thread without a
+    COM apartment: measured on the C270, 0 of 6 starts succeed without one and
+    6 of 6 with one (the failure surfaces as AUDCLNT_E_UNSUPPORTED_FORMAT).
+    Python threads start with none, so the capture seam has to establish it —
+    for the thread doing the opening, not once for the process.
+    """
+
+    def _run_on_new_thread(self, fn):
+        out = []
+        t = threading.Thread(target=lambda: out.append(fn()))
+        t.start()
+        t.join()
+        return out[0]
+
+    def test_establishes_the_apartment_once_per_thread(self):
+        calls = []
+
+        def fake_co_initialize(unk, flags):
+            calls.append(threading.get_ident())
+            return 0   # S_OK
+
+        with mock.patch.object(ctypes.windll.ole32, "CoInitializeEx",
+                               side_effect=fake_co_initialize):
+            def body():
+                return (audio_io.ensure_com_initialized(),
+                        audio_io.ensure_com_initialized())
+
+            self.assertEqual(self._run_on_new_thread(body), (True, True))
+            self.assertEqual(len(calls), 1)   # the second call reused it
+
+            self._run_on_new_thread(body)
+            self.assertEqual(len(calls), 2)   # a new thread needs its own
+
+    def test_recorder_start_initialises_the_apartment_on_its_thread(self):
+        fake_sd = mock.Mock()
+        fake_sd.query_devices.return_value = [
+            {"name": "Mic", "hostapi": 0, "max_input_channels": 1}]
+        fake_sd.query_hostapis.return_value = []
+        seen = []
+        real = audio_io.ensure_com_initialized
+
+        def spy():
+            seen.append(threading.get_ident())
+            return real()
+
+        with mock.patch.dict(sys.modules), \
+                mock.patch.object(audio_io, "ensure_com_initialized", spy):
+            sys.modules["sounddevice"] = fake_sd
+            r = audio_io.Recorder(sample_rate=16000, device="Mic")
+
+            def body():
+                r.start()
+                return threading.get_ident()
+
+            opener = self._run_on_new_thread(body)
+            r.stop()
+        self.assertEqual(seen[0], opener)   # initialised on the opening thread
 
 
 class DiagnoseOpenTimesTest(unittest.TestCase):

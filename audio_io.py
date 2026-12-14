@@ -13,6 +13,34 @@ import numpy as np
 
 import timing
 
+_thread_com_ready = threading.local()
+
+
+def ensure_com_initialized():
+    """Give the calling thread a COM apartment before it touches a WASAPI stream.
+
+    PortAudio's WASAPI backend needs an apartment on the thread that opens and
+    starts the stream. A thread that has none opens the stream fine and then
+    fails every ``start()`` with ``WdmSyncIoctl ... GLE = 0x00000490`` (surfaced
+    as ``AUDCLNT_E_UNSUPPORTED_FORMAT``) — measured 0/6 starts without an
+    apartment and 6/6 with one. Python threads start with no apartment, and the
+    dictation open now runs on a fresh worker thread per press (ADR-0007), so
+    the apartment has to be established there rather than inherited.
+
+    Idempotent per thread: S_FALSE and RPC_E_CHANGED_MODE both mean the thread
+    already has an apartment, which is all PortAudio needs, so neither is an
+    error here. Returns True when the thread is known to have one.
+    """
+    if getattr(_thread_com_ready, "ready", False):
+        return True
+    try:
+        import ctypes
+        ctypes.windll.ole32.CoInitializeEx(None, 0x2)  # STA
+    except Exception:
+        return False
+    _thread_com_ready.ready = True
+    return True
+
 
 def list_input_devices():
     """Input devices as [{index, name}]; empty when sounddevice is unavailable."""
@@ -192,6 +220,7 @@ def diagnose_open_times(device, sample_rate=16000, query_devices=None,
         query_hostapis = sd.query_hostapis
     if open_stream is None:
         open_stream = _default_open_stream
+    ensure_com_initialized()   # runs on its own worker thread (tray action)
 
     t0 = time.perf_counter()
     devices = query_devices()
@@ -336,6 +365,7 @@ class Recorder:
 
     def start(self, device=None, sample_rate=None):
         import sounddevice as sd
+        ensure_com_initialized()   # a fresh worker thread has no apartment
         self._chunks = []
         device = device if device is not None else self.device
         sample_rate = sample_rate if sample_rate is not None else self.sample_rate
@@ -398,6 +428,7 @@ class Recorder:
             pass
 
     def stop(self):
+        ensure_com_initialized()   # the stream may be torn down off its opener
         self._close_stream()
         if self._resampler is not None:
             with self._lock:
