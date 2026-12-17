@@ -83,6 +83,12 @@ _PALETTE = {
         "caption": "#7E8DA5",
         "accent": BRAND_ACCENT,
         "success": "#6EE7B7",
+        "keycap_bg": "#202D43",
+        "keycap_border": "#3D5371",
+        "keycap_text": "#E8F6FF",
+        "hover": "#1E2D45",
+        "track": "#2B3B53",
+        "danger": "#FCA5A5",
     },
     "light": {
         "canvas": "#F3F4F7",
@@ -92,6 +98,12 @@ _PALETTE = {
         "caption": "#6B7280",
         "accent": BRAND_ACCENT,
         "success": "#047857",
+        "keycap_bg": "#EEF2F7",
+        "keycap_border": "#CBD5E1",
+        "keycap_text": "#111827",
+        "hover": "#EEF2F7",
+        "track": "#DDE1E8",
+        "danger": "#B91C1C",
     },
 }
 
@@ -124,7 +136,40 @@ def _palette(dark, accent=None):
     if _is_hex_color(accent):
         tokens["accent"] = accent
     tokens["on_accent"] = _contrast_text(tokens["accent"])
+    # accent as *text* on the tile surface: the brand cyan is fine on the
+    # dark canvas but needs a darkened variant on white (WCAG AA-ish 4.5:1).
+    tokens["accent_text"] = _readable_accent(tokens["accent"], tokens["surface"])
     return tokens
+
+
+def _relative_luminance(color):
+    channels = [int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+
+    def linear(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(c) for c in channels)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast_ratio(a, b):
+    la, lb = _relative_luminance(a), _relative_luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _readable_accent(color, surface):
+    """Return accent unchanged when it reads on surface, else a darker mix."""
+    if _contrast_ratio(color, surface) >= 4.5:
+        return color
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    for step in range(1, 101):
+        factor = 1 - step / 100.0
+        candidate = "#%02X%02X%02X" % (
+            round(r * factor), round(g * factor), round(b * factor))
+        if _contrast_ratio(candidate, surface) >= 4.5:
+            return candidate
+    return "#000000"
 
 
 if _HAS_GUI:
@@ -161,19 +206,396 @@ if _HAS_GUI:
             if previous is not None and QtGui.QColor(previous) != self.color:
                 self.colorChanged.emit(self.color)
 
-    class HotkeyCapture(PrimaryPushButton):
-        """A capture-style field: click, then press the new key combo."""
+    # ---- Variant-B tile vocabulary (ticket 02) ----------------------------
+    # Every colour comes from _palette(); the QSS lives in _apply_shell_style
+    # so a theme/accent change re-polishes every tile in one pass. Tickets
+    # 03-05 build their tabs out of the same _Tile/_SettingTile/_TileGrid
+    # vocabulary and put the result in tab_pages[key].column.
 
-        comboChanged = QtCore.Signal(dict)
+    class _TileLabel(QtWidgets.QLabel):
+        """Plain label whose colour/size come from the tile stylesheet tokens."""
+
+        def __init__(self, text="", role="TileHelper", parent=None):
+            super().__init__(text, parent)
+            self.setObjectName(role)
+            # Labels inside a clickable tile must not swallow its mouse.
+            self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+
+    class _TileAction(QtWidgets.QPushButton):
+        """Accent inline action inside a tile (``更改 →`` / ``試咪 →``)."""
+
+        def __init__(self, text, parent=None):
+            super().__init__(text, parent)
+            self.setObjectName("TileAction")
+            self.setCursor(QtCore.Qt.PointingHandCursor)
+            self.setFlat(True)
+            self.setAccessibleName(text)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                               QtWidgets.QSizePolicy.Fixed)
+
+    class _LevelBars(QtWidgets.QWidget):
+        """Small accent-coloured level bars for the 麥克風 tile.
+
+        Static decorative shape while idle; ``set_level`` eases them with the
+        real _MicTest meter (``recording_page.meter.valueChanged``) during a
+        mic test. Painted with the palette accent, never a raw hex.
+        """
+
+        BAR_WIDTH = 5
+        BAR_GAP = 3
+        SHAPE = (4, 7, 12, 6, 15, 9, 5, 13, 8, 3)
+        MAX_SHAPE = 15
 
         def __init__(self, parent=None):
             super().__init__(parent)
+            self._level = 0
+            self._tokens = None
+            self.setFixedWidth(len(self.SHAPE) * self.BAR_WIDTH
+                               + (len(self.SHAPE) - 1) * self.BAR_GAP)
+            self.setFixedHeight(24)
+            self.setAccessibleName("麥克風音量")
+
+        def level(self):
+            return self._level
+
+        def set_level(self, value):
+            try:
+                value = int(round(float(value)))
+            except (TypeError, ValueError):
+                value = 0
+            self._level = max(0, min(100, value))
+            self.update()
+
+        def set_tokens(self, tokens):
+            self._tokens = tokens
+            self.update()
+
+        def paintEvent(self, event):
+            tokens = self._tokens or _palette(isDarkTheme())
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor(tokens["accent"]))
+            width = self.width()
+            height = self.height()
+            for i, base in enumerate(self.SHAPE):
+                frac = float(base) / self.MAX_SHAPE
+                if self._level > 0:
+                    frac = max(0.12, min(1.0, (self._level / 100.0)
+                                         * (0.55 + 0.9 * frac)))
+                bar_h = max(2.0, height * frac)
+                x = i * (self.BAR_WIDTH + self.BAR_GAP)
+                painter.drawRoundedRect(
+                    QtCore.QRectF(x, height - bar_h, self.BAR_WIDTH, bar_h),
+                    1.5, 1.5)
+            painter.end()
+            # keep the base class contract
+            return super().paintEvent(event)
+
+    class _Tile(QtWidgets.QFrame):
+        """Variant-B tile surface: surface fill, 1px border, 16px radius.
+
+        Padding is 22px × 18px. Put content in ``self.body`` (QVBoxLayout)
+        or subclass :class:`_SettingTile` for the caption/value/helper shape.
+        """
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setObjectName("Tile")
+            self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                               QtWidgets.QSizePolicy.Preferred)
+            self.body = QtWidgets.QVBoxLayout(self)
+            self.body.setContentsMargins(22, 18, 22, 18)
+            self.body.setSpacing(6)
+
+        def apply_tokens(self, tokens):
+            for bars in self.findChildren(_LevelBars):
+                bars.set_tokens(tokens)
+
+    class _SettingTile(_Tile):
+        """caption → hero value → helper → accent inline action.
+
+        ``value_widget`` replaces the text hero (e.g. the keycap capture
+        field); ``trailing`` puts a control (a SwitchButton) at the right of
+        the hero row; ``on_click`` makes the whole tile clickable.
+        """
+
+        def __init__(self, caption, value="", helper="", parent=None,
+                     value_size="hero", value_widget=None, trailing=None,
+                     on_click=None):
+            super().__init__(parent)
+            self.caption_label = _TileLabel(caption, "TileCaption")
+            self.body.addWidget(self.caption_label)
+            self.value_row = QtWidgets.QHBoxLayout()
+            self.value_row.setContentsMargins(0, 0, 0, 0)
+            self.value_row.setSpacing(10)
+            self.value_label = None
+            self.value_widget = value_widget
+            if value_widget is not None:
+                self.value_row.addWidget(
+                    value_widget, 0,
+                    QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+            else:
+                role = "TileValue" if value_size == "hero" else "TileValueCompact"
+                self.value_label = _TileLabel(value, role)
+                self.value_label.setWordWrap(True)
+                self.value_row.addWidget(self.value_label, 1)
+            self.value_row.addStretch(1)
+            self.trailing = trailing
+            if trailing is not None:
+                self.value_row.addWidget(trailing, 0, QtCore.Qt.AlignVCenter)
+            self.body.addLayout(self.value_row)
+            self.helper_label = _TileLabel(helper, "TileHelper")
+            self.helper_label.setWordWrap(True)
+            self.body.addWidget(self.helper_label)
+            self.body.addStretch(1)
+            self.action_button = None
+            self._on_click = on_click
+            if on_click is not None:
+                self.setCursor(QtCore.Qt.PointingHandCursor)
+                self.setProperty("clickable", True)
+
+        # -- text accessors (used by tests and by other tickets) --
+
+        def caption_text(self):
+            return self.caption_label.text()
+
+        def value_text(self):
+            if self.value_label is not None:
+                return self.value_label.text()
+            if self.value_widget is not None and hasattr(self.value_widget, "display_text"):
+                return self.value_widget.display_text()
+            return ""
+
+        def helper_text(self):
+            return self.helper_label.text()
+
+        def set_value(self, text):
+            if self.value_label is not None:
+                self.value_label.setText(text)
+
+        def set_helper(self, text, tone="caption"):
+            self.helper_label.setText(text)
+            role = "TileHelperSuccess" if tone == "success" else "TileHelper"
+            if self.helper_label.objectName() != role:
+                self.helper_label.setObjectName(role)
+                self.helper_label.style().unpolish(self.helper_label)
+                self.helper_label.style().polish(self.helper_label)
+
+        # -- accent inline action --
+
+        def make_action(self, text, callback):
+            button = _TileAction(text, self)
+            button.clicked.connect(lambda _checked=False: callback())
+            return button
+
+        def add_action(self, text, callback):
+            self.action_button = self.make_action(text, callback)
+            self.value_row.addWidget(self.action_button, 0, QtCore.Qt.AlignVCenter)
+            return self.action_button
+
+        def mouseReleaseEvent(self, event):
+            if (self._on_click is not None
+                    and event.button() == QtCore.Qt.LeftButton
+                    and self.rect().contains(event.position().toPoint())):
+                self._on_click()
+                event.accept()
+                return
+            return super().mouseReleaseEvent(event)
+
+        def apply_tokens(self, tokens):
+            super().apply_tokens(tokens)
+            if isinstance(self.trailing, SwitchButton):
+                self.trailing.setTextColor(tokens["caption"], tokens["caption"])
+                self.trailing.setCheckedIndicatorColor(
+                    tokens["accent"], tokens["accent"])
+
+    class _TileGrid(QtWidgets.QWidget):
+        """2-column equal-width tile grid, 14px gaps (Variant-B rule)."""
+
+        GAP = 14
+
+        def __init__(self, parent=None, columns=2):
+            super().__init__(parent)
+            self.columns = columns
+            self.grid = QtWidgets.QGridLayout(self)
+            self.grid.setContentsMargins(0, 0, 0, 0)
+            self.grid.setHorizontalSpacing(self.GAP)
+            self.grid.setVerticalSpacing(self.GAP)
+            for col in range(columns):
+                self.grid.setColumnStretch(col, 1)
+            self.tiles = []
+            self._next = 0
+
+        def add_tile(self, tile, row=None, col=None):
+            if row is None or col is None:
+                row, col = divmod(self._next, self.columns)
+                self._next += 1
+            self.grid.addWidget(tile, row, col)
+            self.tiles.append(tile)
+            return tile
+
+    class _PageHeader(QtWidgets.QWidget):
+        """Page title (34px bold) + one-line description (13px caption)."""
+
+        def __init__(self, title, description="", parent=None):
+            super().__init__(parent)
+            self.setObjectName("PageHeader")
+            row = QtWidgets.QHBoxLayout(self)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(14)
+            self.title_label = QtWidgets.QLabel(title, self)
+            self.title_label.setObjectName("PageTitle")
+            self.description_label = QtWidgets.QLabel(description, self)
+            self.description_label.setObjectName("PageDescription")
+            self.description_label.setWordWrap(True)
+            row.addWidget(self.title_label, 0, QtCore.Qt.AlignBottom)
+            row.addWidget(self.description_label, 1, QtCore.Qt.AlignBottom)
+
+    class _TileChoice(QtCore.QObject):
+        """State handle behind a tile's inline choice.
+
+        Exposes the ComboBox subset that save()/tests use (currentIndex,
+        currentText, currentData, setCurrentText, findText, findData,
+        currentIndexChanged) while the visible control is a hero value + an
+        accent ``更改 →`` menu button (see :class:`_ChoiceTile`).
+
+        ``text_is_data=True`` keeps the legacy 語言 contract where
+        ``currentText()`` is the internal code (auto/yue/zh-CN/...);
+        ``text_is_data=False`` keeps the 輸出方式 contract where
+        ``currentText()`` is the friendly display text and ``currentData()``
+        is the saved value (paste/type).
+        """
+
+        currentIndexChanged = QtCore.Signal(int)
+
+        def __init__(self, options, index=0, text_is_data=False, parent=None):
+            super().__init__(parent)
+            self._options = [(str(display), data) for display, data in options]
+            self._text_is_data = text_is_data
+            self._index = index if 0 <= index < len(self._options) else 0
+
+        def count(self):
+            return len(self._options)
+
+        def itemText(self, index):
+            if 0 <= index < len(self._options):
+                return self._options[index][0]
+            return ""
+
+        def itemData(self, index):
+            if 0 <= index < len(self._options):
+                return self._options[index][1]
+            return None
+
+        def currentIndex(self):
+            return self._index
+
+        def currentData(self):
+            return self.itemData(self._index)
+
+        def currentText(self):
+            if self._text_is_data:
+                return self.currentData()
+            return self.itemText(self._index)
+
+        def displayText(self):
+            return self.itemText(self._index)
+
+        def findText(self, text):
+            for i, (display, data) in enumerate(self._options):
+                if text == display or text == data:
+                    return i
+            return -1
+
+        def findData(self, data):
+            for i, (_display, value) in enumerate(self._options):
+                if value == data:
+                    return i
+            return -1
+
+        def setCurrentIndex(self, index):
+            if not 0 <= index < len(self._options) or index == self._index:
+                return
+            self._index = index
+            self.currentIndexChanged.emit(index)
+
+        def setCurrentText(self, text):
+            idx = self.findText(text)
+            if idx >= 0:
+                self.setCurrentIndex(idx)
+
+        def setCurrentData(self, data):
+            idx = self.findData(data)
+            if idx >= 0:
+                self.setCurrentIndex(idx)
+
+    class _ChoiceTile(_SettingTile):
+        """A _SettingTile whose hero value is chosen from a small menu."""
+
+        def __init__(self, caption, helper, options, current,
+                     text_is_data=False, parent=None):
+            super().__init__(caption, "", helper, parent=parent)
+            self.choice = _TileChoice(options, text_is_data=text_is_data,
+                                      parent=self)
+            idx = self.choice.findData(current)
+            if idx < 0:
+                idx = self.choice.findText(current)
+            self.choice.setCurrentIndex(idx if idx >= 0 else 0)
+            self._menu = QtWidgets.QMenu(self)
+            self._menu.setObjectName("TileMenu")
+            self._menu.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
+            self._menu.setWindowFlags(
+                QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint
+                | QtCore.Qt.NoDropShadowWindowHint)
+            for i, (display, _data) in enumerate(options):
+                action = self._menu.addAction(display)
+                action.triggered.connect(
+                    lambda _checked=False, index=i: self.choice.setCurrentIndex(index))
+            self.action_button = self.add_action("更改 →", self._open_menu)
+            self.choice.currentIndexChanged.connect(self._refresh)
+            self._refresh()
+
+        def _refresh(self, *_args):
+            self.set_value(self.choice.displayText())
+            for i, action in enumerate(self._menu.actions()):
+                mark = "✓ " if i == self.choice.currentIndex() else "    "
+                action.setText(mark + self.choice.itemText(i))
+
+        def _open_menu(self):
+            self._refresh()
+            self._menu.popup(self.action_button.mapToGlobal(
+                QtCore.QPoint(0, self.action_button.height() + 4)))
+
+    class HotkeyCapture(QtWidgets.QFrame):
+        """A capture-style field: click, then press the new key combo.
+
+        Renders the current chord as Variant-B keycaps (``Ctrl`` + ``Win``).
+        Click (or focus + Space/Enter) starts capture; the next chord calls
+        ``_finish`` and emits ``comboChanged``. ``combo()`` / ``set_combo()``
+        stay the same seam the old PrimaryPushButton-based field had.
+        """
+
+        comboChanged = QtCore.Signal(dict)
+        clicked = QtCore.Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setObjectName("HotkeyCapture")
+            self.setFocusPolicy(QtCore.Qt.StrongFocus)
+            self.setCursor(QtCore.Qt.PointingHandCursor)
+            self.setAccessibleName("聽寫熱鍵")
+            self.setToolTip("撳一下，再撳新嘅組合鍵")
             self._capturing = False
             self._combo = dict(DEFAULTS["hotkey"])
             self._mod_keys = []
             self._down = set()
-            self.setCheckable(True)
-            self.clicked.connect(self._start)
+            self._keycaps = []
+            self._lay = QtWidgets.QHBoxLayout(self)
+            self._lay.setContentsMargins(0, 0, 0, 0)
+            self._lay.setSpacing(8)
+            self._lay.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
             self._render()
 
         def set_combo(self, combo):
@@ -184,27 +606,67 @@ if _HAS_GUI:
         def combo(self):
             return dict(self._combo)
 
-        def _render(self):
-            from PySide6.QtGui import QKeySequence
-            vk = self._combo["vk"]
+        def parts(self):
+            """The chord as display strings, e.g. ['Ctrl', 'Win']."""
+            vk = self._combo.get("vk")
             if not vk:
-                self.setText("㩒入新組合...")
-                return
+                return []
             parts = [label for flag, label in hotkey_chord.FLAG_LABELS.items()
-                     if self._combo[flag]]
+                     if self._combo.get(flag)]
             base_flag = hotkey_chord.VK_MODIFIER_FLAG.get(vk)
-            if base_flag and self._combo[base_flag]:
+            if base_flag and self._combo.get(base_flag):
                 pass  # the base key is that same modifier, already listed above
             else:
-                name = QKeySequence(hotkey_chord.vk_to_qt_key(vk)).toString()
+                name = QtGui.QKeySequence(
+                    hotkey_chord.vk_to_qt_key(vk)).toString()
                 parts.append(name if name else "?")
-            self.setText(" + ".join(parts))
+            return parts or ["?"]
+
+        def display_text(self):
+            if self._capturing:
+                return "㩒新組合…"
+            return " + ".join(self.parts()) or "未設定"
+
+        def keycap_texts(self):
+            return [cap.text() for cap in self._keycaps]
+
+        def _clear_keycaps(self):
+            while self._lay.count():
+                item = self._lay.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+            self._keycaps = []
+
+        def _render(self):
+            self._clear_keycaps()
+            self.setProperty("capturing",
+                             "true" if self._capturing else "false")
+            self.style().unpolish(self)
+            self.style().polish(self)
+            if self._capturing:
+                self._lay.addWidget(_TileLabel("㩒新組合…", "KeyCapPrompt", self))
+                return
+            for i, part in enumerate(self.parts()):
+                if i:
+                    self._lay.addWidget(_TileLabel("+", "KeyCapPlus", self))
+                cap = _TileLabel(part, "KeyCap", self)
+                cap.setAlignment(QtCore.Qt.AlignCenter)
+                self._lay.addWidget(cap)
+                self._keycaps.append(cap)
+
+        def start_capture(self):
+            if not self._capturing:
+                self._start()
+            self.setFocus(QtCore.Qt.OtherFocusReason)
 
         def _start(self):
             self._capturing = True
             self._mod_keys = []     # distinct modifier keys pressed (in order)
             self._down = set()      # which modifier keys are currently held
-            self.setText("㩒新組合...")
+            self._render()
 
         def _modifier_vk(self, key):
             return hotkey_chord.qt_modifier_vk(key)
@@ -214,15 +676,27 @@ if _HAS_GUI:
             self._capturing = False
             self._mod_keys = []
             self._down = set()
-            self.setChecked(False)
             self.setFocus()
             self._render()
             self.comboChanged.emit(self.combo())
 
+        def mousePressEvent(self, event):
+            if event.button() == QtCore.Qt.LeftButton:
+                self.clicked.emit()
+                self.start_capture()
+                event.accept()
+                return
+            return super().mousePressEvent(event)
+
         def keyPressEvent(self, event):
             if not self._capturing:
+                if event.key() in (QtCore.Qt.Key.Key_Space,
+                                   QtCore.Qt.Key.Key_Return,
+                                   QtCore.Qt.Key.Key_Enter):
+                    self.start_capture()
+                    event.accept()
+                    return
                 return super().keyPressEvent(event)
-            from PySide6.QtCore import Qt
             key = int(event.key())
             if self._modifier_vk(key):
                 if key not in self._mod_keys:
@@ -230,10 +704,10 @@ if _HAS_GUI:
                 self._down.add(key)
                 return  # mod only; wait for a real key or for the chord to end
             combo = {
-                "ctrl": bool(event.modifiers() & Qt.ControlModifier),
-                "alt": bool(event.modifiers() & Qt.AltModifier),
-                "shift": bool(event.modifiers() & Qt.ShiftModifier),
-                "win": bool(event.modifiers() & Qt.MetaModifier),
+                "ctrl": bool(event.modifiers() & QtCore.Qt.ControlModifier),
+                "alt": bool(event.modifiers() & QtCore.Qt.AltModifier),
+                "shift": bool(event.modifiers() & QtCore.Qt.ShiftModifier),
+                "win": bool(event.modifiers() & QtCore.Qt.MetaModifier),
                 "vk": hotkey_chord.qt_key_to_vk(key),
             }
             self._finish(combo)
@@ -349,37 +823,34 @@ if _HAS_GUI:
                 self.test_status.setText("✔ 玩完 ── 想再試就㩒多次")
                 self.test_status.setStyleSheet("color: #16a34a;")
 
-    class _HotkeyPage(_Page):
-        def __init__(self, win):
-            super().__init__("熱鍵", win)
-            self.hotkey = HotkeyCapture()
-            self.hotkey.set_combo(win.cfg["hotkey"])
-            self.add_row("聽寫熱鍵", self.hotkey, row=0,
-                         hint="㩒入去再㩒新組合")
-            self._root.addWidget(self._card)
+    class _HotkeyPage(QtCore.QObject):
+        """The historical 聽寫熱鍵 page handle.
 
-    class _LanguagePage(_Page):
-        def __init__(self, win):
-            super().__init__("語言", win)
-            self.language = ComboBox()
-            self.language.addItems(list(LANGUAGES))
-            self.language.setCurrentText(win.cfg["language"])
-            self.add_row("語言", self.language, row=0,
-                         hint="auto = 自動偵測")
+        The visible control is the dictation dashboard's HotkeyCapture tile;
+        this controller keeps ``win.hotkey_page.hotkey`` (combo() /
+        set_combo() / comboChanged) as the save()/test seam.
+        """
 
-            self.trad = SwitchButton()
-            self.trad.setChecked(win.cfg["convert_to_traditional"])
-            self.add_row("簡體 → 香港繁體", self.trad, row=1,
-                         hint="開咗就轉做香港繁體")
+        def __init__(self, win, dashboard):
+            super().__init__(win)
+            self.win = win
+            self.hotkey = dashboard.hotkey
 
-            self.output = ComboBox()
-            self.output.addItem("貼上 (Ctrl+V)", userData="paste")
-            self.output.addItem("逐字打字", userData="type")
-            self.output.setCurrentIndex(
-                0 if win.cfg.get("delivery_mode", "paste") == "paste" else 1)
-            self.add_row("輸出方式", self.output, row=2,
-                         hint="貼上最快；逐字打字畀某啲 game")
-            self._root.addWidget(self._card)
+    class _LanguagePage(QtCore.QObject):
+        """The historical 語言 page handle for the dictation tiles.
+
+        ``language`` / ``output`` are _TileChoice handles with the same
+        ComboBox-style seam save()/tests use (currentIndex / currentData /
+        setCurrentIndex / setCurrentText / currentIndexChanged); ``trad`` is
+        the SwitchButton.
+        """
+
+        def __init__(self, win, dashboard):
+            super().__init__(win)
+            self.win = win
+            self.language = dashboard.language_tile.choice
+            self.trad = dashboard.trad_switch
+            self.output = dashboard.output_tile.choice
 
     class _ModelPage(_Page):
         def __init__(self, win):
@@ -425,6 +896,147 @@ if _HAS_GUI:
             self.add_row("", self.accent_button, row=1,
                          hint="揀一個 accent 色")
             self._root.addWidget(self._card)
+
+    _DICTATION_LANGUAGE_LABELS = {
+        "auto": "自動偵測",
+        "yue": "廣東話",
+        "zh-CN": "中文（簡體）",
+        "zh-TW": "中文（繁體）",
+        "en": "English",
+    }
+
+    class _DictationDashboard(QtWidgets.QWidget):
+        """聽寫 tab: the Variant-B control-centre dashboard.
+
+        Six live tiles in a 2-column × 3-row grid:
+          聽寫熱鍵 | 麥克風
+          語言     | 簡體 → 香港繁體
+          輸出方式 | 目前模型
+        """
+
+        def __init__(self, win, parent=None):
+            super().__init__(parent)
+            self.win = win
+            self.setObjectName("DictationDashboard")
+            lay = QtWidgets.QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(18)
+            self.header = _PageHeader(
+                "聽寫", "你點樣叫佢出嚟、聽咩話、點樣輸出。", self)
+            lay.addWidget(self.header)
+            self.tile_grid = _TileGrid(self)
+            lay.addWidget(self.tile_grid)
+
+            # 1 — 聽寫熱鍵: the HotkeyCapture field renders its own keycaps.
+            self.hotkey = HotkeyCapture()
+            self.hotkey.set_combo(win.cfg["hotkey"])
+            self.hotkey_tile = _SettingTile(
+                "聽寫熱鍵", helper="撳一下開始，再撳一下停。",
+                value_widget=self.hotkey, parent=self.tile_grid)
+            self.hotkey_tile.add_action("更改 →", self.hotkey.start_capture)
+
+            # 2 — 麥克風: device name + accent level bars + the real test_mic.
+            self.mic_tile = _SettingTile(
+                "麥克風", "", "撳「試咪」錄 3 秒再播返出嚟",
+                value_size="compact", parent=self.tile_grid)
+            self.bars = _LevelBars(self.mic_tile)
+            self.mic_action = self.mic_tile.make_action(
+                "試咪 →", lambda: self.win.test_mic())
+            self.mic_tile.action_button = self.mic_action
+            bars_row = QtWidgets.QHBoxLayout()
+            bars_row.setContentsMargins(0, 0, 0, 0)
+            bars_row.setSpacing(10)
+            bars_row.addWidget(self.bars, 0, QtCore.Qt.AlignVCenter)
+            bars_row.addStretch(1)
+            bars_row.addWidget(self.mic_action, 0, QtCore.Qt.AlignVCenter)
+            self.mic_tile.body.insertLayout(
+                self.mic_tile.body.indexOf(self.mic_tile.helper_label), bars_row)
+
+            # 3 — 語言
+            self.language_tile = _ChoiceTile(
+                "語言", "廣東話 · 中文 · English · 自動",
+                [(_DICTATION_LANGUAGE_LABELS.get(code, code), code)
+                 for code in LANGUAGES],
+                win.cfg["language"], text_is_data=True, parent=self.tile_grid)
+
+            # 4 — 簡體 → 香港繁體
+            self.trad_switch = SwitchButton()
+            self.trad_switch.setOnText("開")
+            self.trad_switch.setOffText("關")
+            self.trad_switch.setChecked(bool(win.cfg["convert_to_traditional"]))
+            self.trad_switch.setAccessibleName("簡體 → 香港繁體")
+            self.trad_tile = _SettingTile(
+                "簡體 → 香港繁體",
+                "開" if self.trad_switch.isChecked() else "關",
+                "講普通話都出香港繁體口語", trailing=self.trad_switch,
+                parent=self.tile_grid)
+
+            # 5 — 輸出方式
+            self.output_tile = _ChoiceTile(
+                "輸出方式", "貼上最快；逐字打字畀某啲 game",
+                [("貼上 (Ctrl+V)", "paste"), ("逐字打字", "type")],
+                win.cfg.get("delivery_mode", "paste"), text_is_data=False,
+                parent=self.tile_grid)
+
+            # 6 — 目前模型: whole tile opens the 模型 tab.
+            self.model_tile = _SettingTile(
+                "目前模型", "", "", parent=self.tile_grid,
+                on_click=lambda: win.select_tab("model"))
+            self.model_tile.add_action("設定 →", lambda: win.select_tab("model"))
+            self.model_tile.setToolTip("撳入去「模型」分頁")
+
+            self.tiles = [self.hotkey_tile, self.mic_tile, self.language_tile,
+                          self.trad_tile, self.output_tile, self.model_tile]
+            for i, tile in enumerate(self.tiles):
+                self.tile_grid.add_tile(tile, i // 2, i % 2)
+            self.hotkey_tile.action_button.setAccessibleName("更改聽寫熱鍵")
+            self.mic_action.setAccessibleName("試咪")
+            self.language_tile.action_button.setAccessibleName("更改語言")
+            self.output_tile.action_button.setAccessibleName("更改輸出方式")
+            self.model_tile.action_button.setAccessibleName("去模型分頁")
+
+            # live state
+            win.recording_page.device.currentIndexChanged.connect(
+                self._refresh_mic_device)
+            win.recording_page.meter.valueChanged.connect(self.bars.set_level)
+            self.trad_switch.checkedChanged.connect(self._refresh_trad)
+            win.model_page.model.currentIndexChanged.connect(self._refresh_model)
+            win.model_page.compute.currentIndexChanged.connect(self._refresh_model)
+            self._refresh_mic_device()
+            self._refresh_trad()
+            self._refresh_model()
+
+            # keyboard order inside the dictation tab follows the visual order
+            seq = [self.hotkey,
+                   self.hotkey_tile.action_button,
+                   self.mic_action,
+                   self.language_tile.action_button,
+                   self.trad_switch,
+                   self.output_tile.action_button,
+                   self.model_tile.action_button]
+            for first, second in zip(seq, seq[1:]):
+                QtWidgets.QWidget.setTabOrder(first, second)
+
+        def _refresh_mic_device(self, *_args):
+            name = self.win.recording_page.device.currentText()
+            display = "預設麥克風" if name in ("", "default") else name
+            self.mic_tile.set_value(display)
+
+        def _refresh_trad(self, *_args):
+            self.trad_tile.set_value(
+                "開" if self.trad_switch.isChecked() else "關")
+
+        def _refresh_model(self, *_args):
+            model = self.win.model_page.model
+            name = model.currentText() if model.currentIndex() >= 0 else ""
+            compute = self.win.model_page.compute.currentText() or "cuda"
+            model_cfg = dict(self.win.cfg.get("model") or {})
+            model_cfg["device"] = compute
+            device, compute_type = mr.device_compute({"model": model_cfg})
+            shown = {"cuda": "CUDA", "cpu": "CPU"}.get(device, str(device).upper())
+            self.model_tile.set_value(name or "未揀模型")
+            self.model_tile.set_helper(
+                "%s · %s · 本機" % (shown, compute_type), tone="success")
 
     _TAB_LABELS = (("dictation", "聽寫"), ("recording", "錄音"),
                    ("model", "模型"), ("appearance", "外觀"))
@@ -484,6 +1096,47 @@ if _HAS_GUI:
             self.setMinimumHeight(32)
             self.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
                                QtWidgets.QSizePolicy.Fixed)
+
+    def _tile_stylesheet(tokens):
+        """Variant-B tile QSS, built only from _palette() tokens."""
+        return (
+            "QFrame#Tile {{ background: {surface}; border: 1px solid {border};"
+            " border-radius: 16px; }}"
+            "QFrame#Tile[clickable=\"true\"]:hover {{ border: 1px solid {accent}; }}"
+            "QLabel#PageTitle {{ color: {text}; font-size: 34px; font-weight: 700; }}"
+            "QLabel#PageDescription {{ color: {caption}; font-size: 13px; }}"
+            "QLabel#TileCaption {{ color: {caption}; font-size: 12px;"
+            " font-weight: 600; }}"
+            "QLabel#TileValue {{ color: {text}; font-size: 22px;"
+            " font-weight: 700; }}"
+            "QLabel#TileValueCompact {{ color: {text}; font-size: 17px;"
+            " font-weight: 600; }}"
+            "QLabel#TileHelper {{ color: {caption}; font-size: 12px; }}"
+            "QLabel#TileHelperSuccess {{ color: {success}; font-size: 12px; }}"
+            "QLabel#KeyCap {{ background: {keycap_bg}; color: {keycap_text};"
+            " border: 1px solid {keycap_border}; border-radius: 8px;"
+            " padding: 5px 14px; font-size: 19px; font-weight: 600; }}"
+            "QLabel#KeyCapPlus {{ color: {caption}; font-size: 17px; }}"
+            "QLabel#KeyCapPrompt {{ color: {accent_text}; font-size: 17px;"
+            " font-weight: 600; }}"
+            "QFrame#HotkeyCapture {{ background: transparent;"
+            " border: 1px solid transparent; border-radius: 8px; }}"
+            "QFrame#HotkeyCapture:focus {{ border: 1px solid {accent}; }}"
+            "QFrame#HotkeyCapture[capturing=\"true\"] {{"
+            " border: 1px solid {accent}; }}"
+            "QPushButton#TileAction {{ color: {accent_text}; background: transparent;"
+            " border: none; padding: 2px 2px; font-size: 13px;"
+            " font-weight: 600; }}"
+            "QPushButton#TileAction:hover {{ color: {text}; }}"
+            "QPushButton#TileAction:focus {{ border: 1px solid {accent};"
+            " border-radius: 6px; }}"
+            "QMenu#TileMenu {{ background-color: {surface}; color: {text};"
+            " border: 1px solid {border}; border-radius: 10px; padding: 6px; }}"
+            "QMenu#TileMenu::item {{ color: {text}; background: transparent;"
+            " padding: 7px 24px 7px 10px; border-radius: 6px; }}"
+            "QMenu#TileMenu::item:selected {{ background-color: {hover};"
+            " color: {text}; }}"
+        ).format(**tokens)
 
     class SettingsWindow(QtWidgets.QWidget):
         """Control-centre settings window: top pill tabs, four tabs, one footer."""
@@ -564,17 +1217,22 @@ if _HAS_GUI:
             self.tab_stack.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
                                          QtWidgets.QSizePolicy.Expanding)
 
-            # ---- the existing seven page objects, re-homed into four tabs ----
+            # ---- the remaining page objects, re-homed into their tabs ----
             self.general_page = _GeneralPage(self)
             self.recording_page = _RecordingPage(self)
-            self.hotkey_page = _HotkeyPage(self)
-            self.language_page = _LanguagePage(self)
             self.model_page = _ModelPage(self)
             self.models_page = _ModelManagerPage(self)
             self.appearance_page = _AppearancePage(self)
 
+            # ---- ticket 02: the 聽寫 tab is the Variant-B tile dashboard ----
+            self.dictation_page = _DictationDashboard(self)
+            # The historical page names stay as thin controllers over the
+            # dashboard controls (save()/tests use them as the seam).
+            self.hotkey_page = _HotkeyPage(self, self.dictation_page)
+            self.language_page = _LanguagePage(self, self.dictation_page)
+
             layout = {
-                "dictation": [self.hotkey_page, self.language_page],
+                "dictation": [self.dictation_page],
                 "recording": [self.recording_page],
                 "model": [self.model_page, self.models_page],
                 "appearance": [self.general_page, self.appearance_page],
@@ -735,7 +1393,11 @@ if _HAS_GUI:
                 "QFrame#FooterBar {{ background: {surface};"
                 " border-top: 1px solid {border}; }}"
                 "QLabel#DirtyLabel {{ color: {caption}; font-size: 12px; }}"
-                .format(**p))
+                .format(**p) + _tile_stylesheet(p))
+            self._tokens = p
+            # Custom-painted tile bits (level bars, switch colours) follow.
+            for tile in self.findChildren(_Tile):
+                tile.apply_tokens(p)
 
         # ---- close confirmation ----
 
