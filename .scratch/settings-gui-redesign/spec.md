@@ -1,6 +1,6 @@
 # Spec — 設定視窗 UI 現代化（第二輪）：控制中心（Variant B）
 
-Status: direction-accepted（2026-12-18 用家揀咗 B；未開始實作）
+Status: ready-for-agent（2026-12-18 用家揀咗 B；tickets 01–06 已 publish，用家指示 publish 後自動 /implement-spec）
 
 ## Problem Statement
 
