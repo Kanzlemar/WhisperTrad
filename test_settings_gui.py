@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -528,8 +529,9 @@ class DeliveryModePersistTest(unittest.TestCase):
     one save path — the 儲存 button on the 一般 page. Changing it and closing
     the window wrote nothing, so reopening always showed paste mode again.
 
-    Regression: each editable page carries its own confirm button wired to
-    SettingsWindow.save(), so a change persists from the page it was made on.
+    Ticket 01 contract: one window-level footer, visible on every tab, wired
+    to SettingsWindow.save(); the change persists from whichever tab it was
+    made on.
     """
 
     def _win(self, tmp):
@@ -540,26 +542,32 @@ class DeliveryModePersistTest(unittest.TestCase):
         with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
             return json.load(f)
 
-    def test_language_page_has_confirm_button(self):
+    def test_footer_save_button_is_reachable_from_the_dictation_tab(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         _ensure_app()
         tmp = tempfile.mkdtemp()
         try:
             win = self._win(tmp)
-            self.assertIsNotNone(
-                getattr(win.language_page, "save_button", None),
-                "語言 page must carry its own confirm button")
+            win.show()
+            win.select_tab("dictation")
+            _pump()
+            self.assertTrue(win.save_button.isVisible())
+            self.assertFalse(hasattr(win.language_page, "save_button"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_confirm_button_on_language_page_persists_type_mode(self):
+    def test_footer_save_button_persists_type_mode_from_dictation_tab(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         _ensure_app()
         tmp = tempfile.mkdtemp()
         try:
             win = self._win(tmp)
+            win.select_tab("dictation")
             win.language_page.output.setCurrentIndex(1)  # 逐字打字
-            win.language_page.save_button.click()
+            self.assertTrue(win.save_button.isEnabled())
+            with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                    mock.patch.object(settings_gui.InfoBar, "success"):
+                win.save_button.click()
             self.assertEqual(self._saved_cfg(tmp)["delivery_mode"], "type")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -572,7 +580,9 @@ class DeliveryModePersistTest(unittest.TestCase):
         try:
             win = self._win(tmp)
             win.language_page.output.setCurrentIndex(1)
-            win.language_page.save_button.click()
+            with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                    mock.patch.object(settings_gui.InfoBar, "success"):
+                win.save_button.click()
             win.close()
             reopened = self._win(tmp)
             self.assertEqual(reopened.language_page.output.currentIndex(), 1)
@@ -582,8 +592,11 @@ class DeliveryModePersistTest(unittest.TestCase):
 
 class EveryEditablePageSaveTest(unittest.TestCase):
     """The 語言-page trap generalised: a page without its own 儲存 button
-    silently drops edits when the window closes. Every editable form page
-    carries its own confirm button wired to SettingsWindow.save()."""
+    silently drops edits when the window closes.
+
+    Ticket 01: the per-page buttons are gone; the single window-level footer
+    is visible and clickable from every one of the four tabs and still calls
+    SettingsWindow.save()."""
 
     def _win(self, tmp):
         from settings_gui import SettingsWindow
@@ -593,33 +606,390 @@ class EveryEditablePageSaveTest(unittest.TestCase):
         with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
             return json.load(f)
 
-    def test_every_editable_page_carries_a_save_button(self):
+    def test_every_tab_shows_the_same_enabled_footer_after_an_edit(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         _ensure_app()
         tmp = tempfile.mkdtemp()
         try:
             win = self._win(tmp)
+            win.show()
+            _pump()
+            win.language_page.output.setCurrentIndex(1)  # any tab's edit
+            for key in ("dictation", "recording", "model", "appearance"):
+                win.select_tab(key)
+                _pump()
+                self.assertTrue(win.save_button.isVisible(), key)
+                self.assertTrue(win.revert_button.isVisible(), key)
+                self.assertTrue(win.save_button.isEnabled(), key)
+                self.assertTrue(win.revert_button.isEnabled(), key)
+                self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
             for page_name in ("recording_page", "hotkey_page",
                               "language_page", "model_page",
                               "appearance_page"):
                 page = getattr(win, page_name)
-                self.assertIsNotNone(
-                    getattr(page, "save_button", None),
-                    "%s must carry its own confirm button" % page_name)
+                self.assertFalse(
+                    hasattr(page, "save_button"),
+                    "%s must not carry its own confirm button" % page_name)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_model_page_save_button_persists_compute_device(self):
+    def test_footer_save_button_persists_compute_device_from_model_tab(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         _ensure_app()
         tmp = tempfile.mkdtemp()
         try:
             win = self._win(tmp)
+            win.select_tab("model")
             win.model_page.compute.setCurrentText("cpu")
-            win.model_page.save_button.click()
+            with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                    mock.patch.object(settings_gui.InfoBar, "success"):
+                win.save_button.click()
             self.assertEqual(self._saved_cfg(tmp)["model"]["device"], "cpu")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SettingsLayoutSmokeTest(unittest.TestCase):
+    """Offscreen layout invariants for the control-centre shell (ticket 01).
+
+    No pixel/font assertions: only the public tab/footer handles, which
+    widget is current, and the sizeHint/scroll-area bounds.
+    """
+
+    TABS = [("dictation", "聽寫"), ("recording", "錄音"),
+            ("model", "模型"), ("appearance", "外觀")]
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _win(self):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(self.tmp, "settings.json"))
+
+    def _saved_cfg(self):
+        path = os.path.join(self.tmp, "settings.json")
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_window_is_a_control_centre_shell_without_sidebar(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        self.assertIsInstance(win, QtWidgets.QWidget)
+        self.assertFalse(hasattr(win, "navigationInterface"))
+        self.assertFalse(hasattr(win, "navigation_panel"))
+        self.assertEqual(win.objectName(), "SettingsWindow")
+        rail_names = {"NavigationPanel", "NavigationInterface",
+                      "NavigationWidget"}
+        for child in win.findChildren(QtWidgets.QWidget):
+            self.assertNotIn(child.objectName(), rail_names)
+        # top bar: brand + four pills, with the first tab active
+        self.assertTrue(win.top_bar.isVisibleTo(win))
+        self.assertEqual(win.brand_label.text(), "WhisperTrad")
+        self.assertEqual(list(win.tabs), [k for k, _ in self.TABS])
+        self.assertEqual([win.tabs[k].text() for k, _ in self.TABS],
+                         [t for _, t in self.TABS])
+        self.assertTrue(win.tabs["dictation"].isChecked())
+        self.assertFalse(win.tabs["model"].isChecked())
+
+    def test_four_pill_tabs_switch_the_stacked_content(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        self.assertIsInstance(win.tab_stack, QtWidgets.QStackedWidget)
+        self.assertEqual(len(win.tab_pages), 4)
+        self.assertIs(win.tab_stack.currentWidget(),
+                      win.tab_pages["dictation"])
+        for key, _label in self.TABS:
+            win.tabs[key].click()
+            _pump()
+            self.assertIs(win.tab_stack.currentWidget(), win.tab_pages[key])
+            self.assertEqual(win.current_tab, key)
+            for other, _ in self.TABS:
+                self.assertEqual(win.tabs[other].isChecked(), other == key)
+            self.assertEqual(win.tabs[key].accessibleName(), win.tabs[key].text())
+        win.select_tab("appearance")
+        self.assertIs(win.tab_stack.currentWidget(),
+                      win.tab_pages["appearance"])
+        self.assertTrue(win.tabs["appearance"].isChecked())
+
+    def test_every_tab_scrolls_and_window_size_is_bounded(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        self.assertEqual((win.width(), win.height()), (1000, 700))
+        self.assertEqual(win.minimumWidth(), 940)
+        self.assertEqual(win.minimumHeight(), 640)
+        for key, _ in self.TABS:
+            tab = win.tab_pages[key]
+            scroll = tab.scroll
+            self.assertIsInstance(scroll, QtWidgets.QScrollArea)
+            self.assertTrue(scroll.widgetResizable())
+            self.assertIs(scroll.widget(), tab.content)
+            self.assertTrue(scroll.isAncestorOf(tab.content))
+        self.assertLess(win.sizeHint().height(), 900)
+        win.show()
+        _pump()
+        self.assertLess(win.sizeHint().height(), 900)
+        self.assertEqual(win.height(), 700)
+
+    def test_single_window_footer_starts_clean_and_disabled(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        _pump()
+        self.assertEqual(win.save_button.text(), "儲存變更 →")
+        self.assertEqual(win.revert_button.text(), "還原變更")
+        self.assertEqual(win.dirty_label.text(), "所有改動已儲存")
+        self.assertFalse(win.save_button.isEnabled())
+        self.assertFalse(win.revert_button.isEnabled())
+        self.assertTrue(win.save_button.isVisible())
+        self.assertTrue(win.revert_button.isVisible())
+        self.assertTrue(win.dirty_label.isVisible())
+        # one footer for the whole window, outside the tab stack
+        self.assertFalse(win.tab_stack.isAncestorOf(win.save_button))
+        self.assertFalse(win.tab_stack.isAncestorOf(win.revert_button))
+        self.assertFalse(win.tab_stack.isAncestorOf(win.dirty_label))
+        self.assertEqual(
+            win.findChildren(QtWidgets.QPushButton, "SaveButton"),
+            [win.save_button])
+        for key, _ in self.TABS:
+            win.select_tab(key)
+            _pump()
+            self.assertTrue(win.save_button.isVisible())
+            self.assertTrue(win.revert_button.isVisible())
+            self.assertTrue(win.dirty_label.isVisible())
+        for page_name in ("general_page", "appearance_page", "recording_page",
+                          "hotkey_page", "language_page", "model_page",
+                          "models_page"):
+            self.assertFalse(
+                hasattr(getattr(win, page_name), "save_button"),
+                "%s must not carry a per-page save button" % page_name)
+
+    # ---- dirty / save / revert lifecycle ---------------------------------
+
+    def _save_quietly(self, win):
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            return win.save()
+
+    def test_control_change_enables_footer_and_save_disables_it_again(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        _pump()
+        self.assertFalse(win.save_button.isEnabled())
+        win.select_tab("dictation")
+        win.language_page.output.setCurrentIndex(1)  # 逐字打字
+        self.assertTrue(win.save_button.isEnabled())
+        self.assertTrue(win.revert_button.isEnabled())
+        self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
+        self._save_quietly(win)
+        self.assertFalse(win.save_button.isEnabled())
+        self.assertFalse(win.revert_button.isEnabled())
+        self.assertEqual(win.dirty_label.text(), "所有改動已儲存")
+        self.assertEqual(self._saved_cfg()["delivery_mode"], "type")
+
+    def test_edit_on_any_tab_marks_the_single_footer_dirty(self):
+        def edit_device(w):
+            # works even on a machine with no input devices listed
+            device = w.recording_page.device
+            device.addItem("__probe_mic__")
+            device.setCurrentIndex(device.count() - 1)
+
+        edits = [
+            ("recording", edit_device),
+            ("model", lambda w: w.model_page.compute.setCurrentText("cpu")),
+            ("appearance", lambda w: w.appearance_page.theme.setCurrentText(
+                "dark")),
+            ("dictation", lambda w: w.language_page.trad.setChecked(
+                not w.language_page.trad.isChecked())),
+        ]
+        for index, (tab, mutate) in enumerate(edits):
+            # a fresh path per tab: the store is process-wide per file
+            sub = os.path.join(self.tmp, "edit-%d" % index)
+            os.makedirs(sub, exist_ok=True)
+            from settings_gui import SettingsWindow
+            win = SettingsWindow(os.path.join(sub, "settings.json"))
+            self.addCleanup(win.deleteLater)
+            self.assertFalse(win.save_button.isEnabled(), tab)
+            win.select_tab(tab)
+            mutate(win)
+            self.assertTrue(win.save_button.isEnabled(), tab)
+            self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動", tab)
+            self._save_quietly(win)
+            self.assertFalse(win.save_button.isEnabled(), tab)
+
+    def test_unsaved_edit_and_dirty_state_survive_tab_switches(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("dictation")
+        win.language_page.output.setCurrentIndex(1)
+        for key in ("recording", "model", "appearance", "dictation"):
+            win.select_tab(key)
+            _pump()
+            self.assertEqual(win.language_page.output.currentIndex(), 1)
+            self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
+            self.assertTrue(win.save_button.isEnabled())
+        self.assertEqual(self._saved_cfg().get("delivery_mode", "paste"), "paste")
+
+    def test_revert_restores_last_saved_values_and_clears_dirty(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.select_tab("dictation")
+        original_output = win.language_page.output.currentIndex()
+        original_trad = win.language_page.trad.isChecked()
+        win.language_page.output.setCurrentIndex(1)
+        win.language_page.trad.setChecked(not original_trad)
+        win.select_tab("model")
+        win.model_page.compute.setCurrentText("cpu")
+        win.select_tab("appearance")
+        win.appearance_page.theme.setCurrentText("dark")
+        self.assertTrue(win.save_button.isEnabled())
+        win.revert_button.click()
+        self.assertEqual(win.language_page.output.currentIndex(),
+                         original_output)
+        self.assertEqual(win.language_page.trad.isChecked(), original_trad)
+        self.assertNotEqual(win.model_page.compute.currentText(), "cpu")
+        self.assertNotEqual(win.appearance_page.theme.currentText(), "dark")
+        self.assertFalse(win.save_button.isEnabled())
+        self.assertFalse(win.revert_button.isEnabled())
+        self.assertEqual(win.dirty_label.text(), "所有改動已儲存")
+        self.assertNotIn("delivery_mode", self._saved_cfg())
+
+    def test_ctrl_s_activates_the_window_save(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        _pump()
+        win.language_page.output.setCurrentIndex(1)
+        self.assertTrue(win.save_button.isEnabled())
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            win._save_shortcut.activated.emit()
+        self.assertEqual(self._saved_cfg()["delivery_mode"], "type")
+        self.assertFalse(win.save_button.isEnabled())
+        self.assertEqual(win._save_shortcut.key().toString(), "Ctrl+S")
+        # only one shortcut, on the window (works from any tab)
+        self.assertIs(win._save_shortcut.parent(), win)
+
+    def test_close_with_dirty_changes_asks_save_discard_cancel(self):
+        from PySide6 import QtGui
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.language_page.output.setCurrentIndex(1)
+        self.assertTrue(win.is_dirty())
+
+        def answer(choice):
+            box = mock.Mock()
+            box.StandardButton.Save = QtWidgets.QMessageBox.StandardButton.Save
+            box.StandardButton.Discard = QtWidgets.QMessageBox.StandardButton.Discard
+            box.StandardButton.Cancel = QtWidgets.QMessageBox.StandardButton.Cancel
+            box.warning.return_value = choice
+            return box
+
+        # Cancel: stays open, nothing written, still dirty
+        cancel = QtWidgets.QMessageBox.StandardButton.Cancel
+        box = answer(cancel)
+        event = QtGui.QCloseEvent()
+        with mock.patch.object(settings_gui.QtWidgets.QMessageBox, "warning",
+                               box.warning):
+            win.closeEvent(event)
+        self.assertFalse(event.isAccepted())
+        self.assertTrue(win.is_dirty())
+        self.assertNotIn("delivery_mode", self._saved_cfg())
+        # the three choices were offered
+        args, kwargs = box.warning.call_args
+        buttons = args[3]
+        self.assertTrue(buttons & QtWidgets.QMessageBox.StandardButton.Save)
+        self.assertTrue(buttons & QtWidgets.QMessageBox.StandardButton.Discard)
+        self.assertTrue(buttons & QtWidgets.QMessageBox.StandardButton.Cancel)
+
+        # Discard: closes, writes nothing
+        box = answer(QtWidgets.QMessageBox.StandardButton.Discard)
+        event = QtGui.QCloseEvent()
+        with mock.patch.object(settings_gui.QtWidgets.QMessageBox, "warning",
+                               box.warning):
+            win.closeEvent(event)
+        self.assertTrue(event.isAccepted())
+        self.assertNotIn("delivery_mode", self._saved_cfg())
+
+        # Save: closes and persists
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.language_page.output.setCurrentIndex(1)
+        box = answer(QtWidgets.QMessageBox.StandardButton.Save)
+        event = QtGui.QCloseEvent()
+        with mock.patch.object(settings_gui.QtWidgets.QMessageBox, "warning",
+                               box.warning), \
+                mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            win.closeEvent(event)
+        self.assertTrue(event.isAccepted())
+        self.assertEqual(self._saved_cfg()["delivery_mode"], "type")
+
+    def test_close_without_changes_does_not_prompt(self):
+        from PySide6 import QtGui
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        event = QtGui.QCloseEvent()
+        with mock.patch.object(settings_gui.QtWidgets.QMessageBox, "warning",
+                               side_effect=AssertionError("must not prompt")):
+            win.closeEvent(event)
+        self.assertTrue(event.isAccepted())
+
+    def test_accent_picker_change_marks_dirty_and_saves_the_new_colour(self):
+        from PySide6 import QtGui
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.select_tab("appearance")
+        win.appearance_page.accent_button.setColor(QtGui.QColor("#FF8800"))
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["ui"]["accent"], "#FF8800")
+        self.assertFalse(win.save_button.isEnabled())
+        # revert brings the saved accent back
+        win.appearance_page.accent_button.setColor(QtGui.QColor("#112233"))
+        self.assertTrue(win.save_button.isEnabled())
+        win.revert_button.click()
+        self.assertEqual(win.appearance_page.accent_button.color.name().upper(),
+                         "#FF8800")
+        self.assertFalse(win.save_button.isEnabled())
+
+    def test_hotkey_capture_change_marks_dirty_and_round_trips(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        new_combo = {"ctrl": True, "alt": False, "shift": True, "win": False,
+                     "vk": 0x41}
+        win.hotkey_page.hotkey.set_combo(new_combo)
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["hotkey"], new_combo)
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.hotkey_page.hotkey.combo(), new_combo)
+        self.assertFalse(reopened.save_button.isEnabled())
+
+    def test_theme_change_round_trips_and_applies(self):
+        self.addCleanup(settings_gui.setTheme, settings_gui.Theme.LIGHT)
+        self.addCleanup(settings_gui.setThemeColor, "#22D2FF")
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.appearance_page.theme.setCurrentText("dark")
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["ui"]["theme"], "dark")
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.appearance_page.theme.currentText(), "dark")
+        self.assertFalse(reopened.save_button.isEnabled())
+        # shell palette follows the theme token set
+        dark = settings_gui._palette(True, "#22D2FF")
+        self.assertEqual(dark["canvas"], "#0B1220")
+        self.assertIn(dark["canvas"], reopened.styleSheet())
 
 
 class SettingsReopenTest(unittest.TestCase):

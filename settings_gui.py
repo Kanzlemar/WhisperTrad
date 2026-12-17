@@ -18,6 +18,7 @@ import model_manager as mm
 import model_resolution as mr
 
 from settings import (
+    BRAND_ACCENT,
     DEFAULTS,
     LANGUAGES,
     VALID_MODEL_DEVICES,
@@ -69,27 +70,101 @@ def _have_gui():
 _HAS_GUI = _have_gui()
 
 
+# ---- control-centre shell palette (ticket 01) ------------------------------
+# One home for the shell's colour tokens. Ticket 02 extends this into the full
+# dark-first tile palette; the shell chrome only reads resolved tokens from
+# _palette() so no component carries raw hex of its own.
+_PALETTE = {
+    "dark": {
+        "canvas": "#0B1220",
+        "surface": "#141D2E",
+        "border": "#2B3B53",
+        "text": "#F1F5F9",
+        "caption": "#7E8DA5",
+        "accent": BRAND_ACCENT,
+        "success": "#6EE7B7",
+    },
+    "light": {
+        "canvas": "#F3F4F7",
+        "surface": "#FFFFFF",
+        "border": "#DDE1E8",
+        "text": "#111827",
+        "caption": "#6B7280",
+        "accent": BRAND_ACCENT,
+        "success": "#047857",
+    },
+}
+
+
+def _is_hex_color(value):
+    if not isinstance(value, str) or len(value) != 7 or not value.startswith("#"):
+        return False
+    try:
+        int(value[1:], 16)
+    except ValueError:
+        return False
+    return True
+
+
+def _contrast_text(color):
+    """Readable foreground for an accent fill (deep navy or white)."""
+    channels = [int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+
+    def linear(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(c) for c in channels)
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return "#062333" if luminance > 0.35 else "#FFFFFF"
+
+
+def _palette(dark, accent=None):
+    """Resolved shell palette: the token set for the theme + current accent."""
+    tokens = dict(_PALETTE["dark" if dark else "light"])
+    if _is_hex_color(accent):
+        tokens["accent"] = accent
+    tokens["on_accent"] = _contrast_text(tokens["accent"])
+    return tokens
+
+
 if _HAS_GUI:
     from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
     from qfluentwidgets import (
+        BodyLabel,
+        CaptionLabel,
         ColorPickerButton,
         ComboBox,
-        FluentIcon,
-        FluentWindow,
         InfoBar,
         InfoBarPosition,
-        NavigationItemPosition,
         PrimaryPushButton,
         PushButton,
         SwitchButton,
         StrongBodyLabel,
         Theme,
+        isDarkTheme,
         setTheme,
         setThemeColor,
     )
 
+    class _AccentPicker(ColorPickerButton):
+        """ColorPickerButton whose programmatic setColor also announces a change.
+
+        The stock widget only emits ``colorChanged`` from its dialog, so a
+        scripted value change would otherwise bypass the footer's dirty
+        tracking. The dialog path still works (a second emit for the same
+        colour is harmless).
+        """
+
+        def setColor(self, color):
+            previous = getattr(self, "color", None)
+            super().setColor(color)
+            if previous is not None and QtGui.QColor(previous) != self.color:
+                self.colorChanged.emit(self.color)
+
     class HotkeyCapture(PrimaryPushButton):
         """A capture-style field: click, then press the new key combo."""
+
+        comboChanged = QtCore.Signal(dict)
 
         def __init__(self, parent=None):
             super().__init__(parent)
@@ -104,6 +179,7 @@ if _HAS_GUI:
         def set_combo(self, combo):
             self._combo = dict(combo)
             self._render()
+            self.comboChanged.emit(self.combo())
 
         def combo(self):
             return dict(self._combo)
@@ -141,6 +217,7 @@ if _HAS_GUI:
             self.setChecked(False)
             self.setFocus()
             self._render()
+            self.comboChanged.emit(self.combo())
 
         def keyPressEvent(self, event):
             if not self._capturing:
@@ -203,7 +280,7 @@ if _HAS_GUI:
             ``hint`` may be text (rendered as a CaptionLabel) or an existing
             QWidget (added as-is, for live state labels).
             """
-            label = QtWidgets.QLabel(label_text)
+            label = BodyLabel(label_text)
             if row is None:
                 row = self._form.rowCount() // 2
             r = row * 2
@@ -223,11 +300,6 @@ if _HAS_GUI:
             self.add_row("開機自啟動", self.autostart, row=0,
                          hint="登入 Windows 時自動開 WhisperTrad")
             self._root.addWidget(self._card)
-
-            self.save_button = PrimaryPushButton("儲存")
-            self.save_button.clicked.connect(win.save)
-            self._root.addWidget(self.save_button)
-            self._root.addStretch(1)
 
     class _RecordingPage(_Page):
         def __init__(self, win):
@@ -252,11 +324,6 @@ if _HAS_GUI:
             self.add_row("音量", self.meter, row=2,
                          hint="試咪時嘅輸入音量")
             self._root.addWidget(self._card)
-
-            self.save_button = PrimaryPushButton("儲存")
-            self.save_button.clicked.connect(win.save)
-            self._root.addWidget(self.save_button)
-            self._root.addStretch(1)
 
         def _test_state(self, state):
             """Drive the mic-test indicator: idle | recording | playing | done."""
@@ -291,11 +358,6 @@ if _HAS_GUI:
                          hint="㩒入去再㩒新組合")
             self._root.addWidget(self._card)
 
-            self.save_button = PrimaryPushButton("儲存")
-            self.save_button.clicked.connect(win.save)
-            self._root.addWidget(self.save_button)
-            self._root.addStretch(1)
-
     class _LanguagePage(_Page):
         def __init__(self, win):
             super().__init__("語言", win)
@@ -318,11 +380,6 @@ if _HAS_GUI:
             self.add_row("輸出方式", self.output, row=2,
                          hint="貼上最快；逐字打字畀某啲 game")
             self._root.addWidget(self._card)
-
-            self.save_button = PrimaryPushButton("儲存")
-            self.save_button.clicked.connect(win.save)
-            self._root.addWidget(self.save_button)
-            self._root.addStretch(1)
 
     class _ModelPage(_Page):
         def __init__(self, win):
@@ -354,11 +411,6 @@ if _HAS_GUI:
             self._root.addWidget(self.status_label)
             self._root.addWidget(CaptionLabel("模型改動下次聽寫起生效"))
 
-            self.save_button = PrimaryPushButton("儲存")
-            self.save_button.clicked.connect(win.save)
-            self._root.addWidget(self.save_button)
-            self._root.addStretch(1)
-
     class _AppearancePage(_Page):
         def __init__(self, win):
             super().__init__("外觀", win)
@@ -368,22 +420,78 @@ if _HAS_GUI:
             self.add_row("主題", self.theme, row=0,
                          hint="system = 跟 Windows 主題")
 
-            self.accent_button = ColorPickerButton(
+            self.accent_button = _AccentPicker(
                 QtGui.QColor(ui_accent(win.cfg)), "強調色")
             self.add_row("", self.accent_button, row=1,
                          hint="揀一個 accent 色")
             self._root.addWidget(self._card)
 
-            self.save_button = PrimaryPushButton("儲存")
-            self.save_button.clicked.connect(win.save)
-            self._root.addWidget(self.save_button)
-            self._root.addStretch(1)
+    _TAB_LABELS = (("dictation", "聽寫"), ("recording", "錄音"),
+                   ("model", "模型"), ("appearance", "外觀"))
 
-    class SettingsWindow(FluentWindow):
-        """Fluent sidebar settings window, six pages, Cantonese labels."""
+    class _TabScroll(QtWidgets.QScrollArea):
+        """A scroll area whose size hint never lets tall content stretch the window."""
+
+        def sizeHint(self):
+            return QtCore.QSize(940, 520)
+
+        def minimumSizeHint(self):
+            return QtCore.QSize(200, 120)
+
+    class _TabPage(QtWidgets.QWidget):
+        """One control-centre tab: a scroll area around a content column.
+
+        Downstream tickets (02–05) put their tiles in ``content``/``column``;
+        the window only ever shows this tab through ``tab_stack``.
+        """
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setObjectName("TabPage")
+            lay = QtWidgets.QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(0)
+            self.scroll = _TabScroll(self)
+            self.scroll.setObjectName("TabScroll")
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            self.scroll.setHorizontalScrollBarPolicy(
+                QtCore.Qt.ScrollBarAlwaysOff)
+            self.scroll.setStyleSheet(
+                "QScrollArea { background: transparent; border: none; }"
+                "QScrollArea > QWidget > QWidget { background: transparent; }")
+            self.content = QtWidgets.QWidget()
+            self.content.setObjectName("TabContent")
+            self.column = QtWidgets.QVBoxLayout(self.content)
+            self.column.setContentsMargins(36, 24, 36, 24)
+            self.column.setSpacing(18)
+            self.scroll.setWidget(self.content)
+            lay.addWidget(self.scroll)
+
+        def add_page(self, page):
+            self.column.addWidget(page)
+
+    class _PillTab(QtWidgets.QPushButton):
+        """Checkable text-only pill used in the top bar (no icon rail)."""
+
+        def __init__(self, text, parent=None):
+            super().__init__(text, parent)
+            self.setObjectName("PillTab")
+            self.setCheckable(True)
+            self.setAutoExclusive(False)
+            self.setCursor(QtCore.Qt.PointingHandCursor)
+            self.setAccessibleName(text)
+            self.setMinimumHeight(32)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                               QtWidgets.QSizePolicy.Fixed)
+
+    class SettingsWindow(QtWidgets.QWidget):
+        """Control-centre settings window: top pill tabs, four tabs, one footer."""
 
         def __init__(self, cfg_path):
             super().__init__()
+            self.setObjectName("SettingsWindow")
+            self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
             self.cfg_path = cfg_path
             # The app's store when it already owns this file (an in-process
             # GUI save then updates the snapshot the hook reads); otherwise
@@ -396,7 +504,10 @@ if _HAS_GUI:
             self.cfg = adopted
             self._apply_theme_policy()
             self.setWindowTitle("WhisperTrad 設定")
-            self.resize(760, 560)
+            self.setMinimumSize(940, 640)
+            self.resize(1000, 700)
+            self._loading = False
+            self._saved_state = None
             self._build()
 
         def _apply_theme_policy(self):
@@ -406,6 +517,8 @@ if _HAS_GUI:
             elif ui_theme(self.cfg) == "dark":
                 setTheme(Theme.DARK)
             setThemeColor(ui_accent(self.cfg))
+            if hasattr(self, "top_bar"):
+                self._apply_shell_style()
 
         def _device_names(self):
             names = [d["name"] for d in audio_io.list_input_devices()]
@@ -422,6 +535,36 @@ if _HAS_GUI:
             return ["default"] + uniq
 
         def _build(self):
+            # ---- window chrome: top bar / stacked tabs / one footer ----
+            root = QtWidgets.QVBoxLayout(self)
+            root.setContentsMargins(0, 0, 0, 0)
+            root.setSpacing(0)
+
+            self.top_bar = QtWidgets.QFrame(self)
+            self.top_bar.setObjectName("TopBar")
+            top = QtWidgets.QHBoxLayout(self.top_bar)
+            top.setContentsMargins(36, 16, 36, 16)
+            top.setSpacing(8)
+            self.brand_label = QtWidgets.QLabel("WhisperTrad", self.top_bar)
+            self.brand_label.setObjectName("BrandLabel")
+            top.addWidget(self.brand_label)
+            top.addSpacing(20)
+            self.tabs = {}
+            for key, label in _TAB_LABELS:
+                tab = _PillTab(label, self.top_bar)
+                tab.clicked.connect(
+                    lambda _checked=False, k=key: self.select_tab(k))
+                self.tabs[key] = tab
+                top.addWidget(tab)
+            top.addStretch(1)
+            root.addWidget(self.top_bar)
+
+            self.tab_stack = QtWidgets.QStackedWidget(self)
+            self.tab_stack.setObjectName("TabStack")
+            self.tab_stack.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                                         QtWidgets.QSizePolicy.Expanding)
+
+            # ---- the existing seven page objects, re-homed into four tabs ----
             self.general_page = _GeneralPage(self)
             self.recording_page = _RecordingPage(self)
             self.hotkey_page = _HotkeyPage(self)
@@ -430,19 +573,199 @@ if _HAS_GUI:
             self.models_page = _ModelManagerPage(self)
             self.appearance_page = _AppearancePage(self)
 
-            self.addSubInterface(self.general_page, FluentIcon.HOME, "一般")
-            self.addSubInterface(self.recording_page, FluentIcon.MICROPHONE, "錄音")
-            self.addSubInterface(self.hotkey_page, FluentIcon.SETTING, "熱鍵")
-            self.addSubInterface(self.language_page, FluentIcon.LANGUAGE, "語言")
-            self.addSubInterface(self.model_page, FluentIcon.ROBOT, "模型")
-            self.addSubInterface(self.models_page, FluentIcon.DOWNLOAD, "模型管理")
-            self.addSubInterface(self.appearance_page, FluentIcon.PALETTE, "外觀",
-                                 position=NavigationItemPosition.BOTTOM)
+            layout = {
+                "dictation": [self.hotkey_page, self.language_page],
+                "recording": [self.recording_page],
+                "model": [self.model_page, self.models_page],
+                "appearance": [self.general_page, self.appearance_page],
+            }
+            self.tab_pages = {}
+            for key, _label in _TAB_LABELS:
+                page = _TabPage()
+                for child in layout[key]:
+                    page.add_page(child)
+                page.column.addStretch(1)
+                self.tab_pages[key] = page
+                self.tab_stack.addWidget(page)
+            root.addWidget(self.tab_stack, 1)
+
+            self.footer = QtWidgets.QFrame(self)
+            self.footer.setObjectName("FooterBar")
+            foot = QtWidgets.QHBoxLayout(self.footer)
+            foot.setContentsMargins(36, 12, 36, 12)
+            foot.setSpacing(12)
+            self.dirty_label = QtWidgets.QLabel("所有改動已儲存", self.footer)
+            self.dirty_label.setObjectName("DirtyLabel")
+            foot.addWidget(self.dirty_label)
+            foot.addStretch(1)
+            self.revert_button = PushButton("還原變更", self.footer)
+            self.revert_button.setObjectName("RevertButton")
+            self.revert_button.clicked.connect(self.revert)
+            foot.addWidget(self.revert_button)
+            self.save_button = PrimaryPushButton("儲存變更 →", self.footer)
+            self.save_button.setObjectName("SaveButton")
+            self.save_button.clicked.connect(self.save)
+            foot.addWidget(self.save_button)
+            root.addWidget(self.footer)
+
+            self._save_shortcut = QtGui.QShortcut(
+                QtGui.QKeySequence("Ctrl+S"), self)
+            self._save_shortcut.setContext(
+                QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            self._save_shortcut.activated.connect(self.save)
+
+            self._wire_dirty_tracking()
+            self._saved_state = self._snapshot()
+            self.select_tab("dictation")
+            self._apply_shell_style()
+            self._refresh_dirty()
+
+        # ---- tab navigation ----
+
+        def select_tab(self, key):
+            """Show one of the four tabs; unsaved edits stay in the widgets."""
+            if key not in self.tab_pages:
+                raise KeyError(key)
+            self.current_tab = key
+            self.tab_stack.setCurrentWidget(self.tab_pages[key])
+            for other, tab in self.tabs.items():
+                tab.setChecked(other == key)
+
+        # ---- dirty tracking / revert ----
+
+        def _snapshot(self):
+            """The editable control values, as the save() schema reads them."""
+            return {
+                "device": self.recording_page.device.currentText(),
+                "hotkey": self.hotkey_page.hotkey.combo(),
+                "language": self.language_page.language.currentText(),
+                "trad": self.language_page.trad.isChecked(),
+                "output": self.language_page.output.currentData(),
+                "preset": self.model_page.model.itemData(
+                    self.model_page.model.currentIndex()),
+                "compute": self.model_page.compute.currentText(),
+                "theme": self.appearance_page.theme.currentText(),
+                "accent": self.appearance_page.accent_button.color.name().upper(),
+                "autostart": self.general_page.autostart.isChecked(),
+            }
+
+        def _apply_snapshot(self, state):
+            """Put the controls back to a snapshot without marking dirty."""
+            self._loading = True
+            try:
+                device = self.recording_page.device
+                idx = device.findText(state["device"])
+                device.setCurrentIndex(idx if idx >= 0 else 0)
+                self.hotkey_page.hotkey.set_combo(state["hotkey"])
+                self.language_page.language.setCurrentText(state["language"])
+                self.language_page.trad.setChecked(bool(state["trad"]))
+                output = self.language_page.output
+                idx = output.findData(state["output"])
+                output.setCurrentIndex(idx if idx >= 0 else 0)
+                model = self.model_page.model
+                idx = model.findData(state["preset"])
+                if idx >= 0:
+                    model.setCurrentIndex(idx)
+                self.model_page.compute.setCurrentText(state["compute"])
+                self.appearance_page.theme.setCurrentText(state["theme"])
+                self.appearance_page.accent_button.setColor(
+                    QtGui.QColor(state["accent"]))
+                self.general_page.autostart.setChecked(bool(state["autostart"]))
+            finally:
+                self._loading = False
+
+        def _wire_dirty_tracking(self):
+            self.recording_page.device.currentIndexChanged.connect(
+                self._on_control_changed)
+            self.hotkey_page.hotkey.comboChanged.connect(
+                self._on_control_changed)
+            self.language_page.language.currentIndexChanged.connect(
+                self._on_control_changed)
+            self.language_page.trad.checkedChanged.connect(
+                self._on_control_changed)
+            self.language_page.output.currentIndexChanged.connect(
+                self._on_control_changed)
+            self.model_page.model.currentIndexChanged.connect(
+                self._on_control_changed)
+            self.model_page.compute.currentIndexChanged.connect(
+                self._on_control_changed)
+            self.appearance_page.theme.currentIndexChanged.connect(
+                self._on_control_changed)
+            self.appearance_page.accent_button.colorChanged.connect(
+                self._on_control_changed)
+            self.general_page.autostart.checkedChanged.connect(
+                self._on_control_changed)
+
+        def _on_control_changed(self, *_args):
+            if self._loading:
+                return
+            self._refresh_dirty()
+
+        def is_dirty(self):
+            return self._snapshot() != self._saved_state
+
+        def _refresh_dirty(self):
+            dirty = self.is_dirty()
+            self.save_button.setEnabled(dirty)
+            self.revert_button.setEnabled(dirty)
+            self.dirty_label.setText(
+                "有未儲存嘅改動" if dirty else "所有改動已儲存")
+            return dirty
+
+        def revert(self):
+            """Discard unsaved edits: controls go back to the last saved state."""
+            self._apply_snapshot(self._saved_state)
+            self._refresh_dirty()
+
+        # ---- shell chrome palette (token-driven; no raw hex here) ----
+
+        def _apply_shell_style(self):
+            p = _palette(isDarkTheme(), ui_accent(self.cfg))
+            self.setStyleSheet(
+                "QWidget#SettingsWindow {{ background: {canvas}; }}"
+                "QFrame#TopBar {{ background: {canvas}; }}"
+                "QLabel#BrandLabel {{ color: {text}; font-size: 17px;"
+                " font-weight: 700; }}"
+                "QPushButton#PillTab {{ color: {caption}; background: transparent;"
+                " border: none; border-radius: 16px; padding: 6px 16px;"
+                " font-size: 13px; }}"
+                "QPushButton#PillTab:hover {{ color: {text}; }}"
+                "QPushButton#PillTab:checked {{ background: {accent};"
+                " color: {on_accent}; font-weight: 700; }}"
+                "QFrame#FooterBar {{ background: {surface};"
+                " border-top: 1px solid {border}; }}"
+                "QLabel#DirtyLabel {{ color: {caption}; font-size: 12px; }}"
+                .format(**p))
+
+        # ---- close confirmation ----
+
+        def closeEvent(self, event):
+            if self.is_dirty():
+                answer = QtWidgets.QMessageBox.warning(
+                    self, "未儲存嘅改動",
+                    "有未儲存嘅改動。要唔要儲存先？",
+                    QtWidgets.QMessageBox.StandardButton.Save
+                    | QtWidgets.QMessageBox.StandardButton.Discard
+                    | QtWidgets.QMessageBox.StandardButton.Cancel,
+                    QtWidgets.QMessageBox.StandardButton.Save)
+                if answer == QtWidgets.QMessageBox.StandardButton.Save:
+                    self.save()
+                    event.accept()
+                    return
+                if answer == QtWidgets.QMessageBox.StandardButton.Discard:
+                    event.accept()
+                    return
+                event.ignore()
+                return
+            event.accept()
 
         def apply_cfg(self, cfg):
             """Persist a cfg mutated by a background worker (model installs)."""
             self._store.replace(cfg)
             self.cfg = cfg
+            # A worker only touches model.installed; any unsaved control edits
+            # the user has in the window stay dirty against the baseline.
+            self._refresh_dirty()
 
         def save(self):
             cfg = self._store.get()  # validated snapshot, not a raw file read
@@ -460,6 +783,9 @@ if _HAS_GUI:
             self._store.replace(cfg)
             self.cfg = cfg
             self._apply_theme_policy()
+            # The controls now equal what is stored: the footer goes clean.
+            self._saved_state = self._snapshot()
+            self._refresh_dirty()
             try:
                 autostart.apply_intent(
                     enabled=cfg["general"]["start_at_login"], sync_task=True)
