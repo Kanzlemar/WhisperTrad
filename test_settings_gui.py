@@ -992,6 +992,338 @@ class SettingsLayoutSmokeTest(unittest.TestCase):
         self.assertIn(dark["canvas"], reopened.styleSheet())
 
 
+class DictationDashboardTest(unittest.TestCase):
+    """Ticket 02: the 聽寫 tab is a Variant-B 2-col × 3-row tile dashboard."""
+
+    CAPTIONS = ["聽寫熱鍵", "麥克風", "語言", "簡體 → 香港繁體",
+                "輸出方式", "目前模型"]
+    INITIAL_VALUES = ["Ctrl + Win", "預設麥克風", "自動偵測", "開",
+                      "貼上 (Ctrl+V)", "SenseVoiceSmall"]
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _win(self):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(self.tmp, "settings.json"))
+
+    def _saved_cfg(self):
+        with open(os.path.join(self.tmp, "settings.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_quietly(self, win):
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            return win.save()
+
+    # ---- the six tiles / the grid -----------------------------------------
+
+    def test_dictation_tab_has_six_tiles_with_caption_value_helper(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.select_tab("dictation")
+        dash = win.dictation_page
+        self.assertEqual(len(dash.tiles), 6)
+        self.assertEqual([t.caption_text() for t in dash.tiles], self.CAPTIONS)
+        self.assertEqual([t.value_text() for t in dash.tiles],
+                         self.INITIAL_VALUES)
+        self.assertTrue(all(t.helper_text().strip() for t in dash.tiles))
+        # 2-col × 3-row grid positions, equal column stretch, 14px gaps
+        grid = dash.tile_grid.grid
+        positions = []
+        for tile in dash.tiles:
+            idx = grid.indexOf(tile)
+            self.assertGreaterEqual(idx, 0)
+            row, col, rowspan, colspan = grid.getItemPosition(idx)
+            positions.append((row, col))
+            self.assertEqual((rowspan, colspan), (1, 1))
+        self.assertEqual(positions,
+                         [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)])
+        self.assertEqual(grid.horizontalSpacing(), 14)
+        self.assertEqual(grid.verticalSpacing(), 14)
+        self.assertEqual(grid.columnStretch(0), grid.columnStretch(1))
+        # tile padding 22px × 18px and the accepted 16px radius rule
+        margins = dash.tiles[0].body.contentsMargins()
+        self.assertEqual((margins.left(), margins.top(),
+                          margins.right(), margins.bottom()), (22, 18, 22, 18))
+        self.assertIn("border-radius: 16px", win.styleSheet())
+        # equal widths per column and equal heights per row
+        win.show()
+        _pump()
+        for i in (0, 2, 4):
+            self.assertEqual(dash.tiles[i].width(), dash.tiles[i + 1].width())
+            self.assertEqual(dash.tiles[i].height(), dash.tiles[i + 1].height())
+
+    def test_every_tile_label_is_token_styled(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        allowed = {"TileCaption", "TileValue", "TileValueCompact",
+                   "TileHelper", "TileHelperSuccess", "KeyCap",
+                   "KeyCapPlus", "KeyCapPrompt"}
+        for tile in win.dictation_page.tiles:
+            labels = tile.findChildren(QtWidgets.QLabel)
+            self.assertTrue(labels)
+            for label in labels:
+                if not label.objectName():
+                    # qfluentwidgets' own SwitchButton label (Fluent-styled)
+                    self.assertIsInstance(label.parent(), settings_gui.SwitchButton)
+                    continue
+                self.assertIn(label.objectName(), allowed)
+                self.assertIn("QLabel#%s" % label.objectName(), win.styleSheet())
+        # the three text layers are all non-empty on every tile
+        for tile in win.dictation_page.tiles:
+            self.assertTrue(tile.caption_label.text())
+            self.assertTrue(tile.value_text())
+            self.assertTrue(tile.helper_label.text())
+
+    def test_tile_palette_tokens_dark_and_light(self):
+        from settings_gui import _palette, _tile_stylesheet
+        dark = _palette(True, "#22D2FF")
+        self.assertEqual(dark["canvas"], "#0B1220")
+        self.assertEqual(dark["surface"], "#141D2E")
+        self.assertEqual(dark["border"], "#2B3B53")
+        self.assertEqual(dark["text"], "#F1F5F9")
+        self.assertEqual(dark["caption"], "#7E8DA5")
+        self.assertEqual(dark["accent"], "#22D2FF")
+        self.assertEqual(dark["success"], "#6EE7B7")
+        light = _palette(False, "#22D2FF")
+        self.assertEqual(light["canvas"], "#F3F4F7")
+        self.assertEqual(light["surface"], "#FFFFFF")
+        self.assertEqual(light["border"], "#DDE1E8")
+        self.assertEqual(light["text"], "#111827")
+        self.assertEqual(light["caption"], "#6B7280")
+        # all QSS colours come from the palette token dict (no stray hex)
+        import re
+        for tokens in (dark, light):
+            qss = _tile_stylesheet(tokens)
+            hexes = set(re.findall(r"#[0-9A-Fa-f]{6}", qss))
+            pool = {v.upper() for v in tokens.values()
+                    if isinstance(v, str) and v.startswith("#")}
+            self.assertTrue(hexes <= pool, hexes - pool)
+        # accent follows ui.accent
+        self.assertEqual(_palette(True, "#FF8800")["accent"], "#FF8800")
+        self.assertIn("#FF8800", _tile_stylesheet(_palette(True, "#FF8800")))
+
+    def test_window_tile_stylesheet_follows_the_saved_theme(self):
+        self.addCleanup(settings_gui.setTheme, settings_gui.Theme.LIGHT)
+        self.addCleanup(settings_gui.setThemeColor, "#22D2FF")
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.appearance_page.theme.setCurrentText("dark")
+        self._save_quietly(win)
+        self.assertIn("#141D2E", win.styleSheet())
+        self.assertIn("#7E8DA5", win.styleSheet())
+        win.appearance_page.theme.setCurrentText("light")
+        self._save_quietly(win)
+        self.assertIn("#FFFFFF", win.styleSheet())
+        self.assertIn("#6B7280", win.styleSheet())
+
+    # ---- language / output / trad ----------------------------------------
+
+    def test_language_tile_friendly_display_and_internal_roundtrip(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        language = win.language_page.language
+        self.assertEqual(
+            [language.itemText(i) for i in range(language.count())],
+            ["自動偵測", "廣東話", "中文（簡體）", "中文（繁體）", "English"])
+        self.assertEqual(
+            [language.itemData(i) for i in range(language.count())],
+            ["auto", "yue", "zh-CN", "zh-TW", "en"])
+        self.assertEqual(language.currentText(), "auto")  # internal value
+        self.assertEqual(language.currentData(), "auto")
+        self.assertEqual(win.dictation_page.language_tile.value_text(), "自動偵測")
+        language.setCurrentText("yue")
+        self.assertEqual(win.dictation_page.language_tile.value_text(), "廣東話")
+        self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["language"], "yue")
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.language_page.language.currentText(), "yue")
+        self.assertEqual(reopened.dictation_page.language_tile.value_text(),
+                         "廣東話")
+        self.assertFalse(reopened.save_button.isEnabled())
+
+    def test_output_and_trad_changes_update_tiles_and_roundtrip(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        self.assertEqual(win.dictation_page.output_tile.value_text(),
+                         "貼上 (Ctrl+V)")
+        output = win.language_page.output
+        output.setCurrentIndex(1)
+        self.assertEqual(output.currentData(), "type")
+        self.assertEqual(win.dictation_page.output_tile.value_text(), "逐字打字")
+        self.assertTrue(win.save_button.isEnabled())
+        trad = win.language_page.trad
+        self.assertEqual(win.dictation_page.trad_tile.value_text(), "開")
+        self.assertEqual(trad.getOnText(), "開")
+        self.assertEqual(trad.getOffText(), "關")
+        trad.setChecked(False)
+        self.assertEqual(win.dictation_page.trad_tile.value_text(), "關")
+        self.assertEqual(trad.getText(), "關")
+        self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
+        self._save_quietly(win)
+        cfg = self._saved_cfg()
+        self.assertEqual(cfg["delivery_mode"], "type")
+        self.assertFalse(cfg["convert_to_traditional"])
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.language_page.output.currentIndex(), 1)
+        self.assertEqual(reopened.dictation_page.output_tile.value_text(),
+                         "逐字打字")
+        self.assertEqual(reopened.dictation_page.trad_tile.value_text(), "關")
+        self.assertFalse(reopened.save_button.isEnabled())
+
+    def test_tile_choice_menu_picks_friendly_value(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.dictation_page.language_tile
+        actions = tile._menu.actions()
+        self.assertEqual([a.text().strip() for a in actions],
+                         ["✓ 自動偵測", "廣東話", "中文（簡體）", "中文（繁體）",
+                          "English"])
+        actions[1].trigger()
+        self.assertEqual(tile.value_text(), "廣東話")
+        self.assertEqual(win.language_page.language.currentText(), "yue")
+        self.assertTrue(win.save_button.isEnabled())
+        self.assertTrue(actions[1].text().startswith("✓"))
+
+    def test_revert_restores_tile_text(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.language_page.output.setCurrentIndex(1)
+        win.language_page.trad.setChecked(False)
+        win.language_page.language.setCurrentIndex(1)
+        self.assertEqual(win.dictation_page.output_tile.value_text(), "逐字打字")
+        self.assertEqual(win.dictation_page.trad_tile.value_text(), "關")
+        self.assertEqual(win.dictation_page.language_tile.value_text(), "廣東話")
+        win.revert_button.click()
+        self.assertEqual(win.dictation_page.output_tile.value_text(),
+                         "貼上 (Ctrl+V)")
+        self.assertEqual(win.dictation_page.trad_tile.value_text(), "開")
+        self.assertEqual(win.dictation_page.language_tile.value_text(), "自動偵測")
+        self.assertFalse(win.save_button.isEnabled())
+
+    # ---- hotkey ------------------------------------------------------------
+
+    def test_hotkey_tile_shows_keycaps_and_set_combo_updates_it(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        hot = win.hotkey_page.hotkey
+        tile = win.dictation_page.hotkey_tile
+        self.assertEqual(hot.keycap_texts(), ["Ctrl", "Win"])
+        self.assertEqual(tile.value_text(), "Ctrl + Win")
+        new_combo = {"ctrl": True, "alt": False, "shift": True, "win": False,
+                     "vk": 0x41}
+        hot.set_combo(new_combo)
+        self.assertEqual(hot.keycap_texts(), ["Ctrl", "Shift", "A"])
+        self.assertEqual(tile.value_text(), "Ctrl + Shift + A")
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["hotkey"], new_combo)
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.hotkey_page.hotkey.keycap_texts(),
+                         ["Ctrl", "Shift", "A"])
+        self.assertEqual(reopened.dictation_page.hotkey_tile.value_text(),
+                         "Ctrl + Shift + A")
+
+    def test_hotkey_change_action_enters_capture_and_a_new_chord_updates_tile(self):
+        from PySide6.QtTest import QTest
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        hot = win.hotkey_page.hotkey
+        tile = win.dictation_page.hotkey_tile
+        tile.action_button.click()
+        self.assertTrue(hot._capturing)
+        self.assertEqual(tile.value_text(), "㩒新組合…")
+        self.assertEqual(hot.keycap_texts(), [])
+        QTest.keyClick(hot, QtCore.Qt.Key.Key_A,
+                       QtCore.Qt.KeyboardModifier.ControlModifier
+                       | QtCore.Qt.KeyboardModifier.ShiftModifier)
+        self.assertFalse(hot._capturing)
+        self.assertEqual(hot.combo()["vk"], 0x41)
+        self.assertTrue(hot.combo()["ctrl"])
+        self.assertTrue(hot.combo()["shift"])
+        self.assertEqual(tile.value_text(), "Ctrl + Shift + A")
+        self.assertEqual(hot.keycap_texts(), ["Ctrl", "Shift", "A"])
+        self.assertTrue(win.save_button.isEnabled())
+
+    def test_hotkey_modifier_only_chord_capture_uses_qt6_key_codes(self):
+        from PySide6.QtTest import QTest
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        hot = win.hotkey_page.hotkey
+        hot.start_capture()
+        QTest.keyPress(hot, QtCore.Qt.Key.Key_Control)
+        QTest.keyPress(hot, QtCore.Qt.Key.Key_Meta)
+        QTest.keyRelease(hot, QtCore.Qt.Key.Key_Meta)
+        QTest.keyRelease(hot, QtCore.Qt.Key.Key_Control)
+        self.assertFalse(hot._capturing)
+        self.assertEqual(hot.combo(), {"ctrl": True, "alt": False, "shift": False,
+                                       "win": True, "vk": 0x5B})
+        self.assertEqual(hot.keycap_texts(), ["Ctrl", "Win"])
+
+    # ---- mic tile ----------------------------------------------------------
+
+    def test_mic_tile_shows_device_bars_and_triggers_test_mic(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.dictation_page.mic_tile
+        self.assertEqual(tile.value_text(), "預設麥克風")
+        device = win.recording_page.device
+        device.addItem("__probe_mic__")
+        device.setCurrentIndex(device.count() - 1)
+        self.assertEqual(tile.value_text(), "__probe_mic__")
+        self.assertTrue(win.save_button.isEnabled())
+        bars = win.dictation_page.bars
+        self.assertIsInstance(bars, settings_gui._LevelBars)
+        win.recording_page.meter.setValue(73)
+        self.assertEqual(bars.level(), 73)
+        self.assertEqual(win.dictation_page.mic_action.text(), "試咪 →")
+        with mock.patch.object(win, "test_mic") as mocked:
+            win.dictation_page.mic_action.click()
+        mocked.assert_called_once_with()
+
+    # ---- current-model tile ------------------------------------------------
+
+    def test_model_tile_reflects_model_and_compute_and_switches_to_model_tab(self):
+        from PySide6.QtTest import QTest
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.dictation_page.model_tile
+        self.assertEqual(tile.value_text(), "SenseVoiceSmall")
+        self.assertEqual(tile.helper_text(), "CUDA · float16 · 本機")
+        win.model_page.compute.setCurrentText("cpu")
+        self.assertEqual(tile.helper_text(), "CPU · int8 · 本機")
+        self.assertNotIn("CUDA", tile.helper_text())
+        idx = win.model_page.model.findData("whisper-large-v2-cantonese")
+        self.assertGreaterEqual(idx, 0)
+        win.model_page.model.setCurrentIndex(idx)
+        self.assertEqual(tile.value_text(), "Whisper large-v2 (Cantonese)")
+        # clicking the tile body goes to the 模型 tab
+        win.show()
+        win.select_tab("dictation")
+        _pump()
+        QTest.mouseClick(tile, QtCore.Qt.MouseButton.LeftButton,
+                         QtCore.Qt.KeyboardModifier.NoModifier,
+                         QtCore.QPoint(tile.width() // 2, tile.height() // 2))
+        self.assertEqual(win.current_tab, "model")
+        self.assertIs(win.tab_stack.currentWidget(), win.tab_pages["model"])
+        # its accent inline action does the same (keyboard reachable path)
+        win.select_tab("dictation")
+        _pump()
+        tile.action_button.click()
+        self.assertEqual(win.current_tab, "model")
+        self.assertEqual(tile.cursor().shape(),
+                         QtCore.Qt.CursorShape.PointingHandCursor)
+
+
 class SettingsReopenTest(unittest.TestCase):
     """Settings must reopen after close (regression for the QApplication
     singleton bug: a fresh QApplication per open threw on the second open).

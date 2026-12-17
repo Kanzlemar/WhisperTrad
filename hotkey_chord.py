@@ -75,6 +75,10 @@ QT_MODIFIER_VK = {
     0x01000017: (0x12, "alt"),    # Qt.Key_Alt
     0x01000020: (0x10, "shift"),  # Qt.Key_Shift
     0x01000006: (0x5B, "win"),    # Qt.Key_Meta
+    # Qt 6 renamed the modifier key codes (PySide6 6.x reports these).
+    0x01000021: (0x11, "ctrl"),   # Qt6 Qt.Key_Control
+    0x01000023: (0x12, "alt"),    # Qt6 Qt.Key_Alt
+    0x01000022: (0x5B, "win"),    # Qt6 Qt.Key_Meta
 }
 
 
