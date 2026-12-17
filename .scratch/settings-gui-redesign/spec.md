@@ -252,3 +252,8 @@ heading、一行一個 setting、控制項右對齊。同時把七個頁收做�
   （`save_button` 等）；預計要一齊改，改動範圍已列喺 Testing Decisions。
 - 做完之後要跑全部 `python -m pytest -q`（至少 `test_settings_gui.py`）
   同截圖 by hand 對一次 light/dark。
+- **UI prototype（throwaway，未定案）**：branch `prototype/settings-gui-redesign`
+  — `prototype_settings_gui.py` + `.scratch/settings-gui-redesign/prototype.md`
+  + 3 張 shot。睇：`git switch prototype/settings-gui-redesign`，跑
+  `.venv\Scripts\python.exe prototype_settings_gui.py`（`← →` 或
+  `?variant=A|B|C` 切 A 設定頁 / B 控制中心 / C 精簡排印）。
