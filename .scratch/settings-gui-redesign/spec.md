@@ -1,6 +1,6 @@
-# Spec — 設定視窗 UI 現代化（第二輪）：控制中心（Variant B）
+﻿# Spec — 設定視窗 UI 現代化（第二輪）：控制中心（Variant B）
 
-Status: ready-for-agent（2026-12-18 用家揀咗 B；tickets 01–06 已 publish，用家指示 publish 後自動 /implement-spec）
+Status: done — implemented on `feat/settings-gui-control-centre` (2026-12-18; tickets 01–06 resolved, code review findings fixed). Not yet merged to `main`.
 
 ## Problem Statement
 
