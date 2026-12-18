@@ -2,8 +2,9 @@
 #
 # The chord facts — modifier VK→flag tables, the match rule, the modifier-state
 # updater, and the Qt capture translation — live in one pure module so the hook,
-# the decision module and the Settings GUI cannot drift apart. All tests are
-# synthetic key codes: no Win32, no Qt, no files, no globals.
+# the decision module and the Settings GUI cannot drift apart. Tests are
+# synthetic key codes: no Win32, no files, no globals. The Qt6 contract class
+# only imports the real PySide6 Qt::Key constants to pin the numeric tables.
 import unittest
 
 from hotkey_chord import (
@@ -122,10 +123,15 @@ class QtTranslationTest(unittest.TestCase):
         self.assertEqual(vk_to_qt_key(0x46), 0x46)
 
     def test_qt_modifier_vk_maps_modifier_keys(self):
-        self.assertEqual(qt_modifier_vk(0x01000011), (0x11, "ctrl"))   # Qt.Key_Control
-        self.assertEqual(qt_modifier_vk(0x01000017), (0x12, "alt"))    # Qt.Key_Alt
+        self.assertEqual(qt_modifier_vk(0x01000021), (0x11, "ctrl"))   # Qt.Key_Control
+        self.assertEqual(qt_modifier_vk(0x01000023), (0x12, "alt"))    # Qt.Key_Alt
         self.assertEqual(qt_modifier_vk(0x01000020), (0x10, "shift"))  # Qt.Key_Shift
-        self.assertEqual(qt_modifier_vk(0x01000006), (0x5B, "win"))    # Qt.Key_Meta
+        self.assertEqual(qt_modifier_vk(0x01000022), (0x5B, "win"))    # Qt.Key_Meta
+
+    def test_qt5_modifier_numeric_codes_are_not_modifiers(self):
+        # In Qt 6 these codes are End, PageDown and Insert.
+        for old_qt5_code in (0x01000011, 0x01000017, 0x01000006):
+            self.assertIsNone(qt_modifier_vk(old_qt5_code))
 
     def test_qt_modifier_vk_unknown_is_none(self):
         self.assertIsNone(qt_modifier_vk(0x46))
@@ -133,6 +139,58 @@ class QtTranslationTest(unittest.TestCase):
     def test_qt_modifier_vk_table_shape(self):
         for vk, flag in QT_MODIFIER_VK.values():
             self.assertEqual(flag_for_vk(vk), flag)
+
+
+class Qt6ConstantContractTest(unittest.TestCase):
+    """The tables agree with the real PySide6 (Qt 6) Qt::Key constants."""
+
+    def test_qt_modifier_constants_map(self):
+        from PySide6.QtCore import Qt
+        self.assertEqual(qt_modifier_vk(int(Qt.Key.Key_Control)),
+                         (0x11, "ctrl"))
+        self.assertEqual(qt_modifier_vk(int(Qt.Key.Key_Alt)),
+                         (0x12, "alt"))
+        self.assertEqual(qt_modifier_vk(int(Qt.Key.Key_Shift)),
+                         (0x10, "shift"))
+        self.assertEqual(qt_modifier_vk(int(Qt.Key.Key_Meta)),
+                         (0x5B, "win"))
+
+    def test_qt_modifier_table_does_not_swallow_base_keys(self):
+        from PySide6.QtCore import Qt
+        for name in ("Key_End", "Key_PageDown", "Key_Insert"):
+            self.assertIsNone(qt_modifier_vk(int(getattr(Qt.Key, name))), name)
+
+    def test_qt_key_to_vk_uses_qt6_constants(self):
+        from PySide6.QtCore import Qt
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Return)), 0x0D)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Enter)), 0x0D)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Escape)), 0x1B)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Backspace)), 0x08)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Tab)), 0x09)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Space)), 0x20)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_End)), 0x23)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_PageDown)), 0x22)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_Insert)), 0x2D)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_F1)), 0x70)
+        self.assertEqual(qt_key_to_vk(int(Qt.Key.Key_F24)), 0x87)
+
+    def test_vk_to_qt_key_uses_qt6_constants(self):
+        from PySide6.QtCore import Qt
+        self.assertEqual(vk_to_qt_key(0x10), int(Qt.Key.Key_Shift))
+        self.assertEqual(vk_to_qt_key(0x11), int(Qt.Key.Key_Control))
+        self.assertEqual(vk_to_qt_key(0x12), int(Qt.Key.Key_Alt))
+        self.assertEqual(vk_to_qt_key(0x5B), int(Qt.Key.Key_Meta))
+        self.assertEqual(vk_to_qt_key(0x5C), int(Qt.Key.Key_Meta))
+        self.assertEqual(vk_to_qt_key(0x0D), int(Qt.Key.Key_Return))
+        self.assertEqual(vk_to_qt_key(0x1B), int(Qt.Key.Key_Escape))
+        self.assertEqual(vk_to_qt_key(0x08), int(Qt.Key.Key_Backspace))
+        self.assertEqual(vk_to_qt_key(0x09), int(Qt.Key.Key_Tab))
+        self.assertEqual(vk_to_qt_key(0x20), int(Qt.Key.Key_Space))
+        self.assertEqual(vk_to_qt_key(0x23), int(Qt.Key.Key_End))
+        self.assertEqual(vk_to_qt_key(0x22), int(Qt.Key.Key_PageDown))
+        self.assertEqual(vk_to_qt_key(0x2D), int(Qt.Key.Key_Insert))
+        self.assertEqual(vk_to_qt_key(0x70), int(Qt.Key.Key_F1))
+        self.assertEqual(vk_to_qt_key(0x87), int(Qt.Key.Key_F24))
 
 
 if __name__ == "__main__":

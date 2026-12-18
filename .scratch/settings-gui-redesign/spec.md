@@ -285,7 +285,8 @@ hierarchy、冇 theme token，先至會有「好核突、排版好怪」嘅觀�
   `prototype/settings-gui-redesign` branch（`2190975`）做 primary source。
 - 呢個係第二輪：第一輪 `.scratch/settings-gui-modern/spec.md` 嘅
   qfluentwidgets 方向唔推翻，今次係將「只係換咗殼」嗰部分補完，並由
-  sidebar 設定頁改為 B 嘅控制中心。ADR-0002 仍然有效，冇新 ADR。
+  sidebar 設定頁改為 B 嘅控制中心。ADR-0002 仍然有效（另加 2026-12-18
+  amendment，記錄 Variant B 嘅 palette/token QSS 層），冇新 ADR。
 - 實際審查用嘅臨時截圖同量測腳本喺 `.tmp/ui-audit/`（untracked，唔會
   入 commit）；度到嘅舊版數字：window 760×1036、sizeHint 1104、nav 48px、
   general card 693×63、label col 335 / control col 334、儲存 button

@@ -132,14 +132,7 @@ def _is_hex_color(value):
 
 def _contrast_text(color):
     """Readable foreground for an accent fill (deep navy or white)."""
-    channels = [int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
-
-    def linear(c):
-        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
-
-    r, g, b = (linear(c) for c in channels)
-    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    return "#062333" if luminance > 0.35 else "#FFFFFF"
+    return "#062333" if _relative_luminance(color) > 0.35 else "#FFFFFF"
 
 
 def _palette(dark, accent=None):
@@ -184,6 +177,20 @@ def _readable_accent(color, surface):
     return "#000000"
 
 
+def _model_summary(model_name, compute, cfg):
+    """The (display name, device label, compute type) of the 目前模型 tiles.
+
+    ``compute`` is the combo's raw ``cuda``/``cpu`` value; the summary follows
+    the (possibly unsaved) control choice, not cfg alone.
+    """
+    model_cfg = dict(cfg.get("model") or {})
+    model_cfg["device"] = compute or "cuda"
+    device_name, compute_type = mr.device_compute({"model": model_cfg})
+    label = {"cuda": "CUDA", "cpu": "CPU"}.get(
+        device_name, str(device_name).upper())
+    return model_name or "未揀模型", label, compute_type
+
+
 if _HAS_GUI:
     from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
     from qfluentwidgets import (
@@ -203,17 +210,24 @@ if _HAS_GUI:
         setThemeColor,
     )
 
+    def _theme_dark_flag(theme):
+        """True/False for an explicit ui.theme, None when it follows the OS."""
+        if theme == "light":
+            return False
+        if theme == "dark":
+            return True
+        return None
+
     def _fluent_theme(theme):
         """Map the stored ui.theme value to a qfluentwidgets Theme.
 
         ``system`` is Theme.AUTO: qfluentwidgets resolves it with darkdetect
         whenever setTheme() is called, so picking 跟隨系統 re-follows the OS.
         """
-        if theme == "light":
-            return Theme.LIGHT
-        if theme == "dark":
-            return Theme.DARK
-        return Theme.AUTO
+        dark = _theme_dark_flag(theme)
+        if dark is None:
+            return Theme.AUTO
+        return Theme.DARK if dark else Theme.LIGHT
 
     class _AccentPicker(ColorPickerButton):
         """Theme-aware colour swatch whose programmatic setColor also announces
@@ -570,8 +584,11 @@ if _HAS_GUI:
         def value_text(self):
             if self.value_label is not None:
                 return self.value_label.text()
-            if self.value_widget is not None and hasattr(self.value_widget, "display_text"):
-                return self.value_widget.display_text()
+            if self.value_widget is not None:
+                if hasattr(self.value_widget, "display_text"):
+                    return self.value_widget.display_text()
+                if isinstance(self.value_widget, QtWidgets.QAbstractButton):
+                    return self.value_widget.text()
             return ""
 
         def helper_text(self):
@@ -683,7 +700,8 @@ if _HAS_GUI:
         ``currentText()`` is the internal code (auto/yue/zh-CN/...);
         ``text_is_data=False`` keeps the 輸出方式 contract where
         ``currentText()`` is the friendly display text and ``currentData()``
-        is the saved value (paste/type).
+        is the saved value (paste/type). ``value()`` is the explicit saved
+        value (always itemData); ``currentText()`` stays the legacy seam.
         """
 
         currentIndexChanged = QtCore.Signal(int)
@@ -712,6 +730,10 @@ if _HAS_GUI:
 
         def currentData(self):
             return self.itemData(self._index)
+
+        def value(self):
+            """The saved value behind the visible text (always itemData)."""
+            return self.currentData()
 
         def currentText(self):
             if self._text_is_data:
@@ -971,12 +993,6 @@ if _HAS_GUI:
             self.win = win
             self.autostart = appearance_page.autostart
 
-    class _MicTestButton(_FocusPrimaryPushButton):
-        """Primary 試咪 button with the ``display_text()`` hook _SettingTile reads."""
-
-        def display_text(self):
-            return self.text()
-
     class _RecordingPage(QtWidgets.QWidget):
         """錄音 tab: the Variant-B tile language for 錄音裝置 and 試咪.
 
@@ -1014,7 +1030,7 @@ if _HAS_GUI:
             self.device_tile.action_button.setAccessibleName("更改錄音裝置")
 
             # 2 — 試咪: button + live accent meter + token-coloured status line.
-            self.test_mic_button = _MicTestButton("試咪")
+            self.test_mic_button = _FocusPrimaryPushButton("試咪")
             self.test_mic_button.setObjectName("MicTestButton")
             self.test_mic_button.setAccessibleName("試咪")
             self.test_mic_button.clicked.connect(win.test_mic)
@@ -1111,14 +1127,20 @@ if _HAS_GUI:
     class _ComputeComboBox(ComboBox):
         """運算裝置 combo: friendly item text, raw ``cuda``/``cpu`` as value.
 
-        ``currentText()`` is the contract save()/tests/snapshot read, so it
-        keeps returning the raw userData (``cuda`` or ``cpu``). The visible
-        item text is the friendly label from ``_COMPUTE_LABELS``.
-        ``setCurrentText`` accepts either the friendly text or the raw value
-        (existing tests call ``setCurrentText("cpu")``).
+        ``currentText()`` keeps returning the raw userData (``cuda`` or
+        ``cpu``) as the legacy ComboBox contract; ``value()`` names the same
+        saved value explicitly. The visible item text is the friendly label
+        from ``_COMPUTE_LABELS``. ``setCurrentText`` accepts either the
+        friendly text or the raw value (existing tests call
+        ``setCurrentText("cpu")``).
         """
 
         def currentText(self):
+            data = self.currentData()
+            return data if data is not None else super().currentText()
+
+        def value(self):
+            """The saved compute device (``cuda``/``cpu``), not the label."""
             data = self.currentData()
             return data if data is not None else super().currentText()
 
@@ -1228,13 +1250,9 @@ if _HAS_GUI:
             """Keep the 目前模型 tile in step with the (possibly unsaved) choices."""
             model = self.model
             name = model.currentText() if model.currentIndex() >= 0 else ""
-            self.summary_tile.set_value(name or "未揀模型")
-            device = self.compute.currentText() or "cuda"
-            model_cfg = dict(self.win.cfg.get("model") or {})
-            model_cfg["device"] = device
-            device_name, compute_type = mr.device_compute({"model": model_cfg})
-            shown = {"cuda": "CUDA", "cpu": "CPU"}.get(
-                device_name, str(device_name).upper())
+            name, shown, compute_type = _model_summary(
+                name, self.compute.value(), self.win.cfg)
+            self.summary_tile.set_value(name)
             self.status_label.setText("%s · %s · 本機" % (shown, compute_type))
 
         def apply_tokens(self, tokens):
@@ -1434,7 +1452,7 @@ if _HAS_GUI:
             self._refresh_model()
 
         def _refresh_mic_device(self, *_args):
-            name = self.win.recording_page.device.currentText()
+            name = self.win.recording_page.device.value()
             display = "預設麥克風" if name in ("", "default") else name
             self.mic_tile.set_value(display)
 
@@ -1445,12 +1463,9 @@ if _HAS_GUI:
         def _refresh_model(self, *_args):
             model = self.win.model_page.model
             name = model.currentText() if model.currentIndex() >= 0 else ""
-            compute = self.win.model_page.compute.currentText() or "cuda"
-            model_cfg = dict(self.win.cfg.get("model") or {})
-            model_cfg["device"] = compute
-            device, compute_type = mr.device_compute({"model": model_cfg})
-            shown = {"cuda": "CUDA", "cpu": "CPU"}.get(device, str(device).upper())
-            self.model_tile.set_value(name or "未揀模型")
+            name, shown, compute_type = _model_summary(
+                name, self.win.model_page.compute.value(), self.win.cfg)
+            self.model_tile.set_value(name)
             self.model_tile.set_helper(
                 "%s · %s · 本機" % (shown, compute_type), tone="success")
 
@@ -1760,6 +1775,11 @@ if _HAS_GUI:
                 self.tabs[key] = tab
                 top.addWidget(tab)
             top.addStretch(1)
+            self.top_status_label = QtWidgets.QLabel("● 準備好", self.top_bar)
+            self.top_status_label.setObjectName("TopStatus")
+            self.top_status_label.setAccessibleName("視窗狀態")
+            top.addWidget(self.top_status_label, 0,
+                          QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
             root.addWidget(self.top_bar)
 
             self.tab_stack = QtWidgets.QStackedWidget(self)
@@ -1892,13 +1912,13 @@ if _HAS_GUI:
             return {
                 "device": self.recording_page.device.currentText(),
                 "hotkey": self.hotkey_page.hotkey.combo(),
-                "language": self.language_page.language.currentText(),
+                "language": self.language_page.language.value(),
                 "trad": self.language_page.trad.isChecked(),
-                "output": self.language_page.output.currentData(),
+                "output": self.language_page.output.value(),
                 "preset": self.model_page.model.itemData(
                     self.model_page.model.currentIndex()),
-                "compute": self.model_page.compute.currentText(),
-                "theme": self.appearance_page.theme.currentText(),
+                "compute": self.model_page.compute.value(),
+                "theme": self.appearance_page.theme.value(),
                 "accent": self.appearance_page.accent_button.color.name().upper(),
                 "autostart": self.general_page.autostart.isChecked(),
             }
@@ -1963,7 +1983,7 @@ if _HAS_GUI:
             ``_saved_state`` or ``self.cfg``: the footer stays dirty and
             closing without saving still leaves the old theme on disk.
             """
-            theme = self.appearance_page.theme.currentText()
+            theme = self.appearance_page.theme.value()
             accent = self.appearance_page.accent_button.color.name().upper()
             if self._live_appearance == (theme, accent):
                 return
@@ -1978,6 +1998,11 @@ if _HAS_GUI:
             self.revert_button.setEnabled(dirty)
             self.dirty_label.setText(
                 "有未儲存嘅改動" if dirty else "所有改動已儲存")
+            self.top_status_label.setText(
+                "● 有未儲存嘅改動" if dirty else "● 準備好")
+            self.top_status_label.setProperty(
+                "dirty", "true" if dirty else "false")
+            _repolish(self.top_status_label)
             return dirty
 
         def revert(self):
@@ -1996,11 +2021,8 @@ if _HAS_GUI:
                 theme = ui_theme(self.cfg)
             if accent is None:
                 accent = ui_accent(self.cfg)
-            if theme == "light":
-                dark = False
-            elif theme == "dark":
-                dark = True
-            else:
+            dark = _theme_dark_flag(theme)
+            if dark is None:
                 # Theme.AUTO was just resolved by setTheme(); qfluentwidgets
                 # stores the OS choice in qconfig.theme.
                 dark = isDarkTheme()
@@ -2010,6 +2032,9 @@ if _HAS_GUI:
                 "QFrame#TopBar {{ background: {canvas}; }}"
                 "QLabel#BrandLabel {{ color: {text}; font-size: 17px;"
                 " font-weight: 700; }}"
+                "QLabel#TopStatus {{ color: {success}; font-size: 12px;"
+                " font-weight: 600; }}"
+                "QLabel#TopStatus[dirty=\"true\"] {{ color: {accent_text}; }}"
                 "QPushButton#PillTab {{ color: {caption}; background: transparent;"
                 " border: none; border-radius: 16px; padding: 6px 16px;"
                 " font-size: 13px; }}"
@@ -2071,13 +2096,13 @@ if _HAS_GUI:
             cfg = self._store.get()  # validated snapshot, not a raw file read
             cfg["recording"]["device"] = self.recording_page.device.currentText()
             cfg["hotkey"] = self.hotkey_page.hotkey.combo()
-            cfg["language"] = self.language_page.language.currentText()
+            cfg["language"] = self.language_page.language.value()
             cfg["convert_to_traditional"] = self.language_page.trad.isChecked()
-            cfg["delivery_mode"] = self.language_page.output.currentData()
+            cfg["delivery_mode"] = self.language_page.output.value()
             cfg["model"]["preset"] = self.model_page.model.itemData(
                 self.model_page.model.currentIndex())
-            cfg["model"]["device"] = self.model_page.compute.currentText()
-            cfg["ui"]["theme"] = self.appearance_page.theme.currentText()
+            cfg["model"]["device"] = self.model_page.compute.value()
+            cfg["ui"]["theme"] = self.appearance_page.theme.value()
             cfg["ui"]["accent"] = self.appearance_page.accent_button.color.name().upper()
             cfg["general"]["start_at_login"] = self.general_page.autostart.isChecked()
             self._store.replace(cfg)

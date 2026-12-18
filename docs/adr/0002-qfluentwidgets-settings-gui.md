@@ -21,3 +21,12 @@
 - 開發機要 `pip install PyQt-Fluent-Widgets` 先行得起 settings GUI;`_HAS_PYSIDE` fallback 路徑照舊保得住非 GUI 環境。
 - 主題/accent 由 qfluentwidgets 全局路徑設定(setTheme / setThemeColor),用家改完即時生效(視窗內),下次開窗讀返。
 - 放棄手寫 QSS;視覺一致性好過自己砌,但風格跟足 qfluentwidgets 預設(可接受)。
+
+## Amendment 2026-12-18 — Variant B control centre
+
+設定視窗已重做為四個 pill tab 嘅控制中心(Variant B;見
+`.scratch/settings-gui-redesign/spec.md`)。qfluentwidgets 仍然係 widget
+library,但 shell 同 tile 嘅顏色而家由一個 palette/token QSS 層統一提供
+(`settings_gui.py` 嘅 `_palette`、`_tile_stylesheet`、`_model_control_qss`、
+`_model_button_qss` 同 `_apply_shell_style`)。呢個 amendment 只取代上面
+「放棄手寫 QSS」嗰句喺 `settings_gui.py` 嘅適用範圍;其餘 ADR-0002 決定不變。
