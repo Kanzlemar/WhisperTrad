@@ -531,6 +531,12 @@ if _HAS_GUI:
             if idx >= 0:
                 self.setCurrentIndex(idx)
 
+        def addItem(self, text, userData=None):
+            """Append an option (ComboBox-compatible seam for probes/tests)."""
+            self._options.append(
+                (str(text), text if userData is None else userData))
+            return len(self._options) - 1
+
     class _ChoiceTile(_SettingTile):
         """A _SettingTile whose hero value is chosen from a small menu."""
 
@@ -775,53 +781,108 @@ if _HAS_GUI:
                          hint="登入 Windows 時自動開 WhisperTrad")
             self._root.addWidget(self._card)
 
-    class _RecordingPage(_Page):
-        def __init__(self, win):
-            super().__init__("錄音", win)
-            from qfluentwidgets import CaptionLabel
-            self.device = ComboBox()
-            self.device.addItems(win._device_names())
-            wanted = win.cfg["recording"]["device"]
-            idx = 0 if wanted in ("default", "") else self.device.findText(wanted)
-            self.device.setCurrentIndex(idx if idx >= 0 else 0)
-            self.add_row("錄音裝置", self.device, row=0,
-                         hint="揀收邊度嚟嘅聲")
-            self.test_mic_button = PrimaryPushButton("試咪")
+    class _MicTestButton(PrimaryPushButton):
+        """Primary 試咪 button with the ``display_text()`` hook _SettingTile reads."""
+
+        def display_text(self):
+            return self.text()
+
+    class _RecordingPage(QtWidgets.QWidget):
+        """錄音 tab: the Variant-B tile language for 錄音裝置 and 試咪.
+
+        Keeps the historic handles save()/tests use as the seam:
+        ``device`` (a _TileChoice: ``currentText()`` is the raw
+        ``recording.device`` value, ``displayText()`` the friendly label),
+        ``meter`` (the QProgressBar _MicTest drives through
+        ``signals.meter.connect(meter.setValue)``), ``test_mic_button``,
+        ``test_status`` and ``_test_state(state)``.
+        """
+
+        def __init__(self, win, parent=None):
+            super().__init__(parent)
+            self.win = win
+            self.setObjectName("RecordingPage")
+            lay = QtWidgets.QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(18)
+            self.header = _PageHeader(
+                "錄音", "揀用邊個麥克風收音，再試下錄音同播返出嚟。", self)
+            lay.addWidget(self.header)
+            self.tile_grid = _TileGrid(self)
+            lay.addWidget(self.tile_grid)
+
+            # 1 — 錄音裝置: friendly display text (預設麥克風) but the raw
+            # recording.device string stays the value in currentText()/data.
+            options = [("預設麥克風" if name == "default" else name, name)
+                       for name in win._device_names()]
+            self.device_tile = _ChoiceTile(
+                "錄音裝置", "揀用邊個麥克風收音。",
+                options, win.cfg["recording"]["device"],
+                text_is_data=True, parent=self.tile_grid)
+            self.device = self.device_tile.choice
+            self.device_tile.setAccessibleName("錄音裝置")
+            self.device_tile.action_button.setAccessibleName("更改錄音裝置")
+
+            # 2 — 試咪: button + live accent meter + token-coloured status line.
+            self.test_mic_button = _MicTestButton("試咪")
+            self.test_mic_button.setObjectName("MicTestButton")
+            self.test_mic_button.setAccessibleName("試咪")
             self.test_mic_button.clicked.connect(win.test_mic)
-            self.test_status = CaptionLabel("㩒一下「試咪」：錄 3 秒再播返出嚟")
-            self.test_status.setObjectName("MicTestStatus")
-            self.add_row("Mic 測試", self.test_mic_button, row=1,
-                         hint=self.test_status)
             self.meter = QtWidgets.QProgressBar()
+            self.meter.setObjectName("MicMeter")
             self.meter.setRange(0, 100)
             self.meter.setValue(0)
-            self.add_row("音量", self.meter, row=2,
-                         hint="試咪時嘅輸入音量")
-            self._root.addWidget(self._card)
+            self.meter.setTextVisible(False)
+            self.meter.setFixedHeight(10)
+            self.meter.setAccessibleName("試咪音量")
+            self.test_status = _TileLabel("", "MicTestStatus")
+            self.test_status.setWordWrap(True)
+            self.test_status.setAccessibleName("試咪狀態")
+            self.mic_tile = _SettingTile(
+                "試咪", helper="錄 3 秒，即時睇音量，再播返出嚟。",
+                value_widget=self.test_mic_button, parent=self.tile_grid)
+            body = self.mic_tile.body
+            before_helper = body.indexOf(self.mic_tile.helper_label)
+            body.insertWidget(before_helper, self.meter)
+            body.insertWidget(before_helper + 1, self.test_status)
+
+            self.tiles = [self.device_tile, self.mic_tile]
+            self.tile_grid.add_tile(self.device_tile, 0, 0)
+            self.tile_grid.add_tile(self.mic_tile, 0, 1)
+            QtWidgets.QWidget.setTabOrder(
+                self.device_tile.action_button, self.test_mic_button)
+            self._test_state("idle")
 
         def _test_state(self, state):
             """Drive the mic-test indicator: idle | recording | playing | done."""
             if state == "idle":
                 self.test_mic_button.setText("試咪")
                 self.test_mic_button.setEnabled(True)
-                self.test_status.setText("㩒一下「試咪」：錄 3 秒再播返出嚟")
-                self.test_status.setStyleSheet("color: #7a7a7a;")
+                self.test_status.setText(
+                    "閒置 ── 㩒一下「試咪」，錄 3 秒再播返出嚟")
             elif state == "recording":
                 self.test_mic_button.setText("錄緊…")
                 self.test_mic_button.setEnabled(False)
-                self.test_status.setText("● 錄緊「{meter}」── 講啲嘢，睇下個音量表".format(
-                    meter=self.device.currentText() or "default"))
-                self.test_status.setStyleSheet("color: #d43333;")
+                self.test_status.setText(
+                    "● 錄緊「%s」── 講啲嘢，睇下個音量表"
+                    % (self.device.displayText() or "預設麥克風"))
+                self.meter.setValue(0)
             elif state == "playing":
                 self.test_mic_button.setText("播緊…")
                 self.test_mic_button.setEnabled(False)
-                self.test_status.setText("▶ 播返出嚟，聽下有冇聲")
-                self.test_status.setStyleSheet("color: #0078d4;")
+                self.test_status.setText("▶ 播緊 ── 聽下有冇聲")
             elif state == "done":
                 self.test_mic_button.setText("試咪")
                 self.test_mic_button.setEnabled(True)
-                self.test_status.setText("✔ 玩完 ── 想再試就㩒多次")
-                self.test_status.setStyleSheet("color: #16a34a;")
+                self.test_status.setText("✔ 完成 ── 想再試就㩒多次")
+            else:
+                return
+            # The colour comes from the palette-driven QSS rule for this tone
+            # (QLabel#MicTestStatus[tone=...]) — no per-widget hex style sheet.
+            self.test_status.setProperty("tone", state)
+            self.test_status.style().unpolish(self.test_status)
+            self.test_status.style().polish(self.test_status)
+            self.test_status.update()
 
     class _HotkeyPage(QtCore.QObject):
         """The historical 聽寫熱鍵 page handle.
@@ -1113,6 +1174,15 @@ if _HAS_GUI:
             " font-weight: 600; }}"
             "QLabel#TileHelper {{ color: {caption}; font-size: 12px; }}"
             "QLabel#TileHelperSuccess {{ color: {success}; font-size: 12px; }}"
+            "QProgressBar#MicMeter {{ background: {track}; border: none;"
+            " border-radius: 4px; min-height: 8px; max-height: 10px; }}"
+            "QProgressBar#MicMeter::chunk {{ background: {accent_text};"
+            " border-radius: 4px; }}"
+            "QLabel#MicTestStatus {{ color: {caption}; font-size: 13px;"
+            " font-weight: 600; }}"
+            "QLabel#MicTestStatus[tone=\"recording\"] {{ color: {danger}; }}"
+            "QLabel#MicTestStatus[tone=\"playing\"] {{ color: {accent_text}; }}"
+            "QLabel#MicTestStatus[tone=\"done\"] {{ color: {success}; }}"
             "QLabel#KeyCap {{ background: {keycap_bg}; color: {keycap_text};"
             " border: 1px solid {keycap_border}; border-radius: 8px;"
             " padding: 5px 14px; font-size: 19px; font-weight: 600; }}"
