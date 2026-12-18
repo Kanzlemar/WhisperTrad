@@ -555,6 +555,30 @@ class ModelTabTest(unittest.TestCase):
                 hexes = set(re.findall(r"#[0-9A-Fa-f]{6}", qss))
                 self.assertTrue(hexes <= pool, hexes - pool)
 
+    def test_model_list_transparent_background_matches_the_plain_qwidget(self):
+        # Regression: the list card is a plain QWidget, so a QFrame#ModelList
+        # selector never matched it. In light theme its QFrame host showed
+        # through as a black box behind the rows after a live theme switch.
+        from PySide6 import QtWidgets
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.select_tab("model")
+        page = win.models_page
+        self.assertIs(type(page.list_card), QtWidgets.QWidget)
+        self.assertEqual(page.list_card.objectName(), "ModelList")
+        self.assertIn("QWidget#ModelList {", win.styleSheet())
+        self.assertNotIn("QFrame#ModelList ", win.styleSheet())
+        # the token rule keeps the card transparent in both themes
+        from settings_gui import _palette, _tile_stylesheet
+        for dark in (True, False):
+            qss = _tile_stylesheet(_palette(dark, "#22D2FF"))
+            self.assertIn("QWidget#ModelList { background: transparent;", qss)
+        # and a live switch to light must not turn the card opaque
+        win.appearance_page.theme.setCurrentText("light")
+        _pump()
+        self.assertFalse(page.list_card.autoFillBackground())
+        self.assertFalse(page.list_scroll.viewport().autoFillBackground())
+
     def test_install_sets_the_installed_chip_when_done(self):
         import paths
         import settings as settings_mod
@@ -2413,6 +2437,138 @@ class LogViewerTest(unittest.TestCase):
         win.close()
         _pump()
         self.assertEqual(closed, [True])
+
+
+class AccessibilityTabOrderTest(unittest.TestCase):
+    """Ticket 06: every setting control has an accessible name, and the Tab
+    chain runs top bar → the active tab's tiles → the shared footer."""
+
+    TABS = ("dictation", "recording", "model", "appearance")
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _win(self):
+        from settings_gui import SettingsWindow
+        win = SettingsWindow(os.path.join(self.tmp, "settings.json"))
+        self.addCleanup(win.deleteLater)
+        win.show()
+        _pump()
+        return win
+
+    @staticmethod
+    def _focus_chain(start):
+        """Every widget with a focus policy, in nextInFocusChain order, once."""
+        chain = [start]
+        cur = start
+        for _ in range(2000):
+            cur = cur.nextInFocusChain()
+            if cur is start:
+                return chain
+            if cur is not None and cur.focusPolicy() != QtCore.Qt.NoFocus:
+                chain.append(cur)
+        raise AssertionError("focus chain did not close")
+
+    def test_main_setting_controls_on_every_tab_have_an_accessible_name(self):
+        win = self._win()
+        d = win.dictation_page
+        r = win.recording_page
+        m = win.model_page
+        ms = win.models_page
+        ap = win.appearance_page
+        expected = [
+            ("tab 聽寫", win.tabs["dictation"], "聽寫"),
+            ("tab 錄音", win.tabs["recording"], "錄音"),
+            ("tab 模型", win.tabs["model"], "模型"),
+            ("tab 外觀", win.tabs["appearance"], "外觀"),
+            ("hotkey capture", d.hotkey, "聽寫熱鍵"),
+            ("hotkey action", d.hotkey_tile.action_button, "更改聽寫熱鍵"),
+            ("dictation mic action", d.mic_action, "試咪"),
+            ("language action", d.language_tile.action_button, "更改語言"),
+            ("traditional switch", d.trad_switch, "簡體 → 香港繁體"),
+            ("output action", d.output_tile.action_button, "更改輸出方式"),
+            ("model tile action", d.model_tile.action_button, "去模型分頁"),
+            ("recording device action", r.device_tile.action_button,
+             "更改錄音裝置"),
+            ("mic test button", r.test_mic_button, "試咪"),
+            ("mic meter", r.meter, "試咪音量"),
+            ("mic test status", r.test_status, "試咪狀態"),
+            ("model combo", m.model, "聽寫模型"),
+            ("compute combo", m.compute, "運算裝置"),
+            ("model search", ms.search, "搜尋模型"),
+            ("custom repo input", ms.repo_input, "自訂 repo 安裝"),
+            ("custom repo button", ms.repo_button, "安裝自訂 repo"),
+            ("theme action", ap.theme_tile.action_button, "更改主題"),
+            ("accent picker", ap.accent_button, "強調色"),
+            ("reset accent", ap.reset_accent_button, "重設強調色"),
+            ("autostart switch", ap.autostart, "開機自啟動"),
+            ("footer revert", win.revert_button, "還原變更"),
+            ("footer save", win.save_button, "儲存變更"),
+        ]
+        for label, control, name in expected:
+            self.assertEqual(control.accessibleName(), name, label)
+        # model row actions carry the model name (not just "安裝"/"刪除")
+        for row in ms.rows.values():
+            self.assertIn("安裝", row["install_btn"].accessibleName())
+            self.assertIn("刪除", row["delete_btn"].accessibleName())
+            self.assertIn(row["name"], row["install_btn"].accessibleName())
+            self.assertIn(row["name"], row["delete_btn"].accessibleName())
+        # no focusable control anywhere in the window is left unnamed
+        for widget in self._focus_chain(win.tabs["dictation"]):
+            self.assertTrue(widget.accessibleName().strip(),
+                            "%s %s" % (type(widget).__name__, widget.objectName()))
+
+    def test_tab_order_runs_top_bar_then_tiles_then_footer(self):
+        win = self._win()
+        tabs = [win.tabs[key] for key in self.TABS]
+        chain = self._focus_chain(win.tabs["dictation"])
+        self.assertEqual(chain[:4], tabs)
+        self.assertEqual(chain[-2:], [win.revert_button, win.save_button])
+        pages = list(win.tab_pages.values())
+        for widget in chain[4:-2]:
+            self.assertTrue(any(p.isAncestorOf(widget) for p in pages), widget)
+        # while a tab is active, its visible focus stops are exactly tabs →
+        # that tab's controls → footer (hidden pages are skipped by Qt)
+        for key in self.TABS:
+            win.select_tab(key)
+            _pump()
+            visible = [w for w in chain if w.isVisibleTo(win)]
+            self.assertEqual(visible[:4], tabs, key)
+            self.assertEqual(visible[-2:], [win.revert_button, win.save_button],
+                             key)
+            for widget in visible[4:-2]:
+                self.assertTrue(win.tab_pages[key].isAncestorOf(widget), key)
+        win.select_tab("dictation")
+        _pump()
+        d = win.dictation_page
+        self.assertEqual(
+            [w for w in self._focus_chain(win.tabs["dictation"])
+             if w.isVisibleTo(win)],
+            tabs + [d.hotkey, d.hotkey_tile.action_button, d.mic_action,
+                    d.language_tile.action_button, d.trad_switch,
+                    d.output_tile.action_button, d.model_tile.action_button,
+                    win.revert_button, win.save_button])
+
+    def test_switch_is_a_keyboard_stop_and_toggles_with_space(self):
+        from PySide6 import QtGui
+        win = self._win()
+        switch = win.dictation_page.trad_switch
+        self.assertEqual(switch.focusPolicy(), QtCore.Qt.StrongFocus)
+        self.assertEqual(switch.indicator.focusPolicy(), QtCore.Qt.NoFocus)
+        switch.setFocus(QtCore.Qt.FocusReason.TabFocusReason)
+        _pump()
+        self.assertTrue(switch.hasFocus())
+        before = switch.isChecked()
+        event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress,
+                                QtCore.Qt.Key.Key_Space,
+                                QtCore.Qt.KeyboardModifier.NoModifier, " ")
+        QtWidgets.QApplication.sendEvent(switch, event)
+        _pump()
+        self.assertNotEqual(switch.isChecked(), before)
+        self.assertTrue(win.is_dirty())
 
 
 if __name__ == "__main__":

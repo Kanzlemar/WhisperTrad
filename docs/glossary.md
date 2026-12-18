@@ -35,22 +35,35 @@ Terms used across the WhisperTrad docs and design notes.
 
 ## GUI modernisation (ADR-0002 / ADR-0003)
 
-- **Settings GUI**: the PySide6 settings window (`settings_gui.py`). Modernised
-  with `qfluentwidgets`: a Win11 Fluent sidebar, six pages (一般 / 錄音 / 熱鍵 /
-  語言 / 模型 / 外觀), theme + accent support.
-- **Sidebar pages**: 一般 (General - start-at-login), 錄音 (Recording - device,
-  test mic), 熱鍵 (Hotkey), 語言 (Language), 模型 (Model), 外觀 (Appearance -
-  theme + accent).
+- **Settings GUI**: the PySide6 settings window (`settings_gui.py`), now the
+  Variant-B **control centre**: a plain `QWidget` with a top bar (brand + four
+  pill tabs 聽寫 / 錄音 / 模型 / 外觀), a scrollable 2-column tile grid per
+  tab, and one window-level footer (dirty status, 還原變更, 儲存變更 →;
+  Ctrl+S; close prompt). Theme and accent preview live across the whole
+  window; colours come from the `_PALETTE` tokens. No sidebar or
+  `FluentWindow` navigation; qfluentwidgets controls remain (ADR-0002).
+- **Control-centre tabs**: 聽寫 (dashboard: hotkey, mic, language, 簡體 → 香港
+  繁體, output mode, current model), 錄音 (recording device, test mic), 模型
+  (current model, model choice + compute, model library), 外觀 (theme, accent,
+  start at login). They replace the old six sidebar pages (一般 / 錄音 / 熱鍵 /
+  語言 / 模型 / 外觀); the historical page handles (`general_page`,
+  `hotkey_page`, `language_page`) remain only as thin controllers for `save()`
+  and tests.
+- **Tile**: one setting in the control centre — caption, hero value, helper
+  line and an inline accent action (`更改 →`, `試咪 →`), laid out in a
+  2-column grid with 14px gaps (`_Tile` / `_SettingTile` / `_ChoiceTile` /
+  `_CaptionTile` in `settings_gui.py`).
 - **Theme**: the settings GUI's `light` / `dark` / `system` (AUTO) appearance,
-  from the `ui.theme` key. Default follows the OS.
+  from the `ui.theme` key. Default follows the OS; changing it previews live on
+  every tab and is persisted by the window footer.
 - **Accent**: the user-pickable UI accent colour, from the `ui.accent` key.
   Default #22D2FF, the bubble's existing brand colour (ADR-0002).
-- **Start at login**: a checkbox on the 一般 page that registers/unregisters the
-  app with Windows startup via the HKCU Run key, so the app (with no console)
-  launches at logon.
-- **Test mic**: a 錄音-page button that records ~3s through the chosen device,
-  shows a live level metre, and plays the take back through the system default
-  output.
+- **Start at login**: the 開機自啟動 switch on the 外觀 tab (controller handle
+  `general_page.autostart`) that registers/unregisters the app with Windows
+  startup via the HKCU Run key, so the app (with no console) launches at logon.
+- **Test mic**: the 試咪 button on the 錄音 tab (also the 麥克風 tile's 試咪 →
+  on the 聽寫 dashboard) that records ~3s through the chosen device, shows a
+  live level metre, and plays the take back through the system default output.
 - **Tray menu**: the pystray right-click menu. Actions: Settings, 暫停錄音
   (pause/resume the hotkey), 開啟 Debug Log (open the debug log viewer),
   咪高峰診斷 (one-shot host-API open-time measurement), 退出 (quit).
@@ -82,10 +95,10 @@ Terms used across the WhisperTrad docs and design notes.
   into engine, source path, device/compute types, display labels, and local
   checkpoint detection. Decoupled from configuration schema and persistence in
   `settings.py`.
-- **模型管理 (Model manager)**: the Settings sidebar page where the user
-  searches the model catalog, downloads models with live progress, and deletes
-  installed ones. Distinct from the 模型 page, which only selects the active
-  model.
+- **模型管理 (Model manager)**: the 模型庫 tile on the 模型 tab (handle
+  `win.models_page`) where the user searches the model catalog, downloads
+  models with live progress, and deletes installed ones. Distinct from the
+  模型選擇 tile on the same tab, which only selects the active model.
 - **模型目錄 (Model catalog)**: the bundled, curated list of installable
   models — each entry carries an id, engine family (whisper | funasr),
   Hugging Face repo, supported languages, size, and a description. The
@@ -108,8 +121,9 @@ Terms used across the WhisperTrad docs and design notes.
   models stay in the immutable bundle root and are only *adopted* into the
   registry, never copied.
 - **自訂 repo 安裝 (Custom repo install)**: pasting a Hugging Face repo id in
-  the 模型管理 page to install any Whisper-architecture model; runs
-  snapshot → in-app CT2 conversion → registry registration.
+  the 模型庫 tile's custom-repo row (bottom of the 模型 tab) to install any
+  Whisper-architecture model; runs snapshot → in-app CT2 conversion → registry
+  registration.
 - **In-app CT2 conversion**: bundled `transformers` + ctranslate2's
   `TransformersConverter` turn a HF-format Whisper checkpoint into a local
   CTranslate2 directory. This is what makes "re-download = identical model"
