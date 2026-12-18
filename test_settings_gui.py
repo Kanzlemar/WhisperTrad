@@ -1324,6 +1324,253 @@ class DictationDashboardTest(unittest.TestCase):
                          QtCore.Qt.CursorShape.PointingHandCursor)
 
 
+class RecordingTabTest(unittest.TestCase):
+    """Ticket 03: the 錄音 tab is a Variant-B 錄音裝置 + 試咪 tile page."""
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _win(self):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(self.tmp, "settings.json"))
+
+    def _saved_cfg(self):
+        with open(os.path.join(self.tmp, "settings.json"),
+                  encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_quietly(self, win):
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            return win.save()
+
+    # ---- the two tiles / tile language ------------------------------------
+
+    def test_recording_tab_has_device_and_mic_test_tiles(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.recording_page
+        self.assertIsInstance(page.header, settings_gui._PageHeader)
+        self.assertEqual(page.header.title_label.text(), "錄音")
+        self.assertTrue(page.header.description_label.text().strip())
+        self.assertEqual([t.caption_text() for t in page.tiles],
+                         ["錄音裝置", "試咪"])
+        self.assertTrue(all(isinstance(t, settings_gui._Tile)
+                            for t in page.tiles))
+        self.assertTrue(all(t.helper_text().strip() for t in page.tiles))
+        # same 2-col equal-width tile grid as the 聽寫 dashboard
+        grid = page.tile_grid.grid
+        positions = []
+        for tile in page.tiles:
+            idx = grid.indexOf(tile)
+            self.assertGreaterEqual(idx, 0)
+            row, col, rowspan, colspan = grid.getItemPosition(idx)
+            positions.append((row, col))
+            self.assertEqual((rowspan, colspan), (1, 1))
+        self.assertEqual(positions, [(0, 0), (0, 1)])
+        self.assertEqual(grid.horizontalSpacing(), 14)
+        self.assertEqual(grid.verticalSpacing(), 14)
+        self.assertEqual(grid.columnStretch(0), grid.columnStretch(1))
+        margins = page.tiles[0].body.contentsMargins()
+        self.assertEqual((margins.left(), margins.top(),
+                          margins.right(), margins.bottom()), (22, 18, 22, 18))
+        self.assertIn("border-radius: 16px", win.styleSheet())
+        win.select_tab("recording")
+        self.assertIs(win.tab_stack.currentWidget(), win.tab_pages["recording"])
+        self.assertTrue(page.isAncestorOf(page.device_tile))
+        self.assertTrue(win.tab_pages["recording"].content.isAncestorOf(page))
+        with mock.patch.object(win, "test_mic") as mocked:
+            page.test_mic_button.click()
+        mocked.assert_called_once_with()
+
+    # ---- 錄音裝置 -----------------------------------------------------------
+
+    def test_device_combo_lists_devices_with_friendly_default(self):
+        devices = [{"index": 1, "name": "Mic One"},
+                   {"index": 2, "name": "Mic Two"},
+                   {"index": 3, "name": "Mic One"}]
+        with mock.patch.object(settings_gui.audio_io, "list_input_devices",
+                               return_value=devices):
+            win = self._win()
+        self.addCleanup(win.deleteLater)
+        device = win.recording_page.device
+        self.assertEqual(device.count(), 3)  # duplicate names collapsed
+        self.assertEqual([device.itemText(i) for i in range(device.count())],
+                         ["預設麥克風", "Mic One", "Mic Two"])
+        self.assertEqual([device.itemData(i) for i in range(device.count())],
+                         ["default", "Mic One", "Mic Two"])
+        self.assertEqual(device.currentText(), "default")       # raw seam
+        self.assertEqual(device.currentData(), "default")
+        self.assertEqual(device.displayText(), "預設麥克風")    # visible text
+        self.assertEqual(win.recording_page.device_tile.value_text(),
+                         "預設麥克風")
+        self.assertEqual(
+            win.recording_page.device_tile.action_button.accessibleName(),
+            "更改錄音裝置")
+
+    def test_selecting_device_marks_footer_dirty_and_saves_raw_value(self):
+        devices = [{"index": 1, "name": "Mic One"},
+                   {"index": 2, "name": "Mic Two"}]
+        with mock.patch.object(settings_gui.audio_io, "list_input_devices",
+                               return_value=devices):
+            win = self._win()
+        self.addCleanup(win.deleteLater)
+        device = win.recording_page.device
+        self.assertFalse(win.save_button.isEnabled())
+        device.setCurrentIndex(1)  # Mic One
+        self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
+        self.assertTrue(win.save_button.isEnabled())
+        self.assertEqual(win.recording_page.device_tile.value_text(), "Mic One")
+        # switching tabs does not drop the unsaved choice
+        win.select_tab("model")
+        win.select_tab("recording")
+        self.assertEqual(win.recording_page.device.currentText(), "Mic One")
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["recording"]["device"], "Mic One")
+        self.assertFalse(win.save_button.isEnabled())
+
+        with mock.patch.object(settings_gui.audio_io, "list_input_devices",
+                               return_value=devices):
+            reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.recording_page.device.currentText(), "Mic One")
+        self.assertEqual(reopened.recording_page.device.displayText(), "Mic One")
+        self.assertEqual(reopened.recording_page.device_tile.value_text(),
+                         "Mic One")
+        self.assertFalse(reopened.save_button.isEnabled())
+
+        # Selecting the friendly label must save the raw "default" string.
+        reopened.recording_page.device.setCurrentText("預設麥克風")
+        self.assertEqual(reopened.recording_page.device.currentText(), "default")
+        self.assertTrue(reopened.save_button.isEnabled())
+        self._save_quietly(reopened)
+        self.assertEqual(self._saved_cfg()["recording"]["device"], "default")
+
+    def test_revert_restores_the_device_choice(self):
+        devices = [{"index": 1, "name": "Mic One"}]
+        with mock.patch.object(settings_gui.audio_io, "list_input_devices",
+                               return_value=devices):
+            win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.recording_page.device.setCurrentIndex(1)
+        self.assertTrue(win.is_dirty())
+        win.revert_button.click()
+        self.assertEqual(win.recording_page.device.currentIndex(), 0)
+        self.assertEqual(win.recording_page.device.currentText(), "default")
+        self.assertFalse(win.is_dirty())
+
+    # ---- 試咪: status / button / palette tokens ----------------------------
+
+    def test_test_state_updates_button_and_status_with_palette_tokens(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.recording_page
+        tokens = win._tokens
+        expected = {
+            "recording": ("錄緊…", False, "danger", "錄緊"),
+            "playing": ("播緊…", False, "accent_text", "播緊"),
+            "done": ("試咪", True, "success", "完成"),
+            "idle": ("試咪", True, "caption", "閒置"),
+        }
+        for state, (button, enabled, token, word) in expected.items():
+            page._test_state(state)
+            self.assertEqual(page.test_mic_button.text(), button, state)
+            self.assertEqual(page.test_mic_button.isEnabled(), enabled, state)
+            self.assertIn(word, page.test_status.text(), state)
+            self.assertEqual(page.test_status.property("tone"), state)
+            self.assertEqual(page.test_status.styleSheet(), "", state)
+            if state == "recording":
+                self.assertIn("預設麥克風", page.test_status.text())
+            if state == "idle":
+                self.assertIn(
+                    "QLabel#MicTestStatus { color: %s;" % tokens[token],
+                    win.styleSheet())
+            else:
+                self.assertIn(
+                    'QLabel#MicTestStatus[tone="%s"] { color: %s; }'
+                    % (state, tokens[token]),
+                    win.styleSheet())
+        for old_hex in ("#d43333", "#0078d4", "#16a34a", "#7a7a7a"):
+            self.assertNotIn(old_hex, win.styleSheet().lower())
+            self.assertNotIn(old_hex, page.test_status.styleSheet().lower())
+
+    def test_meter_is_an_accent_progress_bar_with_palette_tokens(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        meter = win.recording_page.meter
+        self.assertIsInstance(meter, QtWidgets.QProgressBar)
+        self.assertEqual((meter.minimum(), meter.maximum()), (0, 100))
+        self.assertFalse(meter.isTextVisible())
+        self.assertIn("QProgressBar#MicMeter", win.styleSheet())
+        for dark in (True, False):
+            tokens = settings_gui._palette(dark, "#22D2FF")
+            qss = settings_gui._tile_stylesheet(tokens)
+            self.assertIn("QProgressBar#MicMeter", qss)
+            self.assertIn(tokens["accent_text"], qss)
+        self.assertEqual(meter.accessibleName(), "試咪音量")
+
+    # ---- win.test_mic() still wires _MicTest to the page meter ------------
+
+    def test_test_mic_wires_mic_test_to_page_meter_and_emits_state(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.recording_page
+
+        class FakeMicTest(object):
+            made = []
+
+            def __init__(self, device, meter=None, parent=None):
+                self.device = device
+                self.meter = meter
+                self.parent = parent
+                self.signals = settings_gui._MicSignals()
+                if meter is not None:
+                    self.signals.meter.connect(meter.setValue)
+                self.started = False
+                FakeMicTest.made.append(self)
+
+            def start(self):
+                self.started = True
+
+        with mock.patch.object(settings_gui, "_MicTest", FakeMicTest):
+            win.test_mic()
+        self.assertEqual(len(FakeMicTest.made), 1)
+        fake = FakeMicTest.made[0]
+        self.assertEqual(fake.device, "default")  # the raw device string
+        self.assertIs(fake.meter, page.meter)
+        self.assertIs(fake.parent, win)
+        self.assertTrue(fake.started)
+        self.assertIs(win._mic_process, fake)
+        self.assertEqual(page.test_mic_button.text(), "錄緊…")
+        self.assertFalse(page.test_mic_button.isEnabled())
+        self.assertEqual(page.test_status.property("tone"), "recording")
+
+        fake.signals.meter.emit(55.0)
+        self.assertEqual(page.meter.value(), 55)
+        fake.signals.state.emit("playing")
+        self.assertEqual(page.test_mic_button.text(), "播緊…")
+        self.assertEqual(page.test_status.property("tone"), "playing")
+        fake.signals.state.emit("done")
+        self.assertEqual(page.test_mic_button.text(), "試咪")
+        self.assertTrue(page.test_mic_button.isEnabled())
+        self.assertEqual(page.test_status.property("tone"), "done")
+
+        # error → InfoBar + back to idle
+        with mock.patch.object(settings_gui.InfoBar, "error") as err:
+            with mock.patch.object(settings_gui, "_MicTest", FakeMicTest):
+                win.test_mic()
+            FakeMicTest.made[-1].signals.error.emit("no device")
+        self.assertEqual(page.test_mic_button.text(), "試咪")
+        self.assertTrue(page.test_mic_button.isEnabled())
+        self.assertEqual(page.test_status.property("tone"), "idle")
+        err.assert_called_once()
+        self.assertEqual(err.call_args[0][0], "試咪失敗")
+
+
 class SettingsReopenTest(unittest.TestCase):
     """Settings must reopen after close (regression for the QApplication
     singleton bug: a fresh QApplication per open threw on the second open).
