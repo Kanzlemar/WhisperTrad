@@ -22,7 +22,6 @@ from settings import (
     DEFAULTS,
     LANGUAGES,
     VALID_MODEL_DEVICES,
-    VALID_UI_THEMES,
     installed_entry,
     is_installed,
     start_at_login,
@@ -188,8 +187,6 @@ def _readable_accent(color, surface):
 if _HAS_GUI:
     from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
     from qfluentwidgets import (
-        BodyLabel,
-        CaptionLabel,
         ColorPickerButton,
         ComboBox,
         InfoBar,
@@ -199,7 +196,6 @@ if _HAS_GUI:
         PushButton,
         SearchLineEdit,
         SwitchButton,
-        StrongBodyLabel,
         Theme,
         isDarkTheme,
         setCustomStyleSheet,
@@ -319,6 +315,115 @@ if _HAS_GUI:
         style.polish(widget)
         widget.update()
 
+    def _paint_focus_ring(widget, color, radius=6.0):
+        """Draw a 2px focus ring inside ``widget`` in a palette colour.
+
+        qfluentwidgets' button QSS has no ``:focus`` rule, so a tabbed-to
+        footer/mic button would otherwise show no focus at all.
+        """
+        painter = QtGui.QPainter(widget)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        pen = QtGui.QPen(QtGui.QColor(color))
+        pen.setWidthF(2.0)
+        painter.setPen(pen)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(
+            QtCore.QRectF(widget.rect()).adjusted(1.5, 1.5, -1.5, -1.5),
+            radius, radius)
+        painter.end()
+
+    class _FocusRingButton:
+        """Mixin giving a qfluentwidgets PushButton a visible keyboard focus ring.
+
+        ``on_accent`` reads on an accent-filled button (save, 試咪);
+        ``accent_text`` is the readable accent on a neutral surface (還原變更).
+        """
+
+        _focus_on_accent = False
+
+        def focusInEvent(self, event):
+            super().focusInEvent(event)
+            self.update()
+
+        def focusOutEvent(self, event):
+            super().focusOutEvent(event)
+            self.update()
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if self.hasFocus() and self.isEnabled():
+                tokens = (getattr(self.window(), "_tokens", None)
+                          or _palette(isDarkTheme()))
+                color = (tokens["on_accent"] if self._focus_on_accent
+                         else tokens["accent_text"])
+                _paint_focus_ring(self, color, 5.0)
+
+    class _FocusPushButton(_FocusRingButton, PushButton):
+        """Neutral footer button with a focus ring (secondary action)."""
+
+    class _FocusPrimaryPushButton(_FocusRingButton, PrimaryPushButton):
+        """Accent footer button with a focus ring (primary action)."""
+
+        _focus_on_accent = True
+
+    class _FocusSwitch(SwitchButton):
+        """SwitchButton that joins the keyboard tab order.
+
+        The stock widget's inner Indicator is the only focusable part and
+        carries no name; here the wrapper takes focus, answers Space/Enter,
+        and paints a palette-coloured focus ring.
+        """
+
+        def __init__(self, parent=None):
+            super().__init__(parent=parent)
+            self.setFocusPolicy(QtCore.Qt.StrongFocus)
+            self.indicator.setFocusPolicy(QtCore.Qt.NoFocus)
+            # Leave room outside the indicator for the focus ring; the stock
+            # 22px wrapper leaves only 2px before the next tile-row widget.
+            self.setFixedHeight(28)
+            self.hBox.setContentsMargins(5, 3, 5, 3)
+            self.hBox.setSpacing(8)
+
+        def keyPressEvent(self, event):
+            if self.isEnabled() and event.key() in (
+                    QtCore.Qt.Key.Key_Space, QtCore.Qt.Key.Key_Return,
+                    QtCore.Qt.Key.Key_Enter):
+                self.toggleChecked()
+                event.accept()
+                return
+            super().keyPressEvent(event)
+
+        def focusInEvent(self, event):
+            super().focusInEvent(event)
+            self.update()
+
+        def focusOutEvent(self, event):
+            super().focusOutEvent(event)
+            self.update()
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if self.hasFocus() and self.isEnabled():
+                tokens = (getattr(self.window(), "_tokens", None)
+                          or _palette(isDarkTheme()))
+                # Ring the indicator only: a ring around the whole wrapper
+                # would strike through the 開/關 label beside it.
+                geo = self.indicator.geometry()
+                rect = QtCore.QRectF(
+                    QtCore.QPointF(self.mapFromGlobal(
+                        self.indicator.mapToGlobal(QtCore.QPoint(0, 0)))),
+                    QtCore.QSizeF(geo.size())).adjusted(-2.5, -2.5, 2.5, 2.5)
+                painter = QtGui.QPainter(self)
+                painter.setRenderHint(
+                    QtGui.QPainter.RenderHint.Antialiasing, True)
+                pen = QtGui.QPen(QtGui.QColor(tokens["accent_text"]))
+                pen.setWidthF(1.5)
+                painter.setPen(pen)
+                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                radius = rect.height() / 2.0
+                painter.drawRoundedRect(rect, radius, radius)
+                painter.end()
+
     class _TileAction(QtWidgets.QPushButton):
         """Accent inline action inside a tile (``更改 →`` / ``試咪 →``)."""
 
@@ -425,6 +530,7 @@ if _HAS_GUI:
                      value_size="hero", value_widget=None, trailing=None,
                      on_click=None):
             super().__init__(parent)
+            self.setAccessibleName(caption)
             self.caption_label = _TileLabel(caption, "TileCaption")
             self.body.addWidget(self.caption_label)
             self.value_row = QtWidgets.QHBoxLayout()
@@ -541,6 +647,7 @@ if _HAS_GUI:
 
         def __init__(self, caption, parent=None):
             super().__init__(parent)
+            self.setAccessibleName(caption)
             self.caption_label = _TileLabel(caption, "TileCaption")
             self.body.addWidget(self.caption_label)
 
@@ -851,38 +958,6 @@ if _HAS_GUI:
             flags[self._modifier_vk(base_key)[1]] = True
             self._finish({"vk": vk, **flags})
 
-    class _Page(QtWidgets.QWidget):
-        """Base page: a scrollable card stack with a Cantonese title."""
-
-        def __init__(self, title, win, parent=None):
-            super().__init__(parent)
-            self.win = win
-            self.setObjectName(type(self).__name__)
-            from qfluentwidgets import CardWidget, SubtitleLabel
-            self._root = QtWidgets.QVBoxLayout(self)
-            self._root.addWidget(SubtitleLabel(title))
-            self._card = CardWidget(self)
-            self._form = QtWidgets.QGridLayout(self._card)
-            self._card.setLayout(self._form)
-
-        def add_row(self, label_text, widget, row=None, hint=None):
-            """Add a labelled row; `hint` renders as a small caption below it.
-
-            ``hint`` may be text (rendered as a CaptionLabel) or an existing
-            QWidget (added as-is, for live state labels).
-            """
-            label = BodyLabel(label_text)
-            if row is None:
-                row = self._form.rowCount() // 2
-            r = row * 2
-            self._form.addWidget(label, r, 0)
-            self._form.addWidget(widget, r, 1)
-            if hint:
-                from qfluentwidgets import CaptionLabel
-                cap = (hint if isinstance(hint, QtWidgets.QWidget)
-                       else CaptionLabel(hint))
-                self._form.addWidget(cap, r + 1, 0, 1, 2)
-
     class _GeneralPage(QtCore.QObject):
         """The historical 一般 page handle (ticket 05).
 
@@ -896,7 +971,7 @@ if _HAS_GUI:
             self.win = win
             self.autostart = appearance_page.autostart
 
-    class _MicTestButton(PrimaryPushButton):
+    class _MicTestButton(_FocusPrimaryPushButton):
         """Primary 試咪 button with the ``display_text()`` hook _SettingTile reads."""
 
         def display_text(self):
@@ -964,8 +1039,6 @@ if _HAS_GUI:
             self.tiles = [self.device_tile, self.mic_tile]
             self.tile_grid.add_tile(self.device_tile, 0, 0)
             self.tile_grid.add_tile(self.mic_tile, 0, 1)
-            QtWidgets.QWidget.setTabOrder(
-                self.device_tile.action_button, self.test_mic_button)
             self._test_state("idle")
 
         def _test_state(self, state):
@@ -1223,7 +1296,7 @@ if _HAS_GUI:
 
             # 3 — 開機自啟動: seeded from what is actually armed, not just
             # the persisted intent; save() still runs autostart.apply_intent.
-            self.autostart = SwitchButton()
+            self.autostart = _FocusSwitch()
             self.autostart.setOnText("開")
             self.autostart.setOffText("關")
             self.autostart.setAccessibleName("開機自啟動")
@@ -1238,13 +1311,6 @@ if _HAS_GUI:
                           self.autostart_tile]
             for i, tile in enumerate(self.tiles):
                 self.tile_grid.add_tile(tile, i // 2, i % 2)
-
-            # keyboard order follows the visual order: 主題 → 強調色 → 重設
-            # → 開機自啟動.
-            seq = [self.theme_tile.action_button, self.accent_button,
-                   self.reset_accent_button, self.autostart]
-            for first, second in zip(seq, seq[1:]):
-                QtWidgets.QWidget.setTabOrder(first, second)
 
         def _refresh_accent(self, *_args):
             self.accent_tile.set_value(
@@ -1321,7 +1387,7 @@ if _HAS_GUI:
                 win.cfg["language"], text_is_data=True, parent=self.tile_grid)
 
             # 4 — 簡體 → 香港繁體
-            self.trad_switch = SwitchButton()
+            self.trad_switch = _FocusSwitch()
             self.trad_switch.setOnText("開")
             self.trad_switch.setOffText("關")
             self.trad_switch.setChecked(bool(win.cfg["convert_to_traditional"]))
@@ -1367,17 +1433,6 @@ if _HAS_GUI:
             self._refresh_trad()
             self._refresh_model()
 
-            # keyboard order inside the dictation tab follows the visual order
-            seq = [self.hotkey,
-                   self.hotkey_tile.action_button,
-                   self.mic_action,
-                   self.language_tile.action_button,
-                   self.trad_switch,
-                   self.output_tile.action_button,
-                   self.model_tile.action_button]
-            for first, second in zip(seq, seq[1:]):
-                QtWidgets.QWidget.setTabOrder(first, second)
-
         def _refresh_mic_device(self, *_args):
             name = self.win.recording_page.device.currentText()
             display = "預設麥克風" if name in ("", "default") else name
@@ -1405,6 +1460,12 @@ if _HAS_GUI:
     class _TabScroll(QtWidgets.QScrollArea):
         """A scroll area whose size hint never lets tall content stretch the window."""
 
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            # The scroll area is not a setting: keep it out of the Tab chain
+            # so focus walks top bar → tiles → footer without a dead stop.
+            self.setFocusPolicy(QtCore.Qt.NoFocus)
+
         def sizeHint(self):
             return QtCore.QSize(940, 520)
 
@@ -1430,9 +1491,8 @@ if _HAS_GUI:
             self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
             self.scroll.setHorizontalScrollBarPolicy(
                 QtCore.Qt.ScrollBarAlwaysOff)
-            self.scroll.setStyleSheet(
-                "QScrollArea { background: transparent; border: none; }"
-                "QScrollArea > QWidget > QWidget { background: transparent; }")
+            # Transparent scroll chrome is part of the window-level token QSS
+            # (QScrollArea#TabScroll), not a per-widget style sheet.
             self.content = QtWidgets.QWidget()
             self.content.setObjectName("TabContent")
             self.column = QtWidgets.QVBoxLayout(self.content)
@@ -1464,6 +1524,9 @@ if _HAS_GUI:
             "QFrame#Tile {{ background: {surface}; border: 1px solid {border};"
             " border-radius: 16px; }}"
             "QFrame#Tile[clickable=\"true\"]:hover {{ border: 1px solid {accent}; }}"
+            "QScrollArea#TabScroll {{ background: transparent; border: none; }}"
+            "QScrollArea#TabScroll > QWidget > QWidget {{"
+            " background: transparent; }}"
             "QLabel#PageTitle {{ color: {text}; font-size: 34px; font-weight: 700; }}"
             "QLabel#PageDescription {{ color: {caption}; font-size: 13px; }}"
             "QLabel#TileCaption {{ color: {caption}; font-size: 12px;"
@@ -1523,7 +1586,7 @@ if _HAS_GUI:
             " background: {accent_soft}; border: 1px solid {accent}; }}"
             "QFrame#ModelRow {{ background: transparent; border: none;"
             " border-bottom: 1px solid {border}; }}"
-            "QFrame#ModelList {{ background: transparent; border: none; }}"
+            "QWidget#ModelList {{ background: transparent; border: none; }}"
             "QFrame#ModelListFrame {{ background-color: {field_bg};"
             " border: 1px solid {border}; border-radius: 10px; }}"
             "QScrollArea#ModelListScroll {{ background: transparent;"
@@ -1741,14 +1804,17 @@ if _HAS_GUI:
             foot.setSpacing(12)
             self.dirty_label = QtWidgets.QLabel("所有改動已儲存", self.footer)
             self.dirty_label.setObjectName("DirtyLabel")
+            self.dirty_label.setAccessibleName("儲存狀態")
             foot.addWidget(self.dirty_label)
             foot.addStretch(1)
-            self.revert_button = PushButton("還原變更", self.footer)
+            self.revert_button = _FocusPushButton("還原變更", self.footer)
             self.revert_button.setObjectName("RevertButton")
+            self.revert_button.setAccessibleName("還原變更")
             self.revert_button.clicked.connect(self.revert)
             foot.addWidget(self.revert_button)
-            self.save_button = PrimaryPushButton("儲存變更 →", self.footer)
+            self.save_button = _FocusPrimaryPushButton("儲存變更 →", self.footer)
             self.save_button.setObjectName("SaveButton")
+            self.save_button.setAccessibleName("儲存變更")
             self.save_button.clicked.connect(self.save)
             foot.addWidget(self.save_button)
             root.addWidget(self.footer)
@@ -1761,12 +1827,52 @@ if _HAS_GUI:
 
             self._wire_dirty_tracking()
             self._saved_state = self._snapshot()
+            self._wire_tab_order()
             self.select_tab("dictation")
             self._apply_shell_style()
             # The controls were seeded from cfg, so this is what is on screen.
             self._live_appearance = (ui_theme(self.cfg),
                                      ui_accent(self.cfg).upper())
             self._refresh_dirty()
+
+        # ---- keyboard tab order (top bar → tiles → footer) ----
+
+        def _wire_tab_order(self):
+            """One explicit Tab chain across the whole window.
+
+            Each tab page is a QStackedWidget child, so Qt's automatic chain
+            would walk the hidden pages' controls too. Wire the visible order
+            by hand: brand-less top bar pills → the active tab's controls →
+            footer (還原變更, 儲存變更) and back to the first pill. Controls
+            that are hidden or disabled (e.g. 刪除 on an uninstalled model)
+            are skipped by Qt while still keeping the chain valid.
+            """
+            dp = self.dictation_page
+            rp = self.recording_page
+            mp = self.model_page
+            ms = self.models_page
+            ap = self.appearance_page
+            top = [self.tabs[key] for key, _label in _TAB_LABELS]
+            dictation = [dp.hotkey, dp.hotkey_tile.action_button,
+                         dp.mic_action, dp.language_tile.action_button,
+                         dp.trad_switch, dp.output_tile.action_button,
+                         dp.model_tile.action_button]
+            recording = [rp.device_tile.action_button, rp.test_mic_button]
+            model = [mp.model, mp.compute]
+            library = [ms.search]
+            for row in ms.rows.values():
+                # visual order: the row's action (安裝 or 刪除). Hidden ones
+                # (刪除 when not installed, 安裝 once installed) are skipped
+                # by Qt while still keeping the chain valid.
+                for key in ("install_btn", "delete_btn"):
+                    library.append(row[key])
+            library += [ms.repo_input, ms.repo_button]
+            appearance = [ap.theme_tile.action_button, ap.accent_button,
+                          ap.reset_accent_button, ap.autostart]
+            footer = [self.revert_button, self.save_button]
+            chain = top + dictation + recording + model + library + appearance + footer
+            for first, second in zip(chain, chain[1:]):
+                QtWidgets.QWidget.setTabOrder(first, second)
 
         # ---- tab navigation ----
 
@@ -1910,6 +2016,10 @@ if _HAS_GUI:
                 "QPushButton#PillTab:hover {{ color: {text}; }}"
                 "QPushButton#PillTab:checked {{ background: {accent};"
                 " color: {on_accent}; font-weight: 700; }}"
+                "QPushButton#PillTab:focus {{ border: 1px solid {accent_text};"
+                " padding: 5px 15px; }}"
+                "QPushButton#PillTab:checked:focus {{"
+                " border: 1px solid {on_accent}; }}"
                 "QFrame#FooterBar {{ background: {surface};"
                 " border-top: 1px solid {border}; }}"
                 "QLabel#DirtyLabel {{ color: {caption}; font-size: 12px; }}"
@@ -2198,6 +2308,12 @@ if _HAS_GUI:
             self.search.setAccessibleName("搜尋模型")
             self.search.setPlaceholderText("搜尋：cantonese / 日文 / turbo …")
             self.search.setMinimumHeight(34)
+            # qfluentwidgets' inner icon buttons are mouse shortcuts; keep
+            # them out of the Tab chain (the field itself is the control).
+            for button, label in ((self.search.clearButton, "清除搜尋"),
+                                  (self.search.searchButton, "執行搜尋")):
+                button.setAccessibleName(label)
+                button.setFocusPolicy(QtCore.Qt.NoFocus)
             self.search.textChanged.connect(self.refresh)
             self.body.addWidget(self.search)
 
@@ -2222,6 +2338,7 @@ if _HAS_GUI:
             self.list_scroll.setVerticalScrollBarPolicy(
                 QtCore.Qt.ScrollBarAsNeeded)
             self.list_scroll.setFixedHeight(self.LIST_HEIGHT)
+            self.list_scroll.setFocusPolicy(QtCore.Qt.NoFocus)
             self.list_scroll.viewport().setAutoFillBackground(False)
             self.list_card = QtWidgets.QWidget()
             self.list_card.setObjectName("ModelList")
@@ -2247,6 +2364,8 @@ if _HAS_GUI:
             self.repo_input.setPlaceholderText(
                 "自訂 repo 安裝（owner/name）…")
             self.repo_input.setClearButtonEnabled(True)
+            self.repo_input.clearButton.setAccessibleName("清除自訂 repo 輸入")
+            self.repo_input.clearButton.setFocusPolicy(QtCore.Qt.NoFocus)
             self.repo_input.returnPressed.connect(self._install_custom)
             self.repo_button = PushButton("安裝自訂 repo", self)
             self.repo_button.setObjectName("ModelRepoButton")
@@ -2257,10 +2376,6 @@ if _HAS_GUI:
             self.body.addLayout(repo_row)
 
             self.refresh()
-            # keyboard order inside the library: search → rows → custom repo
-            seq = [self.search, self.repo_input, self.repo_button]
-            for first, second in zip(seq, seq[1:]):
-                QtWidgets.QWidget.setTabOrder(first, second)
 
         def apply_tokens(self, tokens):
             super().apply_tokens(tokens)
@@ -2294,6 +2409,15 @@ if _HAS_GUI:
                 self.rows[entry["id"]] = self._make_row(entry, cfg)
             # keep the list top-aligned: the last stretch absorbs spare height
             self.list_layout.addStretch(1)
+            # Rows were rebuilt: rewire the window's Tab chain (search → rows
+            # → custom repo → footer). During _build the footer does not
+            # exist yet; SettingsWindow._build calls _wire_tab_order itself.
+            self._rewire_tab_order()
+
+        def _rewire_tab_order(self):
+            wire = getattr(self.win, "_wire_tab_order", None)
+            if wire is not None and hasattr(self.win, "footer"):
+                wire()
 
         def _make_row(self, entry, cfg):
             container = QtWidgets.QFrame()
@@ -2344,13 +2468,13 @@ if _HAS_GUI:
 
             install_btn = PushButton("安裝", container)
             install_btn.setObjectName("ModelInstallButton")
-            install_btn.setAccessibleName("安裝")
+            install_btn.setAccessibleName("安裝 %s" % name)
             install_btn.setMinimumWidth(76)
             install_btn.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
                                       QtWidgets.QSizePolicy.Fixed)
             delete_btn = PushButton("刪除", container)
             delete_btn.setObjectName("ModelDeleteButton")
-            delete_btn.setAccessibleName("刪除")
+            delete_btn.setAccessibleName("刪除 %s" % name)
             delete_btn.setMinimumWidth(76)
             delete_btn.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
                                      QtWidgets.QSizePolicy.Fixed)
@@ -2381,7 +2505,8 @@ if _HAS_GUI:
             self.list_layout.addWidget(container)
             return {"container": container, "bar": bar, "status": status,
                     "install_btn": install_btn, "delete_btn": delete_btn,
-                    "title": title, "description": desc, "size": size}
+                    "title": title, "description": desc, "size": size,
+                    "name": name}
 
         @staticmethod
         def _set_status(label, text, state):
@@ -2420,6 +2545,7 @@ if _HAS_GUI:
                 self.rows[entry["id"]] = row
                 self._entries[entry["id"]] = entry
                 self.list_layout.insertWidget(0, row["container"])
+                self._rewire_tab_order()
             self._set_row_state(entry["id"], True)
             worker.signals.progress.connect(
                 lambda done, total, status, rid=entry["id"]:
@@ -2444,7 +2570,7 @@ if _HAS_GUI:
                 return
             row["install_btn"].setText("取消" if installing else "安裝")
             row["install_btn"].setAccessibleName(
-                "取消" if installing else "安裝")
+                ("取消 %s 下載" if installing else "安裝 %s") % row["name"])
             row["install_btn"].setEnabled(True)
             row["bar"].setVisible(installing)
             if installing:
