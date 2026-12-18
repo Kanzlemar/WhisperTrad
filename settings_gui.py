@@ -89,6 +89,13 @@ _PALETTE = {
         "hover": "#1E2D45",
         "track": "#2B3B53",
         "danger": "#FCA5A5",
+        # 模型 tab: input fields, status chips, soft fills
+        "field_bg": "#0E1728",
+        "field_border": "#3D5371",
+        "chip_bg": "#1A2740",
+        "success_bg": "#123329",
+        "success_border": "#1E5A4A",
+        "accent_soft": "#0F3145",
     },
     "light": {
         "canvas": "#F3F4F7",
@@ -104,6 +111,12 @@ _PALETTE = {
         "hover": "#EEF2F7",
         "track": "#DDE1E8",
         "danger": "#B91C1C",
+        "field_bg": "#FFFFFF",
+        "field_border": "#CBD5E1",
+        "chip_bg": "#F1F3F7",
+        "success_bg": "#E6F6EF",
+        "success_border": "#A7E3CC",
+        "accent_soft": "#E0F6FD",
     },
 }
 
@@ -181,12 +194,15 @@ if _HAS_GUI:
         ComboBox,
         InfoBar,
         InfoBarPosition,
+        LineEdit,
         PrimaryPushButton,
         PushButton,
+        SearchLineEdit,
         SwitchButton,
         StrongBodyLabel,
         Theme,
         isDarkTheme,
+        setCustomStyleSheet,
         setTheme,
         setThemeColor,
     )
@@ -220,6 +236,49 @@ if _HAS_GUI:
             self.setObjectName(role)
             # Labels inside a clickable tile must not swallow its mouse.
             self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+
+    class _ElidedLabel(_TileLabel):
+        """One-line label that ellipsizes instead of widening its row.
+
+        The full text stays available through ``full_text()``; only the
+        painted text is shortened when the row is narrower than the sentence.
+        """
+
+        def __init__(self, text="", role="ModelDescription", parent=None):
+            super().__init__("", role, parent)
+            self._full_text = text
+            self.setWordWrap(False)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                               QtWidgets.QSizePolicy.Preferred)
+            self.setMinimumWidth(0)
+            self._apply_elide()
+
+        def full_text(self):
+            return self._full_text
+
+        def _apply_elide(self):
+            width = self.width() if self.width() > 0 else 400
+            shown = self.fontMetrics().elidedText(
+                self._full_text, QtCore.Qt.TextElideMode.ElideRight, width)
+            if super().text() != shown:
+                super().setText(shown)
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self._apply_elide()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            if event.type() in (QtCore.QEvent.Type.FontChange,
+                                QtCore.QEvent.Type.StyleChange):
+                self._apply_elide()
+
+    def _repolish(widget):
+        """Re-evaluate the stylesheet after a dynamic property changed."""
+        style = widget.style()
+        style.unpolish(widget)
+        style.polish(widget)
+        widget.update()
 
     class _TileAction(QtWidgets.QPushButton):
         """Accent inline action inside a tile (``更改 →`` / ``試咪 →``)."""
@@ -435,6 +494,17 @@ if _HAS_GUI:
             self.grid.addWidget(tile, row, col)
             self.tiles.append(tile)
             return tile
+
+    class _CaptionTile(_Tile):
+        """A _Tile with the standard caption line and a free-form body below."""
+
+        def __init__(self, caption, parent=None):
+            super().__init__(parent)
+            self.caption_label = _TileLabel(caption, "TileCaption")
+            self.body.addWidget(self.caption_label)
+
+        def caption_text(self):
+            return self.caption_label.text()
 
     class _PageHeader(QtWidgets.QWidget):
         """Page title (34px bold) + one-line description (13px caption)."""
@@ -913,10 +983,84 @@ if _HAS_GUI:
             self.trad = dashboard.trad_switch
             self.output = dashboard.output_tile.choice
 
-    class _ModelPage(_Page):
-        def __init__(self, win):
-            super().__init__("模型", win)
-            self.model = ComboBox()
+    # Friendly display text for the 運算裝置 combo; the saved values stay
+    # cuda / cpu (the combo's userData, which is also its currentText()).
+    _COMPUTE_LABELS = {
+        "cuda": "顯示卡（CUDA）",
+        "cpu": "處理器（CPU）",
+    }
+
+    class _ComputeComboBox(ComboBox):
+        """運算裝置 combo: friendly item text, raw ``cuda``/``cpu`` as value.
+
+        ``currentText()`` is the contract save()/tests/snapshot read, so it
+        keeps returning the raw userData (``cuda`` or ``cpu``). The visible
+        item text is the friendly label from ``_COMPUTE_LABELS``.
+        ``setCurrentText`` accepts either the friendly text or the raw value
+        (existing tests call ``setCurrentText("cpu")``).
+        """
+
+        def currentText(self):
+            data = self.currentData()
+            return data if data is not None else super().currentText()
+
+        def setCurrentText(self, text):
+            idx = self.findText(text)
+            if idx < 0:
+                idx = self.findData(text)
+            if idx >= 0 and idx != self.currentIndex():
+                self.setCurrentIndex(idx)
+
+    class _ModelPage(QtWidgets.QWidget):
+        """模型 tab: 目前模型 summary + 模型選擇 (two real combos).
+
+        ``model`` / ``compute`` keep the exact ComboBox data contract save()
+        and the tests use; ``status_label`` is the summary tile's compute
+        subtitle (``CUDA · float16 · 本機`` / ``CPU · int8 · 本機``).
+        """
+
+        def __init__(self, win, parent=None):
+            super().__init__(parent)
+            self.win = win
+            self.setObjectName("ModelPage")
+            lay = QtWidgets.QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(18)
+            self.header = _PageHeader(
+                "模型",
+                "揀而家聽寫用邊個模型、用邊度運算，同埋管理已下載嘅模型。",
+                self)
+            lay.addWidget(self.header)
+            self.tile_grid = _TileGrid(self)
+            lay.addWidget(self.tile_grid)
+
+            # ---- 目前模型: hero name + honest compute subtitle -------------
+            self.summary_tile = _SettingTile(
+                "目前模型", "", "模型改動下次聽寫起生效",
+                parent=self.tile_grid)
+            self.status_label = _TileLabel("", "ModelSummarySubtitle")
+            self.status_label.setAccessibleName("目前模型運算方式")
+            self.summary_tile.body.insertWidget(
+                self.summary_tile.body.indexOf(self.summary_tile.helper_label),
+                self.status_label)
+
+            # ---- 模型選擇: preset combo + compute combo --------------------
+            self.selection_tile = _CaptionTile("模型選擇", self.tile_grid)
+            sel = self.selection_tile.body
+            fields = QtWidgets.QHBoxLayout()
+            fields.setContentsMargins(0, 0, 0, 0)
+            fields.setSpacing(18)
+
+            model_col = QtWidgets.QVBoxLayout()
+            model_col.setContentsMargins(0, 0, 0, 0)
+            model_col.setSpacing(4)
+            model_col.addWidget(_TileLabel("聽寫模型", "TileCaption"))
+            self.model = ComboBox(self.selection_tile)
+            self.model.setObjectName("ModelPresetCombo")
+            self.model.setAccessibleName("聽寫模型")
+            self.model.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                                     QtWidgets.QSizePolicy.Fixed)
+            self.model.setMinimumHeight(36)
             opts = mr.preset_options_for(win.cfg)
             for preset_id in opts:
                 self.model.addItem(mr.preset_label(preset_id, win.cfg),
@@ -927,21 +1071,59 @@ if _HAS_GUI:
             elif current_preset == "auto":
                 self.model.addItem("Auto (legacy)", userData="auto")
                 self.model.setCurrentIndex(self.model.count() - 1)
-            self.add_row("模型", self.model, row=0,
-                         hint="喺度揀聽寫模型")
+            model_col.addWidget(self.model)
+            fields.addLayout(model_col, 1)
 
-            self.compute = ComboBox()
-            self.compute.addItems(list(VALID_MODEL_DEVICES))
+            compute_col = QtWidgets.QVBoxLayout()
+            compute_col.setContentsMargins(0, 0, 0, 0)
+            compute_col.setSpacing(4)
+            compute_col.addWidget(_TileLabel("運算裝置", "TileCaption"))
+            self.compute = _ComputeComboBox(self.selection_tile)
+            self.compute.setObjectName("ModelComputeCombo")
+            self.compute.setAccessibleName("運算裝置")
+            self.compute.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                                       QtWidgets.QSizePolicy.Fixed)
+            self.compute.setMinimumHeight(36)
+            for device in VALID_MODEL_DEVICES:
+                self.compute.addItem(_COMPUTE_LABELS.get(device, device),
+                                     userData=device)
             self.compute.setCurrentText(win.cfg["model"]["device"])
-            self.add_row("運算裝置", self.compute, row=1,
-                         hint="cuda = 用顯示卡加速")
-            self._root.addWidget(self._card)
+            compute_col.addWidget(self.compute)
+            fields.addLayout(compute_col, 1)
 
-            self.status_label = StrongBodyLabel(mr.backend_label(win.cfg))
-            from qfluentwidgets import BodyLabel, CaptionLabel
-            self._root.addWidget(BodyLabel("而家嘅模型"))
-            self._root.addWidget(self.status_label)
-            self._root.addWidget(CaptionLabel("模型改動下次聽寫起生效"))
+            sel.addLayout(fields)
+            self.selection_helper = _TileLabel(
+                "顯示卡（CUDA）快啲；冇 GPU 就用處理器（CPU）。", "TileHelper")
+            self.selection_helper.setWordWrap(True)
+            sel.addWidget(self.selection_helper)
+            sel.addStretch(1)
+
+            self.tiles = [self.summary_tile, self.selection_tile]
+            self.tile_grid.add_tile(self.summary_tile, 0, 0)
+            self.tile_grid.add_tile(self.selection_tile, 0, 1)
+
+            self.model.currentIndexChanged.connect(self._refresh_summary)
+            self.compute.currentIndexChanged.connect(self._refresh_summary)
+            self._refresh_summary()
+
+        def _refresh_summary(self, *_args):
+            """Keep the 目前模型 tile in step with the (possibly unsaved) choices."""
+            model = self.model
+            name = model.currentText() if model.currentIndex() >= 0 else ""
+            self.summary_tile.set_value(name or "未揀模型")
+            device = self.compute.currentText() or "cuda"
+            model_cfg = dict(self.win.cfg.get("model") or {})
+            model_cfg["device"] = device
+            device_name, compute_type = mr.device_compute({"model": model_cfg})
+            shown = {"cuda": "CUDA", "cpu": "CPU"}.get(
+                device_name, str(device_name).upper())
+            self.status_label.setText("%s · %s · 本機" % (shown, compute_type))
+
+        def apply_tokens(self, tokens):
+            light = _model_control_qss(_palette(False, tokens["accent"]))
+            dark = _model_control_qss(_palette(True, tokens["accent"]))
+            for combo in (self.model, self.compute):
+                setCustomStyleSheet(combo, light, dark)
 
     class _AppearancePage(_Page):
         def __init__(self, win):
@@ -1206,6 +1388,111 @@ if _HAS_GUI:
             " padding: 7px 24px 7px 10px; border-radius: 6px; }}"
             "QMenu#TileMenu::item:selected {{ background-color: {hover};"
             " color: {text}; }}"
+            # ---- 模型 tab (ticket 04) ----
+            "QLabel#ModelSummarySubtitle {{ color: {success}; font-size: 13px;"
+            " font-weight: 600; }}"
+            "QLabel#ModelTitle {{ color: {text}; font-size: 14px;"
+            " font-weight: 600; }}"
+            "QLabel#ModelDescription {{ color: {caption}; font-size: 12px; }}"
+            "QLabel#ModelSize {{ color: {caption}; font-size: 12px; }}"
+            "QLabel#ModelStatus {{ font-size: 11px; font-weight: 600;"
+            " padding: 2px 10px; border-radius: 9px; }}"
+            "QLabel#ModelStatus[state=\"installed\"] {{ color: {success};"
+            " background: {success_bg}; border: 1px solid {success_border}; }}"
+            "QLabel#ModelStatus[state=\"missing\"] {{ color: {caption};"
+            " background: {chip_bg}; border: 1px solid {border}; }}"
+            "QLabel#ModelStatus[state=\"busy\"] {{ color: {accent_text};"
+            " background: {accent_soft}; border: 1px solid {accent}; }}"
+            "QFrame#ModelRow {{ background: transparent; border: none;"
+            " border-bottom: 1px solid {border}; }}"
+            "QFrame#ModelList {{ background: transparent; border: none; }}"
+            "QFrame#ModelListFrame {{ background-color: {field_bg};"
+            " border: 1px solid {border}; border-radius: 10px; }}"
+            "QScrollArea#ModelListScroll {{ background: transparent;"
+            " border: none; }}"
+            "QScrollArea#ModelListScroll QWidget#qt_scrollarea_viewport {{"
+            " background: transparent; }}"
+            "QProgressBar#ModelProgress {{ background: {track}; border: none;"
+            " border-radius: 3px; }}"
+            "QProgressBar#ModelProgress::chunk {{ background: {accent};"
+            " border-radius: 3px; }}"
+            "QScrollArea#ModelListScroll QScrollBar:vertical {{"
+            " background: transparent; width: 8px; margin: 0; }}"
+            "QScrollArea#ModelListScroll QScrollBar::handle:vertical {{"
+            " background: {border}; border-radius: 4px; min-height: 24px; }}"
+            "QScrollArea#ModelListScroll QScrollBar::handle:vertical:hover {{"
+            " background: {caption}; }}"
+            "QScrollArea#ModelListScroll QScrollBar::add-line:vertical,"
+            " QScrollArea#ModelListScroll QScrollBar::sub-line:vertical {{"
+            " height: 0; }}"
+            "QScrollArea#ModelListScroll QScrollBar::add-page:vertical,"
+            " QScrollArea#ModelListScroll QScrollBar::sub-page:vertical {{"
+            " background: transparent; }}"
+        ).format(**tokens)
+
+    def _model_control_qss(tokens):
+        """Token QSS for the 模型 tab's combo boxes and line edits.
+
+        Applied with qfluentwidgets' setCustomStyleSheet (light/dark variants)
+        so the stock controls follow the B palette instead of Fluent's
+        default light fills.
+        """
+        return (
+            "ComboBox#ModelPresetCombo, ComboBox#ModelComputeCombo {{"
+            " color: {text}; background-color: {field_bg};"
+            " border: 1px solid {field_border}; border-radius: 8px;"
+            " padding: 5px 31px 6px 11px; text-align: left; font-size: 14px; }}"
+            "ComboBox#ModelPresetCombo:hover, ComboBox#ModelComputeCombo:hover {{"
+            " background-color: {hover}; border: 1px solid {accent}; }}"
+            "ComboBox#ModelPresetCombo:pressed, ComboBox#ModelComputeCombo:pressed {{"
+            " background-color: {hover}; border: 1px solid {accent}; }}"
+            "ComboBox#ModelPresetCombo:focus, ComboBox#ModelComputeCombo:focus {{"
+            " border: 1px solid {accent}; }}"
+            "ComboBox#ModelPresetCombo[isPlaceholderText=true],"
+            " ComboBox#ModelComputeCombo[isPlaceholderText=true] {{"
+            " color: {caption}; }}"
+            "LineEdit#ModelSearch, LineEdit#ModelRepoInput {{"
+            " color: {text}; background-color: {field_bg};"
+            " border: 1px solid {field_border}; border-radius: 8px;"
+            " padding: 0px 10px; selection-background-color: {accent};"
+            " selection-color: {on_accent}; }}"
+            "LineEdit#ModelSearch {{ padding-right: 58px; }}"
+            "LineEdit#ModelSearch:hover, LineEdit#ModelRepoInput:hover {{"
+            " background-color: {hover}; border: 1px solid {accent}; }}"
+            "LineEdit#ModelSearch:focus, LineEdit#ModelRepoInput:focus {{"
+            " background-color: {field_bg}; border: 1px solid {accent}; }}"
+        ).format(**tokens)
+
+    def _model_button_qss(tokens):
+        """Token QSS for the model library's PushButtons (custom stylesheet)."""
+        return (
+            "QPushButton#ModelInstallButton {{ color: {on_accent};"
+            " background-color: {accent}; border: 1px solid {accent};"
+            " border-radius: 6px; padding: 4px 12px; font-size: 12px;"
+            " font-weight: 600; }}"
+            "QPushButton#ModelInstallButton:hover {{ border: 1px solid {text}; }}"
+            "QPushButton#ModelInstallButton:focus {{ border: 1px solid {text}; }}"
+            "QPushButton#ModelInstallButton:disabled {{ color: {caption};"
+            " background-color: {chip_bg}; border: 1px solid {border}; }}"
+            "QPushButton#ModelCancelButton {{ color: {accent_text};"
+            " background-color: {accent_soft}; border: 1px solid {accent};"
+            " border-radius: 6px; padding: 4px 12px; font-size: 12px;"
+            " font-weight: 600; }}"
+            "QPushButton#ModelCancelButton:hover {{ background-color: {hover}; }}"
+            "QPushButton#ModelCancelButton:focus {{ border: 1px solid {text}; }}"
+            "QPushButton#ModelDeleteButton {{ color: {danger};"
+            " background-color: transparent; border: 1px solid {border};"
+            " border-radius: 6px; padding: 4px 12px; font-size: 12px; }}"
+            "QPushButton#ModelDeleteButton:hover {{ background-color: {hover};"
+            " border: 1px solid {danger}; }}"
+            "QPushButton#ModelDeleteButton:focus {{ border: 1px solid {danger}; }}"
+            "QPushButton#ModelRepoButton {{ color: {text};"
+            " background-color: {chip_bg}; border: 1px solid {border};"
+            " border-radius: 6px; padding: 5px 14px; font-size: 12px;"
+            " font-weight: 600; }}"
+            "QPushButton#ModelRepoButton:hover {{ background-color: {hover};"
+            " border: 1px solid {accent}; }}"
+            "QPushButton#ModelRepoButton:focus {{ border: 1px solid {accent}; }}"
         ).format(**tokens)
 
     class SettingsWindow(QtWidgets.QWidget):
@@ -1468,6 +1755,10 @@ if _HAS_GUI:
             # Custom-painted tile bits (level bars, switch colours) follow.
             for tile in self.findChildren(_Tile):
                 tile.apply_tokens(p)
+            # The model page is a plain QWidget (header + tile grid), not a
+            # _Tile; its combos still need the token QSS.
+            if hasattr(self, "model_page"):
+                self.model_page.apply_tokens(p)
 
         # ---- close confirmation ----
 
@@ -1700,8 +1991,14 @@ if _HAS_GUI:
             else:
                 self.signals.done.emit(cfg)
 
-    class _ModelManagerPage(_Page):
-        """模型管理: search the catalog, install/re-download, and delete models."""
+    class _ModelManagerPage(_CaptionTile):
+        """模型庫 tile: search the catalog, install/re-download, and delete models.
+
+        The row/install/uninstall data flow is the historical 模型管理 one
+        (``mm.search`` / ``mm.install`` / ``mm.uninstall``, ``_ModelInstall``);
+        only the presentation changed: a SearchLineEdit, compact token-styled
+        rows with a 1px separator, and a bounded scroll area of its own.
+        """
 
         _STATUS_LABEL = {
             "resolving": "查緊…",
@@ -1715,42 +2012,104 @@ if _HAS_GUI:
             "converting": "轉換緊做 CT2…",
             "storing": "記錄緊去設定…",
         }
+        LIST_HEIGHT = 180
 
-        def __init__(self, win):
-            super().__init__("模型管理", win)
-            from qfluentwidgets import CardWidget, CaptionLabel
+        def __init__(self, win, parent=None):
+            super().__init__("模型庫", parent)
+            self.win = win
+            self.setObjectName("Tile")
             self._backend = model_hub.HuggingFaceHub()
             self._entries = {}
             self.rows = {}
             self.installing = {}
+            self.setAccessibleName("模型庫")
 
-            self.search = QtWidgets.QLineEdit()
-            self.search.setPlaceholderText("搜尋: cantonese / 日文 / turbo …")
-            self.search.setClearButtonEnabled(True)
+            # search: qfluentwidgets SearchLineEdit (a QLineEdit subclass, so
+            # setText()/text()/textChanged keep working for tests and callers)
+            self.search = SearchLineEdit(self)
+            self.search.setObjectName("ModelSearch")
+            self.search.setAccessibleName("搜尋模型")
+            self.search.setPlaceholderText("搜尋：cantonese / 日文 / turbo …")
+            self.search.setMinimumHeight(34)
             self.search.textChanged.connect(self.refresh)
-            self._root.addWidget(self.search)
+            self.body.addWidget(self.search)
 
-            self.hint = CaptionLabel("雙擊有下載連結管理模型; 安裝要上網, 完成後喺「模型」揀")
-            self._root.addWidget(self.hint)
+            self.hint = _TileLabel(
+                "安裝要上網；裝完喺上面「模型選擇」揀返。", "TileHelper")
+            self.hint.setWordWrap(True)
+            self.body.addWidget(self.hint)
 
-            self.list_card = CardWidget(self)
+            # bounded list: its own vertical scroll, never a wall of text
+            self.list_frame = QtWidgets.QFrame(self)
+            self.list_frame.setObjectName("ModelListFrame")
+            self.list_frame.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+            frame_lay = QtWidgets.QVBoxLayout(self.list_frame)
+            frame_lay.setContentsMargins(1, 1, 1, 1)
+            frame_lay.setSpacing(0)
+            self.list_scroll = QtWidgets.QScrollArea(self.list_frame)
+            self.list_scroll.setObjectName("ModelListScroll")
+            self.list_scroll.setWidgetResizable(True)
+            self.list_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            self.list_scroll.setHorizontalScrollBarPolicy(
+                QtCore.Qt.ScrollBarAlwaysOff)
+            self.list_scroll.setVerticalScrollBarPolicy(
+                QtCore.Qt.ScrollBarAsNeeded)
+            self.list_scroll.setFixedHeight(self.LIST_HEIGHT)
+            self.list_scroll.viewport().setAutoFillBackground(False)
+            self.list_card = QtWidgets.QWidget()
+            self.list_card.setObjectName("ModelList")
+            self.list_card.setAutoFillBackground(False)
             self.list_layout = QtWidgets.QVBoxLayout(self.list_card)
-            self.list_layout.setContentsMargins(12, 12, 12, 12)
-            self.list_layout.setSpacing(8)
-            self._root.addWidget(self.list_card)
+            self.list_layout.setContentsMargins(8, 4, 4, 4)
+            self.list_layout.setSpacing(0)
+            self.list_scroll.setWidget(self.list_card)
+            frame_lay.addWidget(self.list_scroll)
+            self.body.addWidget(self.list_frame)
 
+            # custom repo: quiet, at the bottom of the tile
+            self._repo_separator = QtWidgets.QFrame(self)
+            self._repo_separator.setObjectName("ModelSeparator")
+            self._repo_separator.setFixedHeight(1)
+            self.body.addWidget(self._repo_separator)
             repo_row = QtWidgets.QHBoxLayout()
-            self.repo_input = QtWidgets.QLineEdit()
-            self.repo_input.setPlaceholderText("自訂 repo 安裝 (owner/name), e.g. openai/whisper-large-v3")
+            repo_row.setContentsMargins(0, 0, 0, 0)
+            repo_row.setSpacing(8)
+            self.repo_input = LineEdit(self)
+            self.repo_input.setObjectName("ModelRepoInput")
+            self.repo_input.setAccessibleName("自訂 repo 安裝")
+            self.repo_input.setPlaceholderText(
+                "自訂 repo 安裝（owner/name）…")
+            self.repo_input.setClearButtonEnabled(True)
             self.repo_input.returnPressed.connect(self._install_custom)
-            self.repo_button = PushButton("安裝")
+            self.repo_button = PushButton("安裝自訂 repo", self)
+            self.repo_button.setObjectName("ModelRepoButton")
+            self.repo_button.setAccessibleName("安裝自訂 repo")
             self.repo_button.clicked.connect(self._install_custom)
             repo_row.addWidget(self.repo_input, 1)
-            repo_row.addWidget(self.repo_button)
-            self._root.addLayout(repo_row)
+            repo_row.addWidget(self.repo_button, 0)
+            self.body.addLayout(repo_row)
 
-            self._root.addStretch(1)
             self.refresh()
+            # keyboard order inside the library: search → rows → custom repo
+            seq = [self.search, self.repo_input, self.repo_button]
+            for first, second in zip(seq, seq[1:]):
+                QtWidgets.QWidget.setTabOrder(first, second)
+
+        def apply_tokens(self, tokens):
+            super().apply_tokens(tokens)
+            light = _palette(False, tokens["accent"])
+            dark = _palette(True, tokens["accent"])
+            for edit in (self.search, self.repo_input):
+                setCustomStyleSheet(
+                    edit, _model_control_qss(light), _model_control_qss(dark))
+            for button in (self.repo_button,):
+                setCustomStyleSheet(
+                    button, _model_button_qss(light), _model_button_qss(dark))
+            for row in self.rows.values():
+                for key in ("install_btn", "delete_btn"):
+                    setCustomStyleSheet(
+                        row[key], _model_button_qss(light),
+                        _model_button_qss(dark))
 
         # ---- catalog rows ----
 
@@ -1762,64 +2121,112 @@ if _HAS_GUI:
                     w.deleteLater()
             self.rows = {}
             self._entries = {}
-            from qfluentwidgets import CaptionLabel, StrongBodyLabel
             cfg = self.win.cfg
             for entry in mm.search(self.search.text()):
                 self._entries[entry["id"]] = entry
                 self.rows[entry["id"]] = self._make_row(entry, cfg)
+            # keep the list top-aligned: the last stretch absorbs spare height
+            self.list_layout.addStretch(1)
 
         def _make_row(self, entry, cfg):
-            from qfluentwidgets import CaptionLabel, StrongBodyLabel
-            container = QtWidgets.QWidget()
-            lay = QtWidgets.QVBoxLayout(container)
-            lay.setContentsMargins(8, 6, 8, 6)
-            lay.setSpacing(2)
+            container = QtWidgets.QFrame()
+            container.setObjectName("ModelRow")
+            container.setAccessibleName(entry.get("repo", entry["id"]))
+            container.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+            lay = QtWidgets.QHBoxLayout(container)
+            lay.setContentsMargins(0, 8, 4, 8)
+            lay.setSpacing(12)
 
-            top = QtWidgets.QHBoxLayout()
-            title = StrongBodyLabel(entry["repo"].split("/")[-1])
-            title.setObjectName("ModelTitle")
-            size = CaptionLabel(_fmt_size(entry.get("size_bytes")))
-            top.addWidget(title)
-            top.addStretch(1)
-            top.addWidget(size)
-            lay.addLayout(top)
-
-            desc = CaptionLabel(entry.get("description") or entry["repo"])
-            desc.setWordWrap(True)
-            lay.addWidget(desc)
+            text_col = QtWidgets.QVBoxLayout()
+            text_col.setContentsMargins(0, 0, 0, 0)
+            text_col.setSpacing(2)
+            name = mr.label_of(entry["id"])
+            if not name or name == entry["id"]:
+                name = entry["repo"].split("/")[-1]
+            title = _ElidedLabel(name, "ModelTitle")
+            title.setAccessibleName(name)
+            desc = _ElidedLabel(entry.get("description") or entry["repo"],
+                                "ModelDescription")
+            desc.setAccessibleName(entry.get("description") or entry["repo"])
+            text_col.addWidget(title)
+            text_col.addWidget(desc)
 
             bottom = QtWidgets.QHBoxLayout()
-            status = CaptionLabel()
-            status.setObjectName("ModelStatus")
+            bottom.setContentsMargins(0, 0, 0, 0)
+            bottom.setSpacing(8)
+            status = _TileLabel("", "ModelStatus")
+            status.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                                 QtWidgets.QSizePolicy.Fixed)
+            size = _TileLabel(_fmt_size(entry.get("size_bytes")), "ModelSize")
+            size.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                               QtWidgets.QSizePolicy.Fixed)
             bar = QtWidgets.QProgressBar()
-            bar.setFixedWidth(220)
+            bar.setObjectName("ModelProgress")
+            bar.setFixedHeight(6)
+            bar.setMinimumWidth(70)
+            bar.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                              QtWidgets.QSizePolicy.Fixed)
+            bar.setTextVisible(False)
             bar.setVisible(False)
-            install_btn = PushButton("安裝")
-            delete_btn = PushButton("刪除")
-            delete_btn.setObjectName("DeleteButton")
+            bottom.addWidget(status)
+            bottom.addWidget(size)
+            bottom.addWidget(bar, 1)
+            bottom.addStretch(0)
+            text_col.addLayout(bottom)
+            lay.addLayout(text_col, 1)
+
+            install_btn = PushButton("安裝", container)
+            install_btn.setObjectName("ModelInstallButton")
+            install_btn.setAccessibleName("安裝")
+            install_btn.setMinimumWidth(76)
+            install_btn.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                                      QtWidgets.QSizePolicy.Fixed)
+            delete_btn = PushButton("刪除", container)
+            delete_btn.setObjectName("ModelDeleteButton")
+            delete_btn.setAccessibleName("刪除")
+            delete_btn.setMinimumWidth(76)
+            delete_btn.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                                     QtWidgets.QSizePolicy.Fixed)
             install_btn.clicked.connect(
                 lambda: self._on_install_btn(entry["id"]))
             delete_btn.clicked.connect(
                 lambda: self._delete(entry["id"]))
-            bottom.addWidget(status)
-            bottom.addStretch(1)
-            bottom.addWidget(bar)
-            bottom.addWidget(install_btn)
-            bottom.addWidget(delete_btn)
-            lay.addLayout(bottom)
+            lay.addWidget(install_btn, 0, QtCore.Qt.AlignVCenter)
+            lay.addWidget(delete_btn, 0, QtCore.Qt.AlignVCenter)
 
             installed = installed_entry(cfg, entry["id"])
             if installed is not None:
-                status.setText("已安裝")
-                status.setStyleSheet("color: #16a34a;")
+                self._set_status(status, "已安裝", "installed")
                 install_btn.setVisible(False)
             else:
-                status.setText("未安裝")
-                status.setStyleSheet("color: #7a7a7a;")
+                self._set_status(status, "未安裝", "missing")
                 delete_btn.setVisible(False)
+            tokens = getattr(self.win, "_tokens", None)
+            if tokens is not None:
+                setCustomStyleSheet(
+                    install_btn,
+                    _model_button_qss(_palette(False, tokens["accent"])),
+                    _model_button_qss(_palette(True, tokens["accent"])))
+                setCustomStyleSheet(
+                    delete_btn,
+                    _model_button_qss(_palette(False, tokens["accent"])),
+                    _model_button_qss(_palette(True, tokens["accent"])))
             self.list_layout.addWidget(container)
             return {"container": container, "bar": bar, "status": status,
-                    "install_btn": install_btn, "delete_btn": delete_btn}
+                    "install_btn": install_btn, "delete_btn": delete_btn,
+                    "title": title, "description": desc, "size": size}
+
+        @staticmethod
+        def _set_status(label, text, state):
+            """Set the status chip text + theme state (installed/missing/busy).
+
+            Colour comes only from QLabel#ModelStatus[state=...] in
+            _tile_stylesheet — never a per-widget hex stylesheet.
+            """
+            label.setText(text)
+            if label.property("state") != state:
+                label.setProperty("state", state)
+                _repolish(label)
 
         # ---- install ----
 
@@ -1869,11 +2276,30 @@ if _HAS_GUI:
             if row is None:
                 return
             row["install_btn"].setText("取消" if installing else "安裝")
+            row["install_btn"].setAccessibleName(
+                "取消" if installing else "安裝")
             row["install_btn"].setEnabled(True)
             row["bar"].setVisible(installing)
-            if not installing:
+            if installing:
+                row["install_btn"].setObjectName("ModelCancelButton")
+                row["install_btn"].setVisible(True)
+                row["delete_btn"].setVisible(False)
+                _repolish(row["install_btn"])
+                self._set_status(row["status"], "下載緊…", "busy")
+            else:
+                row["install_btn"].setObjectName("ModelInstallButton")
+                _repolish(row["install_btn"])
                 row["bar"].setRange(0, 1)
                 row["bar"].setValue(0)
+                installed = installed_entry(self.win.cfg, entry_id)
+                if installed is not None:
+                    self._set_status(row["status"], "已安裝", "installed")
+                    row["install_btn"].setVisible(False)
+                    row["delete_btn"].setVisible(True)
+                else:
+                    self._set_status(row["status"], "未安裝", "missing")
+                    row["install_btn"].setVisible(True)
+                    row["delete_btn"].setVisible(False)
 
         def _on_progress(self, entry_id, done, total, status):
             row = self.rows.get(entry_id)
@@ -1882,16 +2308,18 @@ if _HAS_GUI:
             if status == "converting":
                 row["bar"].setRange(0, 0)
                 row["bar"].setValue(0)
-                row["bar"].setFormat("轉換緊…")
+                self._set_status(
+                    row["status"], self._PROGRESS_LABEL["converting"], "busy")
             else:
                 total = max(total, 1)
                 row["bar"].setRange(0, total)
                 row["bar"].setValue(done)
                 pct = int(100 * done / total)
-                row["bar"].setFormat("%p%")
-                row["status"].setText(self._PROGRESS_LABEL.get(
-                    status, "下載緊… {pct}%").format(pct=pct))
-                row["status"].setStyleSheet("color: #0078d4;")
+                self._set_status(
+                    row["status"],
+                    self._PROGRESS_LABEL.get(status, "下載緊 {pct}%").format(
+                        pct=pct),
+                    "busy")
 
         def _on_install_done(self, cfg):
             self.win.apply_cfg(cfg)
