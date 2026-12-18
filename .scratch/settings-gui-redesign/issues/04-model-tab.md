@@ -1,4 +1,4 @@
-# 04: 模型 tab — 目前模型、模型選擇同模型庫 tiles
+﻿# 04: 模型 tab — 目前模型、模型選擇同模型庫 tiles
 
 **What to build:** 用 B tile 語言重做「模型」tab：
 
@@ -13,15 +13,15 @@
 
 **Blocked by:** 02 — 聽寫 dashboard（palette 同 tile 元件）
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 模型 tab 有目前模型、模型選擇、模型庫三部分；模型 combo 列 preset、
+- [x] 模型 tab 有目前模型、模型選擇、模型庫三部分；模型 combo 列 preset、
       運算裝置 combo 儲存 `cuda`／`cpu` 原值；儲存後 reopen 保留。
-- [ ] 模型庫用 `SearchLineEdit`；打字即 filter（例 cantonese、turbo）；
+- [x] 模型庫用 `SearchLineEdit`；打字即 filter（例 cantonese、turbo）；
       row 顯示名、description、size、狀態；已安裝／未安裝用 theme token
       分明，唔用 hex。
-- [ ] 安裝／取消／刪除／自訂 repo 流程照舊 work（fake backend tests 綠）；
+- [x] 安裝／取消／刪除／自訂 repo 流程照舊 work（fake backend tests 綠）；
       進度條同狀態文字用 B palette；刪除確認照舊。
-- [ ] 模型庫清單喺自己 scroll area，唔會被 cut、唔再係一堵字牆；清空搜尋
+- [x] 模型庫清單喺自己 scroll area，唔會被 cut、唔再係一堵字牆；清空搜尋
       後列表返齊。
-- [ ] `ModelManagerPageSmokeTest` 同模型相關 settings GUI tests 全綠。
+- [x] `ModelManagerPageSmokeTest` 同模型相關 settings GUI tests 全綠。
