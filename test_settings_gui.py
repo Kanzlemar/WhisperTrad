@@ -1069,6 +1069,39 @@ class SettingsLayoutSmokeTest(unittest.TestCase):
                 hasattr(getattr(win, page_name), "save_button"),
                 "%s must not carry a per-page save button" % page_name)
 
+    def test_top_bar_status_word_follows_dirty_state(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        _pump()
+        label = win.top_status_label
+        self.assertEqual(label.objectName(), "TopStatus")
+        self.assertTrue(label.accessibleName().strip())
+        self.assertTrue(win.top_bar.isAncestorOf(label))
+        layout = win.top_bar.layout()
+        self.assertIs(layout.itemAt(layout.count() - 1).widget(), label)
+        self.assertGreater(label.mapTo(win.top_bar, QtCore.QPoint(0, 0)).x(),
+                           win.top_bar.width() // 2)
+        self.assertEqual(label.text(), "● 準備好")
+        tokens = win._tokens
+        self.assertIn("QLabel#TopStatus { color: %s;" % tokens["success"],
+                      win.styleSheet())
+        # any unsaved edit flips the top-bar word and its token colour
+        win.language_page.output.setCurrentIndex(1)
+        self.assertIn("未儲存", label.text())
+        self.assertEqual(label.property("dirty"), "true")
+        self.assertIn('QLabel#TopStatus[dirty="true"] { color: %s; }'
+                      % tokens["accent_text"], win.styleSheet())
+        self._save_quietly(win)
+        self.assertEqual(label.text(), "● 準備好")
+        self.assertEqual(label.property("dirty"), "false")
+        # ... and revert does the same
+        win.language_page.output.setCurrentIndex(0)
+        self.assertIn("未儲存", label.text())
+        win.revert_button.click()
+        self.assertEqual(label.text(), "● 準備好")
+        self.assertEqual(label.property("dirty"), "false")
+
     # ---- dirty / save / revert lifecycle ---------------------------------
 
     def _save_quietly(self, win):
@@ -1569,6 +1602,33 @@ class DictationDashboardTest(unittest.TestCase):
         self.assertEqual(hot.combo(), {"ctrl": True, "alt": False, "shift": False,
                                        "win": True, "vk": 0x5B})
         self.assertEqual(hot.keycap_texts(), ["Ctrl", "Win"])
+
+    def test_hotkey_capture_keeps_ctrl_end_as_a_base_key(self):
+        from PySide6.QtTest import QTest
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        hot = win.hotkey_page.hotkey
+        hot.start_capture()
+        QTest.keyPress(hot, QtCore.Qt.Key.Key_End,
+                       QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.assertFalse(hot._capturing)
+        self.assertEqual(hot.combo(), {"ctrl": True, "alt": False,
+                                       "shift": False, "win": False,
+                                       "vk": 0x23})  # VK_END
+        self.assertEqual(hot.keycap_texts(), ["Ctrl", "End"])
+
+    def test_hotkey_capture_ctrl_return_maps_to_vk_return(self):
+        from PySide6.QtTest import QTest
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        hot = win.hotkey_page.hotkey
+        hot.start_capture()
+        QTest.keyPress(hot, QtCore.Qt.Key.Key_Return,
+                       QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.assertFalse(hot._capturing)
+        self.assertTrue(hot.combo()["ctrl"])
+        self.assertEqual(hot.combo()["vk"], 0x0D)  # VK_RETURN
+        self.assertEqual(hot.keycap_texts(), ["Ctrl", "Return"])
 
     # ---- mic tile ----------------------------------------------------------
 
