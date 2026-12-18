@@ -392,6 +392,283 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class ModelTabTest(unittest.TestCase):
+    """Ticket 04: the 模型 tab's 目前模型 / 模型選擇 / 模型庫 tiles."""
+
+    BANNED_HEX = ("#16a34a", "#7a7a7a", "#0078d4")
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _win(self):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(self.tmp, "settings.json"))
+
+    def _saved_cfg(self):
+        with open(os.path.join(self.tmp, "settings.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_quietly(self, win):
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            return win.save()
+
+    def test_model_tab_has_three_tiles_and_an_honest_summary(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.select_tab("model")
+        page = win.model_page
+        self.assertEqual(page.header.title_label.text(), "模型")
+        self.assertTrue(page.header.description_label.text())
+        self.assertEqual(page.summary_tile.caption_text(), "目前模型")
+        self.assertEqual(page.selection_tile.caption_text(), "模型選擇")
+        self.assertEqual(win.models_page.caption_text(), "模型庫")
+        self.assertEqual(page.summary_tile.value_text(), "SenseVoiceSmall")
+        self.assertEqual(page.status_label.text(), "CUDA · float16 · 本機")
+        # the summary is derived from the real selected values, not a fixed label
+        page.compute.setCurrentText("cpu")
+        self.assertEqual(page.status_label.text(), "CPU · int8 · 本機")
+        self.assertNotIn("CUDA", page.status_label.text())
+        idx = page.model.findData("whisper-large-v2-cantonese")
+        page.model.setCurrentIndex(idx)
+        self.assertEqual(page.summary_tile.value_text(),
+                         "Whisper large-v2 (Cantonese)")
+        win.revert_button.click()
+        self.assertEqual(page.status_label.text(), "CUDA · float16 · 本機")
+        self.assertEqual(page.summary_tile.value_text(), "SenseVoiceSmall")
+
+    def test_model_choice_combos_keep_raw_values_and_round_trip(self):
+        import model_resolution as mr
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.model_page
+        opts = mr.preset_options_for(win.cfg)
+        self.assertEqual(page.model.count(), len(opts))
+        self.assertEqual(
+            [page.model.itemData(i) for i in range(page.model.count())],
+            list(opts))
+        self.assertEqual(
+            [page.model.itemText(i) for i in range(page.model.count())],
+            [mr.preset_label(p, win.cfg) for p in opts])
+        self.assertEqual(
+            [page.compute.itemData(i) for i in range(page.compute.count())],
+            ["cuda", "cpu"])
+        texts = [page.compute.itemText(i) for i in range(page.compute.count())]
+        self.assertEqual(texts, ["顯示卡（CUDA）", "處理器（CPU）"])
+        self.assertEqual(page.compute.currentText(), "cuda")
+        self.assertEqual(page.compute.currentData(), "cuda")
+
+        page.compute.setCurrentText("cpu")
+        self.assertEqual(page.compute.currentText(), "cpu")
+        self.assertEqual(page.compute.currentData(), "cpu")
+        idx = page.model.findData("whisper-large-v2-cantonese")
+        page.model.setCurrentIndex(idx)
+        self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        cfg = self._saved_cfg()
+        self.assertEqual(cfg["model"]["device"], "cpu")
+        self.assertEqual(cfg["model"]["preset"], "whisper-large-v2-cantonese")
+
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.model_page.compute.currentText(), "cpu")
+        self.assertEqual(reopened.model_page.model.currentData(),
+                         "whisper-large-v2-cantonese")
+        self.assertEqual(reopened.model_page.status_label.text(),
+                         "CPU · int8 · 本機")
+        self.assertEqual(reopened.model_page.summary_tile.value_text(),
+                         "Whisper large-v2 (Cantonese)")
+        self.assertFalse(reopened.save_button.isEnabled())
+
+    def test_model_library_search_line_edit_filters_live_and_restores(self):
+        import model_manager as mm
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        self.assertIsInstance(page.search, settings_gui.SearchLineEdit)
+        self.assertTrue(page.search.placeholderText())
+        all_ids = [e["id"] for e in mm.search("")]
+        self.assertEqual(list(page.rows), all_ids)
+        page.search.setText("cantonese")
+        _pump()
+        self.assertEqual(list(page.rows),
+                         [e["id"] for e in mm.search("cantonese")])
+        self.assertIn("whisper-large-v2-cantonese", page.rows)
+        page.search.setText("turbo")
+        _pump()
+        self.assertIn("whisper-large-v3-turbo", page.rows)
+        page.search.setText("zzz-no-such-model")
+        _pump()
+        self.assertEqual(page.rows, {})
+        page.search.setText("")
+        _pump()
+        self.assertEqual(list(page.rows), all_ids)
+
+    def test_model_library_rows_are_compact_and_scroll_in_their_own_area(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("model")
+        _pump()
+        page = win.models_page
+        self.assertIsInstance(page.list_scroll, QtWidgets.QScrollArea)
+        self.assertTrue(page.list_scroll.widgetResizable())
+        self.assertIs(page.list_scroll.widget(), page.list_card)
+        self.assertGreater(page.list_scroll.verticalScrollBar().maximum(), 0)
+        self.assertGreater(page.list_card.height(),
+                           page.list_scroll.viewport().height())
+        self.assertLessEqual(page.list_scroll.maximumHeight(), 400)
+        self.assertTrue(page.rows)
+        for row in page.rows.values():
+            self.assertGreaterEqual(row["container"].height(), 48)
+            self.assertLessEqual(row["container"].height(), 90)
+            self.assertTrue(row["title"].text())
+            self.assertTrue(row["description"].text())
+            self.assertTrue(row["size"].text())
+            self.assertEqual(row["status"].text(), "未安裝")
+            self.assertEqual(row["status"].property("state"), "missing")
+            self.assertEqual(row["status"].styleSheet(), "")
+            self.assertFalse(row["install_btn"].isHidden())
+            self.assertTrue(row["delete_btn"].isHidden())
+        # 1px separators + token-driven status states, no legacy hex anywhere
+        self.assertIn("QFrame#ModelRow", win.styleSheet())
+        self.assertIn("border-bottom: 1px solid", win.styleSheet())
+        self.assertIn('QLabel#ModelStatus[state="installed"]', win.styleSheet())
+        for bad in self.BANNED_HEX:
+            self.assertNotIn(bad, win.styleSheet())
+            for row in page.rows.values():
+                self.assertNotIn(bad, row["status"].styleSheet())
+
+    def test_model_tab_token_qss_uses_only_the_palette(self):
+        import re
+        from settings_gui import _palette, _tile_stylesheet
+        from settings_gui import _model_control_qss, _model_button_qss
+        for dark in (True, False):
+            tokens = _palette(dark, "#22D2FF")
+            pool = {v.upper() for v in tokens.values()
+                    if isinstance(v, str) and v.startswith("#")}
+            for qss in (_tile_stylesheet(tokens), _model_control_qss(tokens),
+                        _model_button_qss(tokens)):
+                hexes = set(re.findall(r"#[0-9A-Fa-f]{6}", qss))
+                self.assertTrue(hexes <= pool, hexes - pool)
+
+    def test_install_sets_the_installed_chip_when_done(self):
+        import paths
+        import settings as settings_mod
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: self.tmp
+        try:
+            win = self._win()
+            self.addCleanup(win.deleteLater)
+            page = win.models_page
+            page._backend = FakeBackend()
+            page.search.setText("whisper-tiny")
+            _pump()
+            entry = page._entries["whisper-tiny"]
+            page._install_entry(entry)
+            self.assertEqual(page.rows["whisper-tiny"]["install_btn"].text(),
+                             "取消")
+            self.assertEqual(page.rows["whisper-tiny"]["status"].property("state"),
+                             "busy")
+            self.assertFalse(page.rows["whisper-tiny"]["bar"].isHidden())
+            for _ in range(100):
+                _pump()
+                import time
+                time.sleep(0.02)
+                if "whisper-tiny" not in page.installing:
+                    break
+            self.assertNotIn("whisper-tiny", page.installing)
+            self.assertIsNotNone(
+                settings_mod.installed_entry(win.cfg, "whisper-tiny"))
+            row = page.rows["whisper-tiny"]
+            self.assertEqual(row["status"].text(), "已安裝")
+            self.assertEqual(row["status"].property("state"), "installed")
+            self.assertEqual(row["status"].styleSheet(), "")
+            self.assertTrue(row["install_btn"].isHidden())
+            self.assertFalse(row["delete_btn"].isHidden())
+        finally:
+            paths.user_models_dir = original
+
+    def test_install_progress_text_and_cancel_state_use_the_busy_token(self):
+        import threading
+        import paths
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: self.tmp
+
+        class GatedBackend(FakeBackend):
+            def __init__(self):
+                self.started = threading.Event()
+                self.release = threading.Event()
+
+            def install(self, spec, dest, progress, cancel=None):
+                os.makedirs(dest, exist_ok=True)
+                if progress:
+                    progress(1, 2, "downloading")
+                self.started.set()
+                self.release.wait(5)
+
+        try:
+            win = self._win()
+            self.addCleanup(win.deleteLater)
+            page = win.models_page
+            page._backend = GatedBackend()
+            page.search.setText("whisper-tiny")
+            _pump()
+            page._install_entry(page._entries["whisper-tiny"])
+            for _ in range(100):
+                _pump()
+                if page._backend.started.is_set():
+                    break
+                import time
+                time.sleep(0.01)
+            row = page.rows["whisper-tiny"]
+            self.assertEqual(row["status"].text(), "下載緊 50%…")
+            self.assertEqual(row["status"].property("state"), "busy")
+            self.assertEqual(row["install_btn"].text(), "取消")
+            self.assertEqual(row["install_btn"].objectName(), "ModelCancelButton")
+            page._backend.release.set()
+            for _ in range(100):
+                _pump()
+                if "whisper-tiny" not in page.installing:
+                    break
+                import time
+                time.sleep(0.02)
+            self.assertNotIn("whisper-tiny", page.installing)
+            self.assertEqual(page.rows["whisper-tiny"]["status"].text(), "已安裝")
+        finally:
+            paths.user_models_dir = original
+
+    def test_custom_repo_install_keeps_the_bottom_row_working(self):
+        import paths
+        import settings as settings_mod
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: self.tmp
+        try:
+            win = self._win()
+            self.addCleanup(win.deleteLater)
+            page = win.models_page
+            self.assertTrue(page.repo_input.placeholderText())
+            self.assertEqual(page.repo_button.text(), "安裝自訂 repo")
+            page._backend = FakeBackend()
+            page.repo_input.setText("openai/whisper-large-v3")
+            page._install_custom()
+            self.assertIn("whisper-large-v3", page.rows)
+            for _ in range(100):
+                _pump()
+                import time
+                time.sleep(0.02)
+                if "whisper-large-v3" not in page.installing:
+                    break
+            self.assertNotIn("whisper-large-v3", page.installing)
+            self.assertIsNotNone(
+                settings_mod.installed_entry(win.cfg, "whisper-large-v3"))
+        finally:
+            paths.user_models_dir = original
+
+
 class FakeRunKey:
     """The autostart accessor protocol (get/set/delete) over an in-memory dict."""
 
