@@ -1324,6 +1324,406 @@ class DictationDashboardTest(unittest.TestCase):
                          QtCore.Qt.CursorShape.PointingHandCursor)
 
 
+class AppearanceTabTest(unittest.TestCase):
+    """Ticket 05: 外觀 is three Variant-B tiles; theme/accent live-apply."""
+
+    CAPTIONS = ["主題", "強調色", "開機自啟動"]
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # qfluentwidgets theme/accent are process-wide: put the light/default
+        # baseline back for the other test classes.
+        self.addCleanup(settings_gui.setThemeColor, settings_gui.BRAND_ACCENT)
+        self.addCleanup(settings_gui.setTheme, settings_gui.Theme.LIGHT)
+
+    def _path(self, sub="settings.json"):
+        d = os.path.dirname(os.path.join(self.tmp, sub))
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(self.tmp, sub)
+
+    def _win(self, sub="settings.json"):
+        return settings_gui.SettingsWindow(self._path(sub))
+
+    def _saved_cfg(self, sub="settings.json"):
+        with open(self._path(sub), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_quietly(self, win):
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            return win.save()
+
+    # ---- the three tiles in the Variant-B language -------------------------
+
+    def test_appearance_tab_has_theme_accent_and_autostart_tiles(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("appearance")
+        _pump()
+        ap = win.appearance_page
+        tab = win.tab_pages["appearance"]
+        # the tab is the rebuilt tile page, not the old two-card _Page stack
+        self.assertIsInstance(ap, QtWidgets.QWidget)
+        self.assertTrue(tab.content.isAncestorOf(ap))
+        self.assertEqual(tab.column.count(), 2)  # page + stretch only
+        self.assertNotIsInstance(win.general_page, QtWidgets.QWidget)
+
+        # _PageHeader: 外觀 + a one-line Cantonese description
+        self.assertIsInstance(ap.header, settings_gui._PageHeader)
+        self.assertEqual(ap.header.title_label.text(), "外觀")
+        self.assertTrue(ap.header.description_label.text().strip())
+        self.assertIn("控制中心", ap.header.description_label.text())
+        self.assertIsInstance(ap.theme_tile, settings_gui._ChoiceTile)
+        self.assertIsInstance(ap.accent_tile, settings_gui._SettingTile)
+        self.assertIsInstance(ap.autostart_tile, settings_gui._SettingTile)
+
+        # three _Tile captions with a non-empty helper each
+        self.assertEqual([t.caption_text() for t in ap.tiles], self.CAPTIONS)
+        for tile in ap.tiles:
+            self.assertIsInstance(tile, settings_gui._Tile)
+            self.assertTrue(tile.helper_text().strip(), tile.caption_text())
+            margins = tile.body.contentsMargins()
+            self.assertEqual((margins.left(), margins.top(),
+                              margins.right(), margins.bottom()),
+                             (22, 18, 22, 18))
+
+        # 2-column grid: 主題 | 強調色 on the first row, 開機自啟動 below
+        grid = ap.tile_grid.grid
+        self.assertEqual(grid.horizontalSpacing(), 14)
+        self.assertEqual(grid.verticalSpacing(), 14)
+        self.assertEqual(grid.columnStretch(0), grid.columnStretch(1))
+        positions = []
+        for tile in ap.tiles:
+            idx = grid.indexOf(tile)
+            self.assertGreaterEqual(idx, 0)
+            positions.append(grid.getItemPosition(idx)[:2])
+        self.assertEqual(positions, [(0, 0), (0, 1), (1, 0)])
+        # visible in the shown tab, labels readable and token-styled
+        self.assertTrue(all(t.isVisible() for t in ap.tiles))
+        allowed = {"TileCaption", "TileValue", "TileValueCompact",
+                   "TileHelper", "TileHelperSuccess"}
+        for tile in ap.tiles:
+            for label in tile.findChildren(QtWidgets.QLabel):
+                if not label.objectName():
+                    # qfluentwidgets' own SwitchButton label
+                    self.assertIsInstance(label.parent(),
+                                          settings_gui.SwitchButton)
+                    continue
+                self.assertIn(label.objectName(), allowed)
+                self.assertIn("QLabel#%s" % label.objectName(),
+                              win.styleSheet())
+
+    def test_theme_tile_displays_friendly_cantonese_but_keeps_raw_values(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        ap = win.appearance_page
+        theme = ap.theme
+        self.assertEqual([theme.itemText(i) for i in range(theme.count())],
+                         ["跟隨系統", "淺色", "深色"])
+        self.assertEqual([theme.itemData(i) for i in range(theme.count())],
+                         ["system", "light", "dark"])
+        self.assertEqual(theme.currentText(), "system")  # raw stored value
+        self.assertEqual(theme.displayText(), "跟隨系統")
+        self.assertEqual(ap.theme_tile.value_text(), "跟隨系統")
+        self.assertEqual(ap.theme_tile.action_button.text(), "更改 →")
+        self.assertEqual(
+            [a.text().strip() for a in ap.theme_tile._menu.actions()],
+            ["✓ 跟隨系統", "淺色", "深色"])
+        # choosing from the menu is the visible path and keeps raw data
+        ap.theme_tile._menu.actions()[2].trigger()
+        self.assertEqual(theme.currentText(), "dark")
+        self.assertEqual(ap.theme_tile.value_text(), "深色")
+        self.assertTrue(win.is_dirty())
+        ap.theme_tile._menu.actions()[1].trigger()
+        self.assertEqual(theme.currentText(), "light")
+        self.assertEqual(ap.theme_tile.value_text(), "淺色")
+        theme.setCurrentText("dark")
+        self.assertEqual(ap.theme_tile.value_text(), "深色")
+        self.assertTrue(
+            ap.theme_tile._menu.actions()[2].text().startswith("✓"))
+
+    # ---- live theme / accent ----------------------------------------------
+
+    def test_theme_change_applies_live_without_save_or_losing_dirty_state(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("appearance")
+        _pump()
+        ap = win.appearance_page
+        self.assertFalse(win.is_dirty())
+        self.assertFalse(win.save_button.isEnabled())
+
+        ap.theme.setCurrentText("dark")
+        _pump()
+        self.assertEqual(win._tokens["canvas"], "#0B1220")
+        self.assertEqual(win._tokens["surface"], "#141D2E")
+        self.assertIn("#0B1220", win.styleSheet())
+        self.assertIn("#141D2E", win.styleSheet())
+        self.assertTrue(settings_gui.isDarkTheme())
+        # live preview is an unsaved edit: the baseline and stored cfg stay put
+        self.assertTrue(win.is_dirty())
+        self.assertTrue(win.save_button.isEnabled())
+        self.assertEqual(win._saved_state["theme"], "system")
+        self.assertEqual(win.cfg["ui"]["theme"], "system")
+        self.assertEqual(win.dirty_label.text(), "有未儲存嘅改動")
+        # the custom-painted bits re-took their tokens too
+        self.assertEqual(ap.autostart.darkTextColor.name().upper(),
+                         win._tokens["caption"])
+        self.assertIs(ap.accent_button._tokens, win._tokens)
+
+        # switching tabs keeps the live theme and the dirty state
+        win.select_tab("dictation")
+        _pump()
+        self.assertEqual(win._tokens["canvas"], "#0B1220")
+        self.assertIn("#0B1220", win.styleSheet())
+        self.assertIn("#141D2E", win.styleSheet())
+        self.assertTrue(settings_gui.isDarkTheme())
+        win.select_tab("appearance")
+        self.assertEqual(ap.theme.currentText(), "dark")
+        self.assertEqual(ap.theme_tile.value_text(), "深色")
+        self.assertTrue(win.is_dirty())
+
+        ap.theme.setCurrentText("light")
+        _pump()
+        self.assertEqual(win._tokens["canvas"], "#F3F4F7")
+        self.assertEqual(win._tokens["surface"], "#FFFFFF")
+        self.assertIn("#F3F4F7", win.styleSheet())
+        self.assertIn("#FFFFFF", win.styleSheet())
+        self.assertNotIn("#0B1220", win.styleSheet())
+        self.assertFalse(settings_gui.isDarkTheme())
+        self.assertEqual(ap.autostart.darkTextColor.name().upper(),
+                         win._tokens["caption"])
+        # still dirty against the saved 'system' theme, still not persisted
+        self.assertTrue(win.is_dirty())
+        self.assertEqual(win._saved_state["theme"], "system")
+        self.assertEqual(win.cfg["ui"]["theme"], "system")
+        self.assertFalse(os.path.exists(self._path()))
+
+    def test_other_unsaved_edits_survive_a_live_theme_change(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("dictation")
+        win.language_page.output.setCurrentIndex(1)  # 逐字打字
+        win.select_tab("appearance")
+        win.appearance_page.theme.setCurrentText("light")
+        for key in ("recording", "model", "dictation", "appearance"):
+            win.select_tab(key)
+            _pump()
+            self.assertEqual(win.language_page.output.currentData(), "type")
+            self.assertEqual(win.appearance_page.theme.currentText(), "light")
+            self.assertEqual(win._tokens["canvas"], "#F3F4F7")
+            self.assertTrue(win.save_button.isEnabled())
+        self._save_quietly(win)
+        cfg = self._saved_cfg()
+        self.assertEqual(cfg["delivery_mode"], "type")
+        self.assertEqual(cfg["ui"]["theme"], "light")
+        self.assertFalse(win.is_dirty())
+
+    def test_accent_change_and_reset_apply_live(self):
+        from PySide6 import QtGui
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("appearance")
+        _pump()
+        ap = win.appearance_page
+        self.assertEqual(ap.accent_tile.value_text(), "#22D2FF")
+        self.assertEqual(win._tokens["accent"], "#22D2FF")
+
+        ap.accent_button.setColor(QtGui.QColor("#FF8800"))
+        _pump()
+        self.assertEqual(win._tokens["accent"], "#FF8800")
+        self.assertIn("#FF8800", win.styleSheet())
+        self.assertEqual(ap.accent_tile.value_text(), "#FF8800")
+        self.assertEqual(ap.accent_button.color.name().upper(), "#FF8800")
+        self.assertTrue(win.is_dirty())
+        self.assertEqual(win._saved_state["accent"], "#22D2FF")
+        self.assertEqual(win.cfg["ui"]["accent"], "#22D2FF")
+        self.assertFalse(os.path.exists(self._path()))
+
+        # save the orange accent, then make a different edit and reset it
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["ui"]["accent"], "#FF8800")
+        self.assertFalse(win.is_dirty())
+        ap.accent_button.setColor(QtGui.QColor("#112233"))
+        self.assertTrue(win.is_dirty())
+        self.assertEqual(ap.reset_accent_button.text(), "重設 →")
+        ap.reset_accent_button.click()
+        _pump()
+        self.assertEqual(ap.accent_button.color.name().upper(), "#22D2FF")
+        self.assertEqual(win._tokens["accent"], "#22D2FF")
+        self.assertIn("#22D2FF", win.styleSheet())
+        self.assertEqual(ap.accent_tile.value_text(), "#22D2FF")
+        # reset went back to the brand default, which is not what was saved
+        self.assertTrue(win.is_dirty())
+        self.assertTrue(win.save_button.isEnabled())
+        # reset again is a no-op and never adds a change of its own
+        ap.reset_accent_button.click()
+        self.assertEqual(win._saved_state["accent"], "#FF8800")
+
+    def test_revert_restores_saved_theme_and_accent_live(self):
+        from PySide6 import QtGui
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.show()
+        win.select_tab("appearance")
+        _pump()
+        ap = win.appearance_page
+        # saved baseline: light + brand accent
+        ap.theme.setCurrentText("light")
+        self._save_quietly(win)
+        self.assertFalse(win.is_dirty())
+        self.assertEqual(win._tokens["canvas"], "#F3F4F7")
+        self.assertFalse(settings_gui.isDarkTheme())
+
+        # live preview: dark + orange, both unsaved
+        ap.theme.setCurrentText("dark")
+        ap.accent_button.setColor(QtGui.QColor("#FF8800"))
+        _pump()
+        self.assertEqual(win._tokens["canvas"], "#0B1220")
+        self.assertEqual(win._tokens["accent"], "#FF8800")
+        self.assertTrue(settings_gui.isDarkTheme())
+        self.assertTrue(win.is_dirty())
+
+        win.revert_button.click()
+        _pump()
+        self.assertEqual(ap.theme.currentText(), "light")
+        self.assertEqual(ap.theme_tile.value_text(), "淺色")
+        self.assertEqual(ap.accent_button.color.name().upper(), "#22D2FF")
+        self.assertEqual(ap.accent_tile.value_text(), "#22D2FF")
+        # the shell + qfluentwidgets went back to the saved theme/accent live
+        self.assertEqual(win._tokens["canvas"], "#F3F4F7")
+        self.assertEqual(win._tokens["accent"], "#22D2FF")
+        self.assertIn("#F3F4F7", win.styleSheet())
+        self.assertNotIn("#0B1220", win.styleSheet())
+        self.assertFalse(settings_gui.isDarkTheme())
+        self.assertEqual(ap.autostart.darkTextColor.name().upper(),
+                         win._tokens["caption"])
+        self.assertFalse(win.is_dirty())
+        self.assertFalse(win.save_button.isEnabled())
+        self.assertEqual(win.dirty_label.text(), "所有改動已儲存")
+        self.assertEqual(self._saved_cfg()["ui"],
+                         {"theme": "light", "accent": "#22D2FF"})
+
+    def test_save_persists_raw_theme_accent_and_reopen_applies_them(self):
+        from PySide6 import QtGui
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        win.select_tab("appearance")
+        ap = win.appearance_page
+        ap.theme.setCurrentText("dark")
+        ap.accent_button.setColor(QtGui.QColor("#FF8800"))
+        self.assertTrue(win.is_dirty())
+        self._save_quietly(win)
+        self.assertFalse(win.is_dirty())
+        self.assertEqual(self._saved_cfg()["ui"],
+                         {"theme": "dark", "accent": "#FF8800"})
+        self.assertEqual(win._tokens["canvas"], "#0B1220")
+        self.assertEqual(win._tokens["accent"], "#FF8800")
+
+        reopened = self._win()
+        self.addCleanup(reopened.deleteLater)
+        rap = reopened.appearance_page
+        self.assertEqual(rap.theme.currentText(), "dark")  # raw value
+        self.assertEqual(rap.theme_tile.value_text(), "深色")
+        self.assertEqual(rap.accent_button.color.name().upper(), "#FF8800")
+        self.assertEqual(rap.accent_tile.value_text(), "#FF8800")
+        self.assertEqual(reopened._tokens["canvas"], "#0B1220")
+        self.assertEqual(reopened._tokens["accent"], "#FF8800")
+        self.assertIn("#0B1220", reopened.styleSheet())
+        self.assertIn("#FF8800", reopened.styleSheet())
+        self.assertTrue(settings_gui.isDarkTheme())
+        self.assertFalse(reopened.is_dirty())
+        self.assertFalse(reopened.save_button.isEnabled())
+
+        # a persisted light theme also comes back on reopen
+        rap.theme.setCurrentText("light")
+        self.assertEqual(reopened._tokens["canvas"], "#F3F4F7")
+        self.assertFalse(settings_gui.isDarkTheme())
+        self._save_quietly(reopened)
+        again = self._win()
+        self.addCleanup(again.deleteLater)
+        self.assertEqual(again.appearance_page.theme.currentText(), "light")
+        self.assertEqual(again._tokens["canvas"], "#F3F4F7")
+        self.assertEqual(again._tokens["accent"], "#FF8800")
+        self.assertFalse(settings_gui.isDarkTheme())
+        self.assertFalse(again.is_dirty())
+
+    def test_system_theme_choice_follows_the_os_theme(self):
+        import qfluentwidgets.common.config as qconfig_mod
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        ap = win.appearance_page
+        self.assertEqual(settings_gui._fluent_theme("system"),
+                         settings_gui.Theme.AUTO)
+        self.assertEqual(settings_gui._fluent_theme("light"),
+                         settings_gui.Theme.LIGHT)
+        self.assertEqual(settings_gui._fluent_theme("dark"),
+                         settings_gui.Theme.DARK)
+        ap.theme.setCurrentText("dark")
+        self.assertTrue(settings_gui.isDarkTheme())
+        with mock.patch.object(qconfig_mod.darkdetect, "theme",
+                               return_value="Light"):
+            ap.theme.setCurrentText("system")
+            self.assertEqual(ap.theme.currentText(), "system")
+            self.assertEqual(ap.theme_tile.value_text(), "跟隨系統")
+            self.assertFalse(settings_gui.isDarkTheme())
+            self.assertEqual(win._tokens["canvas"], "#F3F4F7")
+            self.assertIn("#F3F4F7", win.styleSheet())
+            ap.theme.setCurrentText("light")
+        with mock.patch.object(qconfig_mod.darkdetect, "theme",
+                               return_value="Dark"):
+            ap.theme.setCurrentText("system")
+            self.assertTrue(settings_gui.isDarkTheme())
+            self.assertEqual(win._tokens["canvas"], "#0B1220")
+            self.assertIn("#0B1220", win.styleSheet())
+
+    # ---- 開機自啟動 ---------------------------------------------------------
+
+    def test_autostart_tile_reflects_applied_state_and_is_the_save_seam(self):
+        ap_mod = settings_gui
+        # applied state (registry/task) says ON, even if cfg intent says off
+        with mock.patch.object(ap_mod, "_autostart_applied", return_value=True):
+            win = self._win("on/settings.json")
+        self.addCleanup(win.deleteLater)
+        ap = win.appearance_page
+        self.assertTrue(ap.autostart.isChecked())
+        self.assertEqual(ap.autostart_tile.value_text(), "開")
+        self.assertEqual(ap.autostart.getOnText(), "開")
+        self.assertEqual(ap.autostart.getOffText(), "關")
+        self.assertEqual(ap.autostart.accessibleName(), "開機自啟動")
+        self.assertIs(win.general_page.autostart, ap.autostart)
+        self.assertFalse(win.is_dirty())
+
+        # applied state says OFF on a fresh path
+        with mock.patch.object(ap_mod, "_autostart_applied", return_value=False):
+            other = self._win("off/settings.json")
+        self.addCleanup(other.deleteLater)
+        self.assertFalse(other.appearance_page.autostart.isChecked())
+        self.assertEqual(other.appearance_page.autostart_tile.value_text(), "關")
+        self.assertFalse(other.is_dirty())
+
+        # save() still applies the switch through autostart.apply_intent
+        ap.autostart.setChecked(False)
+        self.assertEqual(ap.autostart_tile.value_text(), "關")
+        self.assertTrue(win.is_dirty())
+        with mock.patch.object(ap_mod.autostart, "apply_intent") as applied, \
+                mock.patch.object(ap_mod.InfoBar, "success"):
+            win.save()
+        applied.assert_called_once_with(enabled=False, sync_task=True)
+        self.assertEqual(
+            self._saved_cfg("on/settings.json")["general"]["start_at_login"],
+            False)
+        self.assertFalse(win.is_dirty())
+        self.assertIs(win.general_page.autostart, ap.autostart)
+
+
 class SettingsReopenTest(unittest.TestCase):
     """Settings must reopen after close (regression for the QApplication
     singleton bug: a fresh QApplication per open threw on the second open).

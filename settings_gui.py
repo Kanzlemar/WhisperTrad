@@ -191,20 +191,59 @@ if _HAS_GUI:
         setThemeColor,
     )
 
+    def _fluent_theme(theme):
+        """Map the stored ui.theme value to a qfluentwidgets Theme.
+
+        ``system`` is Theme.AUTO: qfluentwidgets resolves it with darkdetect
+        whenever setTheme() is called, so picking 跟隨系統 re-follows the OS.
+        """
+        if theme == "light":
+            return Theme.LIGHT
+        if theme == "dark":
+            return Theme.DARK
+        return Theme.AUTO
+
     class _AccentPicker(ColorPickerButton):
-        """ColorPickerButton whose programmatic setColor also announces a change.
+        """Theme-aware colour swatch whose programmatic setColor also announces
+        a change.
 
         The stock widget only emits ``colorChanged`` from its dialog, so a
         scripted value change would otherwise bypass the footer's dirty
         tracking. The dialog path still works (a second emit for the same
-        colour is harmless).
+        colour is harmless). ``paintEvent`` is replaced so the swatch outline
+        comes from the shell palette instead of ColorPickerButton's fixed
+        light/dark greys.
         """
+
+        def __init__(self, color, title, parent=None):
+            super().__init__(color, title, parent)
+            self._tokens = None
+            self.setFocusPolicy(QtCore.Qt.StrongFocus)
+            self.setAccessibleName(title)
+            self.setToolTip("撳一下揀強調色")
 
         def setColor(self, color):
             previous = getattr(self, "color", None)
             super().setColor(color)
             if previous is not None and QtGui.QColor(previous) != self.color:
                 self.colorChanged.emit(self.color)
+
+        def apply_tokens(self, tokens):
+            self._tokens = tokens
+            self.update()
+
+        def paintEvent(self, event):
+            tokens = self._tokens or _palette(isDarkTheme(), self.color.name())
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+            rect = QtCore.QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+            pen = QtGui.QPen(QtGui.QColor(
+                tokens["accent"] if self.hasFocus() else tokens["border"]))
+            pen.setWidthF(2.0 if self.hasFocus() else 1.5)
+            painter.setPen(pen)
+            painter.setBrush(QtGui.QColor(self.color))
+            painter.drawRoundedRect(rect, 9, 9)
+            painter.end()
 
     # ---- Variant-B tile vocabulary (ticket 02) ----------------------------
     # Every colour comes from _palette(); the QSS lives in _apply_shell_style
@@ -312,6 +351,8 @@ if _HAS_GUI:
         def apply_tokens(self, tokens):
             for bars in self.findChildren(_LevelBars):
                 bars.set_tokens(tokens)
+            for picker in self.findChildren(_AccentPicker):
+                picker.apply_tokens(tokens)
 
     class _SettingTile(_Tile):
         """caption → hero value → helper → accent inline action.
@@ -766,14 +807,18 @@ if _HAS_GUI:
                        else CaptionLabel(hint))
                 self._form.addWidget(cap, r + 1, 0, 1, 2)
 
-    class _GeneralPage(_Page):
-        def __init__(self, win):
-            super().__init__("一般", win)
-            self.autostart = SwitchButton()
-            self.autostart.setChecked(_autostart_applied(win.cfg))
-            self.add_row("開機自啟動", self.autostart, row=0,
-                         hint="登入 Windows 時自動開 WhisperTrad")
-            self._root.addWidget(self._card)
+    class _GeneralPage(QtCore.QObject):
+        """The historical 一般 page handle (ticket 05).
+
+        The visible control is now the 開機自啟動 tile on the 外觀 tab; this
+        controller keeps ``win.general_page.autostart`` (isChecked /
+        setChecked / checkedChanged) as the save()/test seam.
+        """
+
+        def __init__(self, win, appearance_page):
+            super().__init__(win)
+            self.win = win
+            self.autostart = appearance_page.autostart
 
     class _RecordingPage(_Page):
         def __init__(self, win):
@@ -882,20 +927,93 @@ if _HAS_GUI:
             self._root.addWidget(self.status_label)
             self._root.addWidget(CaptionLabel("模型改動下次聽寫起生效"))
 
-    class _AppearancePage(_Page):
-        def __init__(self, win):
-            super().__init__("外觀", win)
-            self.theme = ComboBox()
-            self.theme.addItems(list(VALID_UI_THEMES))
-            self.theme.setCurrentText(ui_theme(win.cfg))
-            self.add_row("主題", self.theme, row=0,
-                         hint="system = 跟 Windows 主題")
+    class _AppearancePage(QtWidgets.QWidget):
+        """外觀 tab (ticket 05): three Variant-B tiles.
 
+        主題 (friendly Cantonese choice; ``theme.currentText()`` stays the raw
+        system/light/dark value), 強調色 (palette-aware swatch + 重設) and
+        開機自啟動 (switch seeded from the applied registry/task state).
+        """
+
+        THEMES = (("跟隨系統", "system"), ("淺色", "light"), ("深色", "dark"))
+
+        def __init__(self, win, parent=None):
+            super().__init__(parent)
+            self.win = win
+            self.setObjectName("AppearancePage")
+            lay = QtWidgets.QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(18)
+            self.header = _PageHeader(
+                "外觀", "揀一個睇得舒服嘅主題同強調色，改完即刻成個控制中心跟住變。",
+                self)
+            lay.addWidget(self.header)
+            self.tile_grid = _TileGrid(self)
+            lay.addWidget(self.tile_grid)
+
+            # 1 — 主題: the visible hero is friendly Cantonese; the choice
+            # handle's currentText() keeps the raw stored value.
+            self.theme_tile = _ChoiceTile(
+                "主題", "「跟隨系統」會跟住 Windows 嘅淺色／深色設定。",
+                list(self.THEMES), ui_theme(win.cfg), text_is_data=True,
+                parent=self.tile_grid)
+            self.theme = self.theme_tile.choice
+            self.theme_tile.action_button.setAccessibleName("更改主題")
+
+            # 2 — 強調色: hero hex value + palette-painted swatch; 重設 goes
+            # back to the brand accent through the same colorChanged seam.
+            self.accent_tile = _SettingTile(
+                "強調色", "",
+                "撳色塊揀色；「重設」會返到預設嘅 %s。" % BRAND_ACCENT,
+                parent=self.tile_grid)
             self.accent_button = _AccentPicker(
-                QtGui.QColor(ui_accent(win.cfg)), "強調色")
-            self.add_row("", self.accent_button, row=1,
-                         hint="揀一個 accent 色")
-            self._root.addWidget(self._card)
+                QtGui.QColor(ui_accent(win.cfg)), "強調色", self.accent_tile)
+            # Swatch first, then the hex as the tile's hero value; both are
+            # live (see _refresh_accent).
+            self.accent_tile.value_row.insertWidget(
+                0, self.accent_button, 0, QtCore.Qt.AlignVCenter)
+            self.reset_accent_button = self.accent_tile.add_action(
+                "重設 →", self.reset_accent)
+            self.reset_accent_button.setAccessibleName("重設強調色")
+            self.accent_button.colorChanged.connect(self._refresh_accent)
+            self._refresh_accent()
+
+            # 3 — 開機自啟動: seeded from what is actually armed, not just
+            # the persisted intent; save() still runs autostart.apply_intent.
+            self.autostart = SwitchButton()
+            self.autostart.setOnText("開")
+            self.autostart.setOffText("關")
+            self.autostart.setAccessibleName("開機自啟動")
+            self.autostart.setChecked(_autostart_applied(win.cfg))
+            self.autostart_tile = _SettingTile(
+                "開機自啟動", "開" if self.autostart.isChecked() else "關",
+                "登入 Windows 時自動開 WhisperTrad。",
+                trailing=self.autostart, parent=self.tile_grid)
+            self.autostart.checkedChanged.connect(self._refresh_autostart)
+
+            self.tiles = [self.theme_tile, self.accent_tile,
+                          self.autostart_tile]
+            for i, tile in enumerate(self.tiles):
+                self.tile_grid.add_tile(tile, i // 2, i % 2)
+
+            # keyboard order follows the visual order: 主題 → 強調色 → 重設
+            # → 開機自啟動.
+            seq = [self.theme_tile.action_button, self.accent_button,
+                   self.reset_accent_button, self.autostart]
+            for first, second in zip(seq, seq[1:]):
+                QtWidgets.QWidget.setTabOrder(first, second)
+
+        def _refresh_accent(self, *_args):
+            self.accent_tile.set_value(
+                self.accent_button.color.name().upper())
+
+        def _refresh_autostart(self, *_args):
+            self.autostart_tile.set_value(
+                "開" if self.autostart.isChecked() else "關")
+
+        def reset_accent(self):
+            """Put the accent swatch back on the brand default."""
+            self.accent_button.setColor(QtGui.QColor(BRAND_ACCENT))
 
     _DICTATION_LANGUAGE_LABELS = {
         "auto": "自動偵測",
@@ -1161,17 +1279,29 @@ if _HAS_GUI:
             self.resize(1000, 700)
             self._loading = False
             self._saved_state = None
+            self._live_appearance = None
             self._build()
 
-        def _apply_theme_policy(self):
-            """Apply the persisted theme + accent before any page appears."""
-            if ui_theme(self.cfg) == "light":
-                setTheme(Theme.LIGHT)
-            elif ui_theme(self.cfg) == "dark":
-                setTheme(Theme.DARK)
-            setThemeColor(ui_accent(self.cfg))
+        def _apply_theme_policy(self, theme=None, accent=None):
+            """Apply a theme + accent to qfluentwidgets and the shell chrome.
+
+            With no arguments this is the persisted policy (window open,
+            save, reopen). Ticket 05's live preview passes the in-memory
+            control values instead: ``theme`` is the raw system/light/dark
+            value, ``accent`` is '#RRGGBB'. qfluentwidgets is switched too so
+            its own widgets (InfoBar, ComboBox popups, the colour dialog,
+            SwitchButton) follow at once. ``system`` maps to Theme.AUTO, which
+            qfluentwidgets resolves from the OS each time setTheme() runs.
+            """
+            if theme is None:
+                theme = ui_theme(self.cfg)
+            if accent is None:
+                accent = ui_accent(self.cfg)
+            setTheme(_fluent_theme(theme))
+            setThemeColor(accent)
+            self._live_appearance = (theme, accent.upper())
             if hasattr(self, "top_bar"):
-                self._apply_shell_style()
+                self._apply_shell_style(theme, accent)
 
         def _device_names(self):
             names = [d["name"] for d in audio_io.list_input_devices()]
@@ -1218,11 +1348,11 @@ if _HAS_GUI:
                                          QtWidgets.QSizePolicy.Expanding)
 
             # ---- the remaining page objects, re-homed into their tabs ----
-            self.general_page = _GeneralPage(self)
+            self.appearance_page = _AppearancePage(self)
+            self.general_page = _GeneralPage(self, self.appearance_page)
             self.recording_page = _RecordingPage(self)
             self.model_page = _ModelPage(self)
             self.models_page = _ModelManagerPage(self)
-            self.appearance_page = _AppearancePage(self)
 
             # ---- ticket 02: the 聽寫 tab is the Variant-B tile dashboard ----
             self.dictation_page = _DictationDashboard(self)
@@ -1235,7 +1365,7 @@ if _HAS_GUI:
                 "dictation": [self.dictation_page],
                 "recording": [self.recording_page],
                 "model": [self.model_page, self.models_page],
-                "appearance": [self.general_page, self.appearance_page],
+                "appearance": [self.appearance_page],
             }
             self.tab_pages = {}
             for key, _label in _TAB_LABELS:
@@ -1276,6 +1406,9 @@ if _HAS_GUI:
             self._saved_state = self._snapshot()
             self.select_tab("dictation")
             self._apply_shell_style()
+            # The controls were seeded from cfg, so this is what is on screen.
+            self._live_appearance = (ui_theme(self.cfg),
+                                     ui_accent(self.cfg).upper())
             self._refresh_dirty()
 
         # ---- tab navigation ----
@@ -1357,7 +1490,21 @@ if _HAS_GUI:
         def _on_control_changed(self, *_args):
             if self._loading:
                 return
+            self._apply_live_appearance()
             self._refresh_dirty()
+
+        def _apply_live_appearance(self):
+            """Preview the appearance controls immediately (no save).
+
+            Only theme/accent are previewed. This deliberately does not touch
+            ``_saved_state`` or ``self.cfg``: the footer stays dirty and
+            closing without saving still leaves the old theme on disk.
+            """
+            theme = self.appearance_page.theme.currentText()
+            accent = self.appearance_page.accent_button.color.name().upper()
+            if self._live_appearance == (theme, accent):
+                return
+            self._apply_theme_policy(theme, accent)
 
         def is_dirty(self):
             return self._snapshot() != self._saved_state
@@ -1373,12 +1520,28 @@ if _HAS_GUI:
         def revert(self):
             """Discard unsaved edits: controls go back to the last saved state."""
             self._apply_snapshot(self._saved_state)
+            # Live preview may have re-themed the window; put the saved
+            # theme/accent back on qfluentwidgets and the shell as well.
+            self._apply_theme_policy(self._saved_state["theme"],
+                                     self._saved_state["accent"])
             self._refresh_dirty()
 
         # ---- shell chrome palette (token-driven; no raw hex here) ----
 
-        def _apply_shell_style(self):
-            p = _palette(isDarkTheme(), ui_accent(self.cfg))
+        def _apply_shell_style(self, theme=None, accent=None):
+            if theme is None:
+                theme = ui_theme(self.cfg)
+            if accent is None:
+                accent = ui_accent(self.cfg)
+            if theme == "light":
+                dark = False
+            elif theme == "dark":
+                dark = True
+            else:
+                # Theme.AUTO was just resolved by setTheme(); qfluentwidgets
+                # stores the OS choice in qconfig.theme.
+                dark = isDarkTheme()
+            p = _palette(dark, accent)
             self.setStyleSheet(
                 "QWidget#SettingsWindow {{ background: {canvas}; }}"
                 "QFrame#TopBar {{ background: {canvas}; }}"
@@ -1398,6 +1561,10 @@ if _HAS_GUI:
             # Custom-painted tile bits (level bars, switch colours) follow.
             for tile in self.findChildren(_Tile):
                 tile.apply_tokens(p)
+            # A fresh stylesheet on the window re-polishes the whole subtree;
+            # make sure the custom-painted pickers redraw too.
+            for picker in self.findChildren(_AccentPicker):
+                picker.update()
 
         # ---- close confirmation ----
 
