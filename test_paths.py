@@ -17,6 +17,7 @@ class PathResolutionTest(unittest.TestCase):
         self.assertEqual(p.wav_scratch, os.path.join(fake, "_tmp.wav"))
         self.assertEqual(p.log_path, os.path.join(fake, "app.log"))
         self.assertEqual(p.build_stamp_file, os.path.join(fake, "build.json"))
+        self.assertEqual(p.app_icon_file, os.path.join(fake, "assets", "whispertrad.ico"))
         self.assertEqual(p.models_dir, os.path.join(fake, ".models"))
         self.assertEqual(p.user_models_dir, os.path.join(fake, ".models"))
 

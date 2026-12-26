@@ -17,6 +17,7 @@ import ctypes.wintypes as wt
 import collections
 
 APP_TITLE = "WhisperTrad"
+APP_USER_MODEL_ID = "WhisperTrad.App"
 
 # ---------------- Win32 constants ----------------
 WH_KEYBOARD_LL = 13
@@ -182,6 +183,8 @@ _cfg_store = None   # the ConfigStore (settings snapshot), wired once in main()
 
 _balloon_available = False
 _tray_icon = None
+_tray_icons = {}
+_tray_state = None
 _main_thread_id = None
 _hook_cb_ref = None
 _transcriber = None
@@ -215,14 +218,43 @@ _bubble_position = _bubble_mod.bubble_position
 # Bubble class and rasterizer extracted into bubble.py
 
 
+_TRAY_ACTIVE_MODES = ("recording", "processing", "locked", "error")
+
+
+def _resting_tray_state():
+    if _controller is not None and _controller.paused:
+        return "paused"
+    return "idle"
+
+
+def _update_tray_icon(state):
+    """Switch the live tray icon image to reflect app state (best-effort)."""
+    global _tray_state
+    if _tray_icon is None or state == _tray_state:
+        return
+    img = _tray_icons.get(state)
+    if img is None:
+        return
+    try:
+        _tray_icon.icon = img
+        _tray_state = state
+    except Exception:
+        pass
+
+
 def bubble_mode(mode, text="", hold_s=0):
     if _bubble is not None:
         _bubble.set_mode(mode, text=text, hold_s=hold_s)
+    if mode in _TRAY_ACTIVE_MODES:
+        _update_tray_icon(mode)
+    else:
+        _update_tray_icon(_resting_tray_state())
 
 
 def bubble_hide():
     if _bubble is not None:
         _bubble.hide()
+    _update_tray_icon(_resting_tray_state())
 
 
 def notify(msg, accent=False, hold_s=2.5):
@@ -438,31 +470,45 @@ def _start_tray():
     so the missing-dependency case is logged loudly instead of silently
     returning.
     """
-    global _tray_icon
+    global _tray_icon, _tray_icons, _tray_state
     try:
         import pystray
-        from PIL import Image, ImageDraw
+        from PIL import Image, ImageDraw  # noqa: F401
     except Exception as e:
         log("tray init failed: pystray/PIL unavailable %r "
             "-- no tray icon, Settings unreachable" % (e,))
         return
     try:
-        img = Image.new("RGB", (64, 64), (34, 210, 255))
-        d = ImageDraw.Draw(img)
-        d.ellipse((16, 16, 48, 48), fill=(255, 255, 255))
+        import app_icon
+        light_bar = app_icon.is_light_taskbar()
+        _tray_icons = {
+            st: app_icon.render_tray_icon(
+                st, size=64, light_taskbar=light_bar)
+            for st in ("idle", "recording", "processing",
+                       "locked", "error", "paused")
+        }
+        initial_state = _resting_tray_state()
+        _tray_state = initial_state
+
+        def _toggle_pause(icon, item):
+            if _controller is not None:
+                _controller.toggle_pause()
+            _update_tray_icon(_resting_tray_state())
+            icon.update_menu()
+
         menu = pystray.Menu(
             pystray.MenuItem("設定", lambda: open_settings_gui()),
             pystray.MenuItem(
                 lambda item: "恢復錄音" if _controller is not None and _controller.paused else "暫停錄音",
-                lambda icon, item: (_controller.toggle_pause() if _controller is not None else None,
-                                    icon.update_menu()),
+                _toggle_pause,
                 checked=lambda item: _controller is not None and _controller.paused,
             ),
             pystray.MenuItem("開啟 Debug Log", lambda: open_log_viewer()),
             pystray.MenuItem("咪高峰診斷", lambda: diagnose_mic()),
             pystray.MenuItem("退出", lambda: quit_app()),
         )
-        icon = pystray.Icon("WhisperTrad", img, "WhisperTrad · "
+        icon = pystray.Icon("WhisperTrad", _tray_icons[initial_state],
+                            "WhisperTrad · "
                             + model_resolution.backend_label(current_settings()), menu)
         threading.Thread(target=icon.run, daemon=True).start()
         _tray_icon = icon
@@ -508,6 +554,15 @@ def _set_dpi_aware():
     _bubble_mod.set_dpi_aware()
 
 
+def _set_app_user_model_id():
+    """Bind the process to WhisperTrad's AppUserModelID for taskbar icons."""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            APP_USER_MODEL_ID)
+    except Exception:
+        pass
+
+
 def main():
     global _balloon_available, _tray_icon
     global _transcriber, _session, _bubble, _main_thread_id
@@ -525,6 +580,7 @@ def main():
     install_excepthooks(log)
 
     _set_dpi_aware()
+    _set_app_user_model_id()
 
     # Single-instance guard, first thing: before the settings store opens and
     # before any transcriber or warmup work, so a duplicate launch can never

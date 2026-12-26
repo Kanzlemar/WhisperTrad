@@ -42,6 +42,7 @@ def resolve_paths(root_dir=None, frozen=None):
         wav_scratch=os.path.join(user_root, "_tmp.wav"),
         log_path=os.path.join(user_root, "app.log"),
         build_stamp_file=os.path.join(user_root, "build.json"),
+        app_icon_file=os.path.join(root_dir, "assets", "whispertrad.ico"),
         models_dir=os.path.join(root_dir, "model" if is_frozen else ".models"),
         user_models_dir=os.path.join(user_root,
                                      "models" if is_frozen else ".models"),
@@ -71,6 +72,11 @@ def build_stamp_file():
     says it's a dev run).
     """
     return resolve_paths().build_stamp_file
+
+
+def app_icon_file():
+    """The bundled multi-size Windows ``.ico`` at the immutable bundle root."""
+    return resolve_paths().app_icon_file
 
 
 def models_dir():

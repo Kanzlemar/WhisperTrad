@@ -30,9 +30,12 @@ transformers_datas, transformers_bins, transformers_hidden = collect_all("transf
 tok_datas, tok_bins, tok_hidden = collect_all("tokenizers")
 safe_datas, safe_bins, safe_hidden = collect_all("safetensors")
 
+icon_path = os.path.join(project_root, "assets", "whispertrad.ico")
+
 datas = (nvidia_datas + cudnn_datas + nvrtc_datas
          + torch_datas + torchaudio_datas + funasr_datas + fw_datas
-         + transformers_datas + tok_datas + safe_datas)
+         + transformers_datas + tok_datas + safe_datas
+         + [(icon_path, "assets")])
 binaries = (nvidia_bins + cudnn_bins + nvrtc_bins
             + torch_bins + torchaudio_bins + funasr_bins
             + transformers_bins + tok_bins + safe_bins)
@@ -64,6 +67,7 @@ exe = EXE(
     upx=False,
     console=False,
     disable_windowed_traceback=False,
+    icon=icon_path,
 )
 coll = COLLECT(
     exe,

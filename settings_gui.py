@@ -16,6 +16,7 @@ import hotkey_chord
 import model_hub
 import model_manager as mm
 import model_resolution as mr
+import paths
 
 from settings import (
     BRAND_ACCENT,
@@ -209,6 +210,22 @@ if _HAS_GUI:
         setTheme,
         setThemeColor,
     )
+
+    def _app_window_icon():
+        """Load the bundled Concept C ``.ico`` for Qt windows (or empty)."""
+        path = paths.app_icon_file()
+        if os.path.isfile(path):
+            return QtGui.QIcon(path)
+        return QtGui.QIcon()
+
+    def _set_app_user_model_id():
+        """Bind standalone GUI launches to WhisperTrad's taskbar identity."""
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "WhisperTrad.App")
+        except Exception:
+            pass
 
     def _theme_dark_flag(theme):
         """True/False for an explicit ui.theme, None when it follows the OS."""
@@ -1710,6 +1727,7 @@ if _HAS_GUI:
             self.cfg = adopted
             self._apply_theme_policy()
             self.setWindowTitle("WhisperTrad 設定")
+            self.setWindowIcon(_app_window_icon())
             self.setMinimumSize(940, 640)
             self.resize(1000, 700)
             self._loading = False
@@ -2717,6 +2735,7 @@ if _HAS_GUI:
         def __init__(self, log_path, parent=None):
             super().__init__(parent)
             self.setWindowTitle("WhisperTrad Debug Log")
+            self.setWindowIcon(_app_window_icon())
             self.resize(760, 480)
             self._tailer = LogTailer(log_path)
             self._follow = True
@@ -2834,6 +2853,7 @@ def serve(req_queue, ready):
         return
     from PySide6 import QtCore, QtWidgets
     app = QtWidgets.QApplication(sys.argv)
+    app.setWindowIcon(_app_window_icon())
     app.setQuitOnLastWindowClosed(False)
     poll = QtCore.QTimer()
     poll.timeout.connect(lambda: _drain_reqs(req_queue))
@@ -2873,7 +2893,9 @@ def main(argv=None, cfg_path=None):
               "pip install PySide6-Fluent-Widgets")
         return 1
     from PySide6 import QtWidgets
+    _set_app_user_model_id()
     app = QtWidgets.QApplication(sys.argv if argv is None else argv)
+    app.setWindowIcon(_app_window_icon())
     cfg_path = cfg_path or (sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PATH)
     win = SettingsWindow(cfg_path)
     win.show()

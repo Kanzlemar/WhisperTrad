@@ -23,11 +23,13 @@ import sys
 
 DATA_FILES = {
     "faster_whisper/assets/silero_vad_v6.onnx": "faster-whisper VAD",
+    "assets/whispertrad.ico": "app icon",
 }
 
 # Modules the frozen app imports at runtime. These live inside PYZ.pyz
 # (embedded in WhisperTrad.exe), so they cannot be checked as files.
 PYZ_MODULES = (
+    "app_icon",         # renders tray state icons; regenerates whispertrad.ico
     "faster_whisper",
     "pystray",          # tray icon; its Settings menu is the only settings entry
     "pystray._win32",
@@ -68,12 +70,13 @@ def main():
         if os.path.getsize(path) == 0:
             failures.append("EMPTY %s (%s): %s" % (rel, label, path))
             continue
-        try:
-            import onnxruntime as ort
-            ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-        except Exception as e:
-            failures.append("UNLOADABLE %s (%s): %r" % (rel, label, e))
-            continue
+        if rel.endswith(".onnx"):
+            try:
+                import onnxruntime as ort
+                ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            except Exception as e:
+                failures.append("UNLOADABLE %s (%s): %r" % (rel, label, e))
+                continue
         print("ok   %s" % rel)
 
     exe = os.path.join(bundle, "WhisperTrad.exe")
