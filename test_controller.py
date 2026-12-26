@@ -282,7 +282,7 @@ class GestureTimingTest(ControllerTestBase):
         # First tap discarded, new locked session started
         self.assertEqual(self.session.discards, 1)
         self.assertEqual(self.session.started, 2)
-        self.assertIn("locked", self.bubbles)
+        self.assertEqual(self.bubbles, ["locked"])
 
         # Releasing Tap 2 does not stop locked session
         self.controller.handle_event("up", VK_LWIN)
@@ -379,9 +379,24 @@ class LockedModeTimingTest(ControllerTestBase):
         summaries = [line for line in self.logged if line.startswith("T press")]
         self.assertEqual(len(summaries), 1)
 
-    def test_locked_dictation_shows_the_recording_bubble(self):
-        self._enter_locked()
-        self.assertIn("recording", self.bubbles)
+    def test_locked_dictation_keeps_locked_bubble_when_async_open_lands(self):
+        # Regression (b1b880c): with async start, enter_locked() paints
+        # "locked" (violet) first and the worker's _opened() callback lands
+        # ~20ms later. _opened() must not overwrite "locked" with "recording"
+        # (cyan) — it only closes the press timing record.
+        self.session._defer = True
+        self.controller.handle_event("down", VK_CONTROL)
+        self.controller.handle_event("down", VK_LWIN)      # tap 1 down
+        self.session.finish_opening()                      # tap 1 mic opens
+        self.clock.advance(0.1)
+        self.controller.handle_event("up", VK_LWIN)        # tap 1 up -> WAIT
+        self.clock.advance(0.15)
+        self.controller.handle_event("down", VK_LWIN)      # tap 2 -> LOCKED
+        self.assertEqual(self.bubbles, ["locked"])
+        self.session.finish_opening()                      # tap 2 mic opens
+        self.assertEqual(self.bubbles, ["locked"])
+        summaries = [line for line in self.logged if line.startswith("T press")]
+        self.assertEqual(len(summaries), 1)
 
 
 if __name__ == "__main__":

@@ -136,6 +136,7 @@ class DictationController:
             timing.mark("locked")
             if self._session.start_async(lambda: self._opened(press)):
                 self._bubble("locked")
+                timing.mark("bubble")
 
     def _opened(self, press=None):
         """The mic finished opening on the session's worker thread.
@@ -145,14 +146,13 @@ class DictationController:
 
         For a hold the visible outcome is still the 300 ms gate's call, not the
         open's: a press still inside the window must not flash a mic
-        (ADR-0007). A locked dictation never crosses that gate, so the landing
-        is its visible outcome — it shows the recording bubble and closes its
-        own press record (ticket 01: every dictation is measured).
+        (ADR-0007). For a locked dictation ``enter_locked`` already shows the
+        violet ``"locked"`` bubble, so the landing keeps it (instead of
+        overwriting it with ``"recording"``) and only closes its press record
+        (ticket 01: every dictation is measured).
         """
         timing.mark("open_done")
         if self._gesture_state == "LOCKED":
-            self._bubble("recording")
-            timing.mark("bubble")
             timing.finish(self._log, press)
             return
         if self._hold_passed and self._gesture_state == "PRESSING":
