@@ -211,12 +211,98 @@ if _HAS_GUI:
         setThemeColor,
     )
 
+    _NATIVE_WIN32_ICONS = {}
+
     def _app_window_icon():
         """Load the bundled Concept C ``.ico`` for Qt windows (or empty)."""
         path = paths.app_icon_file()
         if os.path.isfile(path):
             return QtGui.QIcon(path)
         return QtGui.QIcon()
+
+    def _load_native_win32_icons(path, dpi=96):
+        """Load and cache Win32 (big, small) HICON handles for ``path``."""
+        cached = _NATIVE_WIN32_ICONS.get((path, dpi))
+        if cached is not None:
+            return cached
+        import ctypes
+        import ctypes.wintypes as wt
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.LoadImageW.argtypes = [
+            wt.HINSTANCE, wt.LPCWSTR, wt.UINT,
+            ctypes.c_int, ctypes.c_int, wt.UINT,
+        ]
+        u32.LoadImageW.restype = wt.HANDLE
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        try:
+            u32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wt.UINT]
+            u32.GetSystemMetricsForDpi.restype = ctypes.c_int
+            cx_big = u32.GetSystemMetricsForDpi(11, dpi)   # SM_CXICON
+            cy_big = u32.GetSystemMetricsForDpi(12, dpi)   # SM_CYICON
+            cx_sm = u32.GetSystemMetricsForDpi(49, dpi)    # SM_CXSMICON
+            cy_sm = u32.GetSystemMetricsForDpi(50, dpi)    # SM_CYSMICON
+        except Exception:
+            cx_big = u32.GetSystemMetrics(11)
+            cy_big = u32.GetSystemMetrics(12)
+            cx_sm = u32.GetSystemMetrics(49)
+            cy_sm = u32.GetSystemMetrics(50)
+
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        hbig = u32.LoadImageW(None, path, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+        hsmall = u32.LoadImageW(None, path, IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE)
+        result = (hbig, hsmall)
+        if hbig or hsmall:
+            _NATIVE_WIN32_ICONS[(path, dpi)] = result
+        return result
+
+    def _apply_native_window_icon(widget):
+        """Override Qt's default ``IDI_APPLICATION`` Win32 class icon.
+
+        PyInstaller embeds the app ``.ico`` as integer resource ``1``, whereas
+        ``qwindows.dll`` only searches for string ``"IDI_ICON1"`` and falls
+        back to the generic window-box icon for ``GCLP_HICON``/``GCLP_HICONSM``.
+        Windows 11's taskbar reads those class icons, so ``setWindowIcon()``
+        alone updates the titlebar/preview header while leaving the taskbar
+        button stuck on the generic placeholder icon.
+        """
+        if sys.platform != "win32":
+            return
+        if QtGui.QGuiApplication.platformName() != "windows":
+            return
+        path = paths.app_icon_file()
+        if not os.path.isfile(path):
+            return
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            hwnd = int(widget.winId())
+            if not hwnd:
+                return
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            try:
+                u32.GetDpiForWindow.argtypes = [wt.HWND]
+                u32.GetDpiForWindow.restype = wt.UINT
+                dpi = int(u32.GetDpiForWindow(hwnd) or 96)
+            except Exception:
+                dpi = 96
+            hbig, hsmall = _load_native_win32_icons(path, dpi)
+            u32.SetClassLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            u32.SetClassLongPtrW.restype = ctypes.c_ssize_t
+            u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            u32.SendMessageW.restype = ctypes.c_ssize_t
+            WM_SETICON = 0x0080
+            if hbig:
+                u32.SetClassLongPtrW(hwnd, -14, hbig)      # GCLP_HICON
+                u32.SendMessageW(hwnd, WM_SETICON, 1, hbig)
+            if hsmall:
+                u32.SetClassLongPtrW(hwnd, -34, hsmall)    # GCLP_HICONSM
+                u32.SendMessageW(hwnd, WM_SETICON, 0, hsmall)
+        except Exception:
+            pass
 
     def _set_app_user_model_id():
         """Bind standalone GUI launches to WhisperTrad's taskbar identity."""
@@ -2080,6 +2166,12 @@ if _HAS_GUI:
             for picker in self.findChildren(_AccentPicker):
                 picker.update()
 
+        # ---- native Win32 taskbar icon ----
+
+        def showEvent(self, event):
+            _apply_native_window_icon(self)
+            super().showEvent(event)
+
         # ---- close confirmation ----
 
         def closeEvent(self, event):
@@ -2765,6 +2857,10 @@ if _HAS_GUI:
             self._timer.timeout.connect(self._refresh)
             self._timer.start(self.POLL_MS)
             self._refresh()
+
+        def showEvent(self, event):
+            _apply_native_window_icon(self)
+            super().showEvent(event)
 
         def _set_follow(self, checked):
             self._follow = checked
