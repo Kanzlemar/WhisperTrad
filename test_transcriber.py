@@ -411,5 +411,43 @@ class NvidiaBinDirsTest(unittest.TestCase):
         ])
 
 
+class ComputeTypeFallbackTest(unittest.TestCase):
+    def test_keeps_supported_cuda_compute_type(self):
+        from transcriber import resolve_compute_type
+        got = resolve_compute_type(
+            "cuda", "int8_float16",
+            supported_getter=lambda dev: {"int8_float16", "float16", "int8"})
+        self.assertEqual(got, "int8_float16")
+
+    def test_falls_back_when_cuda_rejects_int8_float16(self):
+        from transcriber import resolve_compute_type
+        logs = []
+        # Pascal-style set (no float16 / int8_float16)
+        got = resolve_compute_type(
+            "cuda", "int8_float16",
+            supported_getter=lambda dev: {"int8_float32", "int8", "float32"},
+            log=logs.append)
+        self.assertEqual(got, "int8_float32")
+        self.assertTrue(any("falling back" in m for m in logs))
+
+    def test_cpu_skips_cuda_query(self):
+        from transcriber import resolve_compute_type
+        called = []
+        got = resolve_compute_type(
+            "cpu", "int8", supported_getter=lambda dev: called.append(dev))
+        self.assertEqual(got, "int8")
+        self.assertEqual(called, [])
+
+    def test_query_error_keeps_requested_type(self):
+        from transcriber import resolve_compute_type
+
+        def boom(dev):
+            raise RuntimeError("no cuda")
+
+        self.assertEqual(
+            resolve_compute_type("cuda", "int8_float16", supported_getter=boom),
+            "int8_float16")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,36 @@ def _map_whisper_lang(cfg_lang):
     return cfg_lang
 
 
+_CUDA_COMPUTE_FALLBACKS = ("int8_float16", "float16", "int8_float32", "int8", "float32")
+
+
+def resolve_compute_type(device, requested, supported_getter=None, log=None):
+    """Validate ``requested`` against the runtime backend; fall back safely.
+
+    Older GPUs (e.g. Pascal GTX 10xx) lack fast native ``float16`` and reject
+    ``int8_float16``. Query ``ctranslate2.get_supported_compute_types`` so
+    switching to ``int8_float16`` never breaks older hardware.
+    """
+    if device != "cuda":
+        return requested
+    try:
+        if supported_getter is None:
+            import ctranslate2
+            supported_getter = ctranslate2.get_supported_compute_types
+        supported = set(supported_getter("cuda"))
+    except Exception:
+        return requested
+    if not supported or requested in supported:
+        return requested
+    for candidate in _CUDA_COMPUTE_FALLBACKS:
+        if candidate in supported:
+            if log is not None:
+                log("compute_type %r unsupported on %s; falling back to %r"
+                    % (requested, device, candidate))
+            return candidate
+    return requested
+
+
 def _strip_sense_tags(raw):
     """SenseVoice prepends <|lang|><|emotion|><|event|><|itn|> meta tags + a BOM."""
     if not raw:
@@ -145,7 +175,8 @@ class Transcriber:
             self._log("CT2 weights missing at %s, falling back to faster-whisper small — "
                       "run tools/convert_whisper_models.py %s to fix"
                       % (source, os.path.basename(source)))
-        return WhisperModel(model_src, device=device, compute_type=compute_type)
+        effective = resolve_compute_type(device, compute_type, log=self._log)
+        return WhisperModel(model_src, device=device, compute_type=effective)
 
     # ---- model pool ----
     def _get_whisper(self, source, device, compute_type):
