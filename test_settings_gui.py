@@ -427,7 +427,7 @@ class ModelTabTest(unittest.TestCase):
         self.assertEqual(page.selection_tile.caption_text(), "模型選擇")
         self.assertEqual(win.models_page.caption_text(), "模型庫")
         self.assertEqual(page.summary_tile.value_text(), "SenseVoiceSmall")
-        self.assertEqual(page.status_label.text(), "CUDA · float16 · 本機")
+        self.assertEqual(page.status_label.text(), "CUDA · auto · 本機")
         # the summary is derived from the real selected values, not a fixed label
         page.compute.setCurrentText("cpu")
         self.assertEqual(page.status_label.text(), "CPU · int8 · 本機")
@@ -437,7 +437,7 @@ class ModelTabTest(unittest.TestCase):
         self.assertEqual(page.summary_tile.value_text(),
                          "Whisper large-v2 (Cantonese)")
         win.revert_button.click()
-        self.assertEqual(page.status_label.text(), "CUDA · float16 · 本機")
+        self.assertEqual(page.status_label.text(), "CUDA · auto · 本機")
         self.assertEqual(page.summary_tile.value_text(), "SenseVoiceSmall")
 
     def test_model_choice_combos_keep_raw_values_and_round_trip(self):
@@ -1659,7 +1659,7 @@ class DictationDashboardTest(unittest.TestCase):
         self.addCleanup(win.deleteLater)
         tile = win.dictation_page.model_tile
         self.assertEqual(tile.value_text(), "SenseVoiceSmall")
-        self.assertEqual(tile.helper_text(), "CUDA · float16 · 本機")
+        self.assertEqual(tile.helper_text(), "CUDA · auto · 本機")
         win.model_page.compute.setCurrentText("cpu")
         self.assertEqual(tile.helper_text(), "CPU · int8 · 本機")
         self.assertNotIn("CUDA", tile.helper_text())

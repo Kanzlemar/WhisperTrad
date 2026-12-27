@@ -52,7 +52,7 @@ class SettingsDefaultsTest(unittest.TestCase):
         self.assertEqual(cfg["delivery_mode"], "paste")
         self.assertEqual(cfg["model"]["size"], "small")
         self.assertEqual(cfg["model"]["device"], "cuda")
-        self.assertEqual(cfg["model"]["compute_type"], "float16")
+        self.assertEqual(cfg["model"]["compute_type"], "auto")
         self.assertEqual(cfg["model"]["preset"], DEFAULT_PRESET)
 
     def test_default_preset_is_sensevoice(self):
@@ -285,7 +285,7 @@ class PresetMappingTest(unittest.TestCase):
         cfg["model"]["preset"] = "sensevoice"
         engine, source, device, compute_type = preset_params(cfg)
         self.assertEqual((engine, source), ("funasr", None))
-        self.assertEqual((device, compute_type), ("cuda", "float16"))
+        self.assertEqual((device, compute_type), ("cuda", "auto"))
 
     def test_whisper_hf_preset_params(self):
         """HF-backed whisper presets carry the size string as their source."""
@@ -293,7 +293,7 @@ class PresetMappingTest(unittest.TestCase):
         cfg["model"]["preset"] = "whisper-turbo"
         engine, source, device, compute_type = preset_params(cfg)
         self.assertEqual((engine, source), ("whisper", "large-v3-turbo"))
-        self.assertEqual((device, compute_type), ("cuda", "float16"))
+        self.assertEqual((device, compute_type), ("cuda", "auto"))
 
     def test_ct2_presets_resolve_to_local_models_dir(self):
         """Cantonese presets must point into the repo-local .models dir."""
@@ -354,7 +354,7 @@ class PresetMappingTest(unittest.TestCase):
         cfg["model"]["preset"] = "auto"
         engine, source, device, compute_type = preset_params(cfg)
         self.assertEqual((engine, source), ("auto", None))
-        self.assertEqual((device, compute_type), ("cuda", "float16"))
+        self.assertEqual((device, compute_type), ("cuda", "auto"))
 
     def test_round_trip_preserves_preset(self):
         """Saving a chosen preset then reloading must keep it."""
@@ -407,7 +407,7 @@ class RoutingHelpersTest(unittest.TestCase):
         cfg = copy.deepcopy(DEFAULTS)
         cfg["model"]["size"] = "medium"
         cfg["model"]["device"] = "cuda"
-        self.assertEqual(model_params(cfg), ("medium", "cuda", "float16"))
+        self.assertEqual(model_params(cfg), ("medium", "cuda", "auto"))
 
     def test_model_params_cpu_derives_int8(self):
         """CPU must derive an int8 compute type, never float16."""
@@ -498,13 +498,13 @@ class BackendLabelTest(unittest.TestCase):
     def test_funasr_label(self):
         cfg = copy.deepcopy(DEFAULTS)
         cfg["model"]["preset"] = "sensevoice"
-        self.assertEqual(backend_label(cfg), "SenseVoiceSmall (cuda float16)")
+        self.assertEqual(backend_label(cfg), "SenseVoiceSmall (cuda auto)")
 
     def test_whisper_hf_label(self):
         cfg = copy.deepcopy(DEFAULTS)
         cfg["model"]["preset"] = "whisper-turbo"
         self.assertEqual(backend_label(cfg),
-                         "Whisper large-v3-turbo (cuda float16)")
+                         "Whisper large-v3-turbo (cuda auto)")
 
     def test_whisper_local_label_marks_local(self):
         cfg = copy.deepcopy(DEFAULTS)
@@ -562,7 +562,7 @@ class InstalledRegistryTest(unittest.TestCase):
         cfg["model"]["preset"] = "installed:custom-ja"
         engine, source, device, compute_type = preset_params(cfg)
         self.assertEqual((engine, source), ("whisper", "C:\\models\\custom-ja"))
-        self.assertEqual((device, compute_type), ("cuda", "float16"))
+        self.assertEqual((device, compute_type), ("cuda", "auto"))
 
     def test_preset_options_include_non_builtin_installed(self):
         """The GUI dropdown list = bundled options + installed (non-builtin)."""

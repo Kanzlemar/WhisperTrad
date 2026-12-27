@@ -31,7 +31,7 @@ SETTINGS = {
     "language": "auto",
     "convert_to_traditional": True,
     "model": {"preset": "sensevoice", "backend": "funasr",
-              "size": "small", "device": "cuda", "compute_type": "float16"},
+              "size": "small", "device": "cuda", "compute_type": "auto"},
 }
 
 

@@ -36,7 +36,7 @@ DEFAULTS = {
         "backend": "funasr",     # derived from preset; kept for legacy/auto
         "size": "small",         # tiny | base | small | medium (legacy whisper size)
         "device": "cuda",        # cuda | cpu
-        "compute_type": "float16",
+        "compute_type": "auto",  # auto -> int8_float16 if GPU supports it, else fallback
         "installed": [],         # 已安裝模型 registry (see INSTALLED_PREFIX)
         "initial_prompt": "",    # optional Whisper prompt (e.g. mixed yue+en terms)
         "hotwords": "",          # optional faster-whisper hotword hints

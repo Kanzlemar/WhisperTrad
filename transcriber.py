@@ -53,28 +53,34 @@ _CUDA_COMPUTE_FALLBACKS = ("int8_float16", "float16", "int8_float32", "int8", "f
 def resolve_compute_type(device, requested, supported_getter=None, log=None):
     """Validate ``requested`` against the runtime backend; fall back safely.
 
-    Older GPUs (e.g. Pascal GTX 10xx) lack fast native ``float16`` and reject
-    ``int8_float16``. Query ``ctranslate2.get_supported_compute_types`` so
-    switching to ``int8_float16`` never breaks older hardware.
+    When ``requested`` is ``"auto"`` (or empty), picks the most memory- and
+    speed-efficient CUDA type supported on the current GPU (preferring
+    ``int8_float16``). Older GPUs (e.g. Pascal GTX 10xx) lack fast native
+    ``float16`` and reject ``int8_float16``, so querying
+    ``ctranslate2.get_supported_compute_types`` keeps startup safe everywhere.
     """
+    is_auto = not requested or requested == "auto"
     if device != "cuda":
-        return requested
+        return "int8" if is_auto else requested
     try:
         if supported_getter is None:
             import ctranslate2
             supported_getter = ctranslate2.get_supported_compute_types
         supported = set(supported_getter("cuda"))
     except Exception:
-        return requested
-    if not supported or requested in supported:
+        return "float16" if is_auto else requested
+    if not is_auto and (not supported or requested in supported):
         return requested
     for candidate in _CUDA_COMPUTE_FALLBACKS:
         if candidate in supported:
             if log is not None:
-                log("compute_type %r unsupported on %s; falling back to %r"
-                    % (requested, device, candidate))
+                if is_auto:
+                    log("compute_type auto -> %r on %s" % (candidate, device))
+                else:
+                    log("compute_type %r unsupported on %s; falling back to %r"
+                        % (requested, device, candidate))
             return candidate
-    return requested
+    return "float16" if is_auto else requested
 
 
 def _strip_sense_tags(raw):

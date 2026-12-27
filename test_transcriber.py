@@ -82,7 +82,7 @@ class WhisperEngineTest(unittest.TestCase):
         self.assertEqual(t.language, "en")
         self.assertEqual(t.backend_label, "Whisper small")
         self.assertEqual(t.backend_key, "whisper")
-        self.assertEqual(loaded, [("small", "cuda", "float16")])
+        self.assertEqual(loaded, [("small", "cuda", "auto")])
 
     def test_whisper_turbo_label_carries_size(self):
         tr, _, _ = make_transcriber()
@@ -148,7 +148,7 @@ class WhisperEngineTest(unittest.TestCase):
         tr, loaded, _ = make_transcriber()
         tr.transcribe("a.wav", make_cfg("whisper-small"))
         tr.transcribe("b.wav", make_cfg("whisper-small"))
-        self.assertEqual(loaded, [("small", "cuda", "float16")])
+        self.assertEqual(loaded, [("small", "cuda", "auto")])
 
 
 class SenseVoiceEngineTest(unittest.TestCase):
@@ -214,7 +214,7 @@ class AutoRoutingTest(unittest.TestCase):
         self.assertEqual(t.text, "good morning")
         self.assertEqual(t.backend_label, "Whisper small (Cantonese)")
         self.assertEqual(loaded,
-                         [(mr.engine_fallback_source(), "cuda", "float16")])
+                         [(mr.engine_fallback_source(), "cuda", "auto")])
 
     def test_auto_non_english_stays_on_sensevoice(self):
         sense = FakeSense("<|yue|>佢好")
@@ -236,7 +236,7 @@ class FallbackTest(unittest.TestCase):
         t = tr.transcribe("x.wav", make_cfg("sensevoice"))
         self.assertEqual(t.text, "fallback")
         self.assertEqual(t.backend_label, "Whisper small (Cantonese)")
-        self.assertEqual(loaded, [(self._bundled_src(), "cuda", "float16")])
+        self.assertEqual(loaded, [(self._bundled_src(), "cuda", "auto")])
 
     def test_auto_failure_falls_back_to_bundled_whisper(self):
         sense = FakeSense(OSError("boom"))
@@ -244,7 +244,7 @@ class FallbackTest(unittest.TestCase):
         tr, loaded, _ = make_transcriber(sense=sense, whisper=whisper)
         t = tr.transcribe("x.wav", make_cfg("auto"))
         self.assertEqual(t.text, "fallback")
-        self.assertEqual(loaded, [(self._bundled_src(), "cuda", "float16")])
+        self.assertEqual(loaded, [(self._bundled_src(), "cuda", "auto")])
 
     def test_missing_whisper_dir_routes_to_sensevoice(self):
         """A whisper source whose local dir is gone (deleted out-of-band)
@@ -273,14 +273,14 @@ class WarmupTest(unittest.TestCase):
     def test_warmup_whisper_loads_the_preset_source(self):
         tr, loaded, _ = make_transcriber()
         tr.warmup(make_cfg("whisper-turbo"))
-        self.assertEqual(loaded, [("large-v3-turbo", "cuda", "float16")])
+        self.assertEqual(loaded, [("large-v3-turbo", "cuda", "auto")])
 
     def test_warmup_auto_loads_both(self):
         sense = FakeSense("")
         tr, loaded, _ = make_transcriber(sense=sense)
         tr.warmup(make_cfg("auto"))
         self.assertEqual(
-            loaded, [(mr.engine_fallback_source(), "cuda", "float16")])
+            loaded, [(mr.engine_fallback_source(), "cuda", "auto")])
 
 
 class WarmupDictationRaceTest(unittest.TestCase):
@@ -329,7 +329,7 @@ class WarmupDictationRaceTest(unittest.TestCase):
         dictate.join(10)
 
         self.assertEqual(errors, [])
-        self.assertEqual(calls, [("small", "cuda", "float16")])
+        self.assertEqual(calls, [("small", "cuda", "auto")])
 
     def test_warming_up_flag_tracks_warmup_lifecycle(self):
         import threading
@@ -453,6 +453,44 @@ class ComputeTypeFallbackTest(unittest.TestCase):
         self.assertEqual(
             resolve_compute_type("cuda", "int8_float16", supported_getter=boom),
             "int8_float16")
+
+    def test_auto_prefers_int8_float16_on_cuda(self):
+        from transcriber import resolve_compute_type
+        logs = []
+        got = resolve_compute_type(
+            "cuda", "auto",
+            supported_getter=lambda dev: {"float16", "int8_float16", "int8"},
+            log=logs.append)
+        self.assertEqual(got, "int8_float16")
+        self.assertTrue(any("auto -> 'int8_float16'" in m for m in logs))
+
+    def test_auto_falls_back_on_pascal_cuda(self):
+        from transcriber import resolve_compute_type
+        got = resolve_compute_type(
+            "cuda", "auto",
+            supported_getter=lambda dev: {"int8_float32", "int8", "float32"})
+        self.assertEqual(got, "int8_float32")
+
+    def test_auto_cuda_query_error_or_empty_falls_back_to_float16(self):
+        from transcriber import resolve_compute_type
+
+        def boom(dev):
+            raise RuntimeError("no cuda")
+
+        self.assertEqual(
+            resolve_compute_type("cuda", "auto", supported_getter=boom),
+            "float16")
+        self.assertEqual(
+            resolve_compute_type("cuda", "auto", supported_getter=lambda dev: set()),
+            "float16")
+
+    def test_auto_on_cpu_returns_int8(self):
+        from transcriber import resolve_compute_type
+        called = []
+        self.assertEqual(
+            resolve_compute_type("cpu", "auto", supported_getter=lambda dev: called.append(dev)),
+            "int8")
+        self.assertEqual(called, [])
 
 
 if __name__ == "__main__":

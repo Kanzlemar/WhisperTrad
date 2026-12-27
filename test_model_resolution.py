@@ -153,19 +153,19 @@ class LabelOwnerTest(unittest.TestCase):
 class BackendLabelTest(unittest.TestCase):
     def test_sensevoice_label(self):
         self.assertEqual(mr.backend_label(_cfg("sensevoice")),
-                         "SenseVoiceSmall (cuda float16)")
+                         "SenseVoiceSmall (cuda auto)")
 
     def test_local_whisper_marks_local(self):
         self.assertEqual(mr.backend_label(_cfg("whisper-large-v2-cantonese")),
-                         "Whisper large-v2 (Cantonese) (cuda float16 · local)")
+                         "Whisper large-v2 (Cantonese) (cuda auto · local)")
 
     def test_hf_whisper_has_no_local_marker(self):
         self.assertEqual(mr.backend_label(_cfg("whisper-turbo")),
-                         "Whisper large-v3-turbo (cuda float16)")
+                         "Whisper large-v3-turbo (cuda auto)")
 
     def test_auto_label(self):
         self.assertEqual(mr.backend_label(_cfg("auto")),
-                         "Auto · SenseVoiceSmall + faster-whisper (cuda float16)")
+                         "Auto · SenseVoiceSmall + faster-whisper (cuda auto)")
 
     def test_cpu_derives_int8(self):
         cfg = _cfg("whisper-small-cantonese", device="cpu")
