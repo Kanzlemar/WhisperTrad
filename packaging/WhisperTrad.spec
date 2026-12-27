@@ -55,6 +55,25 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# Strip build-time artifacts that are never loaded at runtime (~802 MB across
+# torch/lib/dnnl.lib, headers, PDBs, and torch/testing), keeping every DLL/PYD
+# and runtime asset intact.
+_DROP_SUFFIXES = (".lib", ".h", ".hpp", ".pdb")
+_DROP_PREFIXES = ("torch/include/", "torch/testing/")
+
+
+def _keep_bundle_entry(entry):
+    dest = entry[0].replace("\\", "/").lower()
+    if dest.endswith(_DROP_SUFFIXES):
+        return False
+    if dest.startswith(_DROP_PREFIXES):
+        return False
+    return True
+
+
+a.binaries = [e for e in a.binaries if _keep_bundle_entry(e)]
+a.datas = [e for e in a.datas if _keep_bundle_entry(e)]
+
 exe = EXE(
     pyz,
     a.scripts,
