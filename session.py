@@ -50,6 +50,11 @@ class Session:
         # stream a newer press just opened.
         self._opening_in_flight = False
 
+    @property
+    def warming_up(self):
+        """True while the transcriber is still preloading its model."""
+        return bool(getattr(self._transcriber, "warming_up", False))
+
     @staticmethod
     def _default_background(fn):
         t = threading.Thread(target=fn, daemon=True)

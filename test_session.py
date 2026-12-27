@@ -437,6 +437,14 @@ class BusyGuardTest(unittest.TestCase):
         self.assertFalse(r.session.busy)
         self.assertEqual(r.deliver.calls, [("hello", "paste")])
 
+    def test_warming_up_reflects_transcriber_state(self):
+        r = Rig()
+        self.assertFalse(r.session.warming_up)
+        r.transcriber.warming_up = True
+        self.assertTrue(r.session.warming_up)
+        r.transcriber.warming_up = False
+        self.assertFalse(r.session.warming_up)
+
 
 class InMemoryAudioFlowTest(unittest.TestCase):
     def test_in_memory_audio_bypasses_save_wav_and_passes_array_to_transcriber(self):

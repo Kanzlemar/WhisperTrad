@@ -102,6 +102,8 @@ class Transcriber:
         # hit the same pool mid-load; the lock makes one load win and the
         # other caller share it (double-checked below).
         self._pool_lock = threading.Lock()
+        self._warming_lock = threading.Lock()
+        self._warming_count = 0
         self._whisper_loader = whisper_loader or self._default_whisper_loader
         self._sensevoice_loader = sensevoice_loader or self._default_sensevoice_loader
 
@@ -268,22 +270,34 @@ class Transcriber:
                       + str(e))
             return self._transcribe_funasr(audio, cfg)
 
+    @property
+    def warming_up(self):
+        """True while ``warmup()`` is actively preloading a model."""
+        with self._warming_lock:
+            return self._warming_count > 0
+
     def warmup(self, cfg):
         """Preload the active preset's model(s) so the first dictation skips
         the cold-load cost. Runs synchronously; callers decide the thread."""
-        engine, source, device, compute_type = self._resolver.preset_params(cfg)
-        if engine == "funasr":
-            self._log("warmup: loading SenseVoice ...")
-            self._get_sensevoice()
-            self._log("warmup: SenseVoice ready")
-        elif engine == "auto":
-            self._log("warmup: loading SenseVoice + whisper ...")
-            self._get_sensevoice()
-            self._get_whisper(self._resolver.engine_fallback_source(),
-                              device, compute_type)
-            self._log("warmup: SenseVoice + whisper ready")
-        else:
-            label = self._resolver.preset_label(cfg["model"]["preset"])
-            self._log("warmup: loading %s ..." % label)
-            self._get_whisper(source, device, compute_type)
-            self._log("warmup: %s ready" % label)
+        with self._warming_lock:
+            self._warming_count += 1
+        try:
+            engine, source, device, compute_type = self._resolver.preset_params(cfg)
+            if engine == "funasr":
+                self._log("warmup: loading SenseVoice ...")
+                self._get_sensevoice()
+                self._log("warmup: SenseVoice ready")
+            elif engine == "auto":
+                self._log("warmup: loading SenseVoice + whisper ...")
+                self._get_sensevoice()
+                self._get_whisper(self._resolver.engine_fallback_source(),
+                                  device, compute_type)
+                self._log("warmup: SenseVoice + whisper ready")
+            else:
+                label = self._resolver.preset_label(cfg["model"]["preset"])
+                self._log("warmup: loading %s ..." % label)
+                self._get_whisper(source, device, compute_type)
+                self._log("warmup: %s ready" % label)
+        finally:
+            with self._warming_lock:
+                self._warming_count -= 1

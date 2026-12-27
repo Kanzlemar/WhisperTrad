@@ -19,6 +19,7 @@ import timing
 HOLD_THRESHOLD_S = 0.3          # a press held >= this is a hold-to-talk
 DOUBLE_CLICK_WINDOW_S = 0.45    # two taps closer than this are a double-tap
 BUSY_NOTIFY = "Still processing, please wait..."
+WARMING_UP_NOTIFY = "模型仲載入緊，請等一等…"
 OPENING_NOTIFY = "咪高峰仲開緊，請等一等"
 
 
@@ -104,6 +105,10 @@ class DictationController:
         if kind == "down":
             if not hotkey_chord.match(hk, self._hotkey_state, vk):
                 return False
+
+            if self._session is not None and getattr(self._session, "warming_up", False):
+                self._notify(WARMING_UP_NOTIFY)
+                return True
 
             if self._session is not None and getattr(self._session, "busy", False):
                 self._notify(BUSY_NOTIFY)

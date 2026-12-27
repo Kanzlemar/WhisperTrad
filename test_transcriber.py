@@ -328,6 +328,30 @@ class WarmupDictationRaceTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(calls, [("small", "cuda", "float16")])
 
+    def test_warming_up_flag_tracks_warmup_lifecycle(self):
+        import threading
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_loader(source, device, compute_type):
+            entered.set()
+            release.wait(5)
+            return FakeWhisper()
+
+        tr = Transcriber(mr, whisper_loader=slow_loader,
+                         sensevoice_loader=lambda: FakeSense(""))
+        self.assertFalse(tr.warming_up)
+        t = threading.Thread(
+            target=lambda: tr.warmup(make_cfg("whisper-small")))
+        t.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(tr.warming_up)
+        finally:
+            release.set()
+            t.join(5)
+        self.assertFalse(tr.warming_up)
+
 
 class NvidiaBinDirsTest(unittest.TestCase):
     def test_dev_points_at_site_packages_nvidia(self):

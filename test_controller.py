@@ -14,6 +14,7 @@ from controller import (
     DOUBLE_CLICK_WINDOW_S,
     HOLD_THRESHOLD_S,
     OPENING_NOTIFY,
+    WARMING_UP_NOTIFY,
     DictationController,
 )
 
@@ -212,6 +213,20 @@ class BusyAndPauseGuardTest(ControllerTestBase):
         self.assertTrue(self.controller.handle_event("down", VK_LWIN))
         self.assertEqual(self.session.started, 0)
         self.assertEqual(self.notified, [BUSY_NOTIFY])
+
+    def test_warming_up_swallows_down_and_reports_loading(self):
+        self.session.warming_up = True
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
+        self.assertEqual(self.session.started, 0)
+        self.assertEqual(self.notified, [WARMING_UP_NOTIFY])
+
+    def test_warming_up_message_wins_over_busy(self):
+        self.session.warming_up = True
+        self.session.busy = True
+        self.controller.handle_event("down", VK_CONTROL)
+        self.assertTrue(self.controller.handle_event("down", VK_LWIN))
+        self.assertEqual(self.notified, [WARMING_UP_NOTIFY])
 
     def test_paused_mutes_without_starting_or_notifying(self):
         self.controller.toggle_pause()
