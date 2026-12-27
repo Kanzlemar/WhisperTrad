@@ -29,12 +29,15 @@ class FakeWhisper:
         self.raise_once = raise_once
 
     def transcribe(self, path, vad_filter=True, language=None,
-                   initial_prompt=None, hotwords=None):
+                   initial_prompt=None, hotwords=None,
+                   beam_size=None, temperature=None):
         self.calls.append({
             "path": path,
             "language": language,
             "initial_prompt": initial_prompt,
             "hotwords": hotwords,
+            "beam_size": beam_size,
+            "temperature": temperature,
         })
         if self.raise_once is not None and len(self.calls) <= self.raise_once:
             raise IndexError("no language tokens")
@@ -382,6 +385,9 @@ class TranscribePreviewTest(unittest.TestCase):
         self.assertIsNotNone(t)
         self.assertEqual(t.text, "語音 model")
         self.assertEqual(len(whisper.calls), 2)
+        self.assertIsNone(whisper.calls[0]["beam_size"])
+        self.assertEqual(whisper.calls[1]["beam_size"], 1)
+        self.assertEqual(whisper.calls[1]["temperature"], 0.0)
 
 
 class NvidiaBinDirsTest(unittest.TestCase):

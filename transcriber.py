@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import threading
+import time
 
 import model_resolution as default_resolver
 
@@ -209,10 +210,17 @@ class Transcriber:
         return "Whisper " + str(source)
 
     # ---- engines ----
-    def _transcribe_whisper_unlocked(self, audio, cfg, source, model):
+    def _transcribe_whisper_unlocked(self, audio, cfg, source, model,
+                                     preview=False):
         _, _, device, compute_type = self._resolver.preset_params(cfg)
         model_key = (source, device, compute_type)
         kwargs = {"vad_filter": True}
+        if preview:
+            # Greedy single pass prevents partial mid-word previews from
+            # triggering faster-whisper's default 6-temperature x best_of=5
+            # fallback spiral while holding _infer_lock.
+            kwargs["beam_size"] = 1
+            kwargs["temperature"] = 0.0
         model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
         prompt = (model_cfg or {}).get("initial_prompt") or ""
         hotwords = (model_cfg or {}).get("hotwords") or ""
@@ -225,6 +233,7 @@ class Transcriber:
             lang = "zh"
         if lang is not None:
             kwargs["language"] = lang
+        t0 = time.perf_counter()
         try:
             segments, info = model.transcribe(audio, **kwargs)
         except IndexError:
@@ -238,6 +247,11 @@ class Transcriber:
             kwargs["language"] = "zh"
             segments, info = model.transcribe(audio, **kwargs)
         text = "".join(seg.text for seg in segments).strip()
+        infer_ms = (time.perf_counter() - t0) * 1000.0
+        if preview and infer_ms >= 1500.0:
+            self._log("preview slow infer=%.0fms len=%d" % (infer_ms, len(text)))
+        elif not preview:
+            self._log("whisper infer=%.0fms lang=%s" % (infer_ms, info.language))
         return Transcript(text, info.language, self._whisper_label(source),
                           backend_key="whisper", preset=self._whisper_label(source))
 
@@ -252,7 +266,11 @@ class Transcriber:
             # router fall back to bundled SenseVoice instead of dying.
             raise FileNotFoundError("whisper checkpoint missing at " + source)
         model = self._get_whisper(source, device, compute_type)
+        t_wait = time.perf_counter()
         with self._infer_lock:
+            wait_ms = (time.perf_counter() - t_wait) * 1000.0
+            if wait_ms >= 100.0:
+                self._log("whisper lock_wait=%.0fms" % wait_ms)
             return self._transcribe_whisper_unlocked(audio, cfg, source, model)
 
     def _transcribe_funasr_unlocked(self, audio, cfg, model):
@@ -296,7 +314,8 @@ class Transcriber:
             model = self._whisper_models.get((source, device, compute_type))
             if model is None:
                 return None
-            return self._transcribe_whisper_unlocked(audio, cfg, source, model)
+            return self._transcribe_whisper_unlocked(
+                audio, cfg, source, model, preview=True)
         except Exception:
             return None
         finally:
