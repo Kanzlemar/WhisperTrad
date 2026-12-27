@@ -127,8 +127,18 @@ class Delivery:
         return "paste"
 
     # ---- default adapters (real win32) ----
+    def _open_clipboard(self, retries=10, delay_s=0.01):
+        """Open the clipboard with brief retries for transient lock contention."""
+        for attempt in range(retries):
+            if USER32.OpenClipboard(None):
+                return True
+            if attempt + 1 < retries:
+                self._sleep(delay_s)
+        return False
+
     def _default_get_clipboard(self):
-        if not USER32.OpenClipboard(None):
+        if not self._open_clipboard():
+            self._log("clipboard get failed: OpenClipboard busy")
             return None
         try:
             hmem = USER32.GetClipboardData(CF_UNICODETEXT)
@@ -150,8 +160,10 @@ class Delivery:
         def worker():
             try:
                 self._sleep(self._restore_delay_s)
-                self._set_clipboard(text)
-                self._log("clipboard restored")
+                if self._set_clipboard(text):
+                    self._log("clipboard restored")
+                else:
+                    self._log("clipboard restore failed: clipboard busy")
             except Exception as e:
                 self._log("clipboard restore failed: " + repr(e))
 
@@ -159,7 +171,7 @@ class Delivery:
         t.start()
 
     def _default_clipboard(self, text):
-        if not USER32.OpenClipboard(None):
+        if not self._open_clipboard():
             return False
         try:
             USER32.EmptyClipboard()

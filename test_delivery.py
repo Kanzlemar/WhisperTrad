@@ -133,6 +133,28 @@ class PasteModeTest(unittest.TestCase):
         self.assertEqual(em.ctrl_v, 1)
         self.assertTrue(any("clipboard get failed" in msg for msg in em.logs))
 
+    def test_default_schedule_restore_logs_failure_when_set_fails(self):
+        import time
+        em = FakeEmitters()
+        em.clipboard_result = False
+        d = Delivery(set_clipboard=em.set_clipboard,
+                     sleep_fn=lambda _: None,
+                     restore_delay_s=0.0,
+                     log=em.log)
+        d._default_schedule_restore("prior")
+        deadline = time.time() + 2.0
+        while not em.logs and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(em.logs, ["clipboard restore failed: clipboard busy"])
+
+    def test_open_clipboard_retries_transient_failure(self):
+        from unittest import mock
+        d = Delivery(sleep_fn=lambda _: None)
+        with mock.patch("delivery.USER32.OpenClipboard",
+                        side_effect=[0, 0, 1]) as open_cb:
+            self.assertTrue(d._open_clipboard(retries=5, delay_s=0.0))
+        self.assertEqual(open_cb.call_count, 3)
+
 
 class TypeModeTest(unittest.TestCase):
     def test_type_mode_types_text_and_returns_type(self):
