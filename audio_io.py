@@ -360,13 +360,30 @@ class Recorder:
         self._chunks = []
         self._stream = None
         self._resampler = None
+        self._level = 0.0
         self._lock = threading.Lock()
         self._rate_cache = {}   # learn-once table for open_capture (ADR-0006)
+
+    @property
+    def level(self):
+        """Smoothed live mic RMS level in ``[0.0, 1.0]`` while recording."""
+        return self._level
+
+    def _update_level(self, chunk):
+        if chunk.size == 0:
+            return
+        rms = float(np.sqrt(np.mean(chunk * chunk)))
+        norm = min(1.0, rms * 6.0)
+        if norm > self._level:
+            self._level = self._level * 0.4 + norm * 0.6
+        else:
+            self._level = self._level * 0.78 + norm * 0.22
 
     def start(self, device=None, sample_rate=None):
         import sounddevice as sd
         ensure_com_initialized()   # a fresh worker thread has no apartment
         self._chunks = []
+        self._level = 0.0
         device = device if device is not None else self.device
         sample_rate = sample_rate if sample_rate is not None else self.sample_rate
         self.device = device
@@ -382,6 +399,7 @@ class Recorder:
                     chunk = self._resampler.process(chunk).astype(np.float32)
                 else:
                     chunk = chunk.copy()  # snapshot: sounddevice recycles the buffer
+                self._update_level(chunk)
                 self._chunks.append(chunk)
 
         def open(device_index, rate):
@@ -430,12 +448,25 @@ class Recorder:
     def stop(self):
         ensure_com_initialized()   # the stream may be torn down off its opener
         self._close_stream()
+        self._level = 0.0
         if self._resampler is not None:
             with self._lock:
                 tail = self._resampler.flush().astype(np.float32)
             if tail.size:
                 self._chunks.append(tail)
             self._resampler = None
+
+    def snapshot_audio(self, max_seconds=None):
+        """Non-destructive copy of audio captured so far (optional tail window)."""
+        with self._lock:
+            if not self._chunks:
+                return np.zeros(0, dtype=np.float32)
+            data = np.concatenate(self._chunks, axis=0).flatten().astype(np.float32)
+        if max_seconds is not None and max_seconds > 0 and self.sample_rate > 0:
+            limit = int(round(max_seconds * self.sample_rate))
+            if limit > 0 and data.size > limit:
+                data = data[-limit:]
+        return np.clip(data, -1.0, 1.0)
 
     def get_audio(self):
         """Return captured audio chunks as a 1D float32 numpy array, or empty array if none."""

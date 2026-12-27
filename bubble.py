@@ -125,7 +125,12 @@ def _segment_dist(px, py, ax, ay, bx, by):
 # reads, captured together under _anim_lock so a rendered frame can never mix
 # state from two mode transitions.
 _BubbleSnap = collections.namedtuple(
-    "_BubbleSnap", "mode text phase shake cnv_w cnv_h x y")
+    "_BubbleSnap", "mode text phase shake level elapsed preview cnv_w cnv_h x y")
+
+
+def _format_timer(elapsed_s):
+    secs = max(0, int(elapsed_s))
+    return "%02d:%02d" % (secs // 60, secs % 60)
 
 
 def bubble_position(w, h):
@@ -198,6 +203,11 @@ class Bubble:
         self.BODY = int(round(35 * self._scale))
         self.ICON = int(round(19 * self._scale))
         self.ICON_GAP = int(round(6 * self._scale))
+        self.METER_W = int(round(46 * self._scale))
+        self.METER_H = max(3, int(round(5 * self._scale)))
+        self.TIMER_W = int(round(42 * self._scale))
+        self.PREVIEW_GAP = int(round(6 * self._scale))
+        self.PREVIEW_MAX_W = int(round(440 * self._scale))
         self._hwnd = None
         self._shown = False
         self._hide_timer = None
@@ -207,6 +217,10 @@ class Bubble:
         self._anim_lock = threading.Lock()
         self._phase = 0.0
         self._shake = 0.0
+        self._level = 0.0
+        self._level_getter = None
+        self._rec_start = None
+        self._preview_text = ""
         self._mode = "text"
         self._text = ""
         self._cnv_w = 0
@@ -323,9 +337,56 @@ class Bubble:
         return min(1.0, max(0.0, 0.5 - d / aa))
 
     # ---- canvas size (body + shadow around it), per mode ----
-    def _canvas_size(self, mode, text):
-        if mode in ("recording", "processing", "error", "locked"):
+    def _meter_pill_size(self):
+        pw = (self.PAD_X + self.ICON + self.ICON_GAP + self.METER_W
+              + self.ICON_GAP + self.TIMER_W + self.PAD_X)
+        return pw, self.BODY
+
+    def _fit_preview_text(self, text):
+        if not text:
+            return ""
+        text = " ".join(text.split())
+        max_tw = max(40, self.PREVIEW_MAX_W - self.PAD_X * 2)
+        tw, _ = self._text_size(text)
+        if tw <= max_tw:
+            return text
+        # Keep the latest spoken tail visible inside the caption pill.
+        lo, hi = 1, len(text)
+        best = "…"
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = "…" + text[-mid:]
+            cw, _ = self._text_size(cand)
+            if cw <= max_tw:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def _pill_geometry(self, mode, cnv_w, cnv_h):
+        if mode in ("recording", "locked"):
+            pw, ph = self._meter_pill_size()
+            px0 = (cnv_w - pw) / 2.0
+            py0 = cnv_h - self.SHADOW - ph
+            return px0, py0, pw, ph
+        pw = cnv_w - self.SHADOW * 2
+        ph = cnv_h - self.SHADOW * 2
+        return float(self.SHADOW), float(self.SHADOW), float(pw), float(ph)
+
+    def _canvas_size(self, mode, text, preview=""):
+        if mode in ("processing", "error"):
             return self.BODY + self.SHADOW * 2, self.BODY + self.SHADOW * 2
+        if mode in ("recording", "locked"):
+            pw, ph = self._meter_pill_size()
+            if not preview:
+                return pw + self.SHADOW * 2, ph + self.SHADOW * 2
+            tw, th = self._text_size(preview)
+            cap_w = min(self.PREVIEW_MAX_W, tw + self.PAD_X * 2)
+            cap_h = max(self.BODY - int(round(6 * self._scale)),
+                        th + self.PAD_Y * 2)
+            return (max(pw, cap_w) + self.SHADOW * 2,
+                    cap_h + self.PREVIEW_GAP + ph + self.SHADOW * 2)
         # text or done: pill whose width grows with label text
         tw, th = self._text_size(text)
         h = max(self.BODY, th) + self.PAD_Y * 2 + self.SHADOW * 2
@@ -336,20 +397,20 @@ class Bubble:
         return w, h
 
     # ---- raster to premultiplied BGRA buffer ----
-    def _static(self, mode, cnv_w, cnv_h):
+    def _static(self, mode, cnv_w, cnv_h, has_preview=False):
         """Build the body + shadow + icon once per mode; cached.
 
         Pure in the canvas dimensions: the cache key includes ``cnv_w/cnv_h``
-        so the layer can never be reused for a different-size transition.
+        and ``has_preview`` so layers never bleed across transitions.
         """
-        key = (mode, cnv_w, cnv_h)
+        key = (mode, cnv_w, cnv_h, bool(has_preview))
         cached = self._cache.get(key)
         if cached is not None:
             return cached
         R = self.R
-        cxc, cyc = cnv_w / 2.0, cnv_h / 2.0
-        hw = (cnv_w - self.SHADOW * 2) / 2.0
-        hh = (cnv_h - self.SHADOW * 2) / 2.0
+        px0, py0, pw, ph = self._pill_geometry(mode, cnv_w, cnv_h)
+        cxc, cyc = px0 + pw / 2.0, py0 + ph / 2.0
+        hw, hh = pw / 2.0, ph / 2.0
 
         acol = self.CYAN
         body = self.IDLE_BODY
@@ -369,21 +430,53 @@ class Bubble:
         icon_ccx = cxc
         if mode == "done":
             icon_ccx = self.SHADOW + self.PAD_X + self.ICON / 2.0
+        elif mode in ("recording", "locked"):
+            icon_ccx = px0 + self.PAD_X + self.ICON / 2.0
         icon_bx = icon_ccx - self.ICON / 2.0
         icon_by = cyc - self.ICON / 2.0
 
+        cap_h = max(0.0, py0 - self.PREVIEW_GAP - self.SHADOW) if (
+            has_preview and mode in ("recording", "locked")) else 0.0
+        cap_cy = self.SHADOW + cap_h / 2.0
+        cap_hw = (cnv_w - self.SHADOW * 2) / 2.0
+        cap_hh = cap_h / 2.0
+        cap_r = min(float(self.R), cap_hh) if cap_h > 0 else 0.0
+        (cr0, cg0, cb0), (cr1, cg1, cb1) = self.IDLE_BODY[:3], self.IDLE_BODY[3:]
+
         buf = bytearray(cnv_w * cnv_h * 4)
         for y in range(cnv_h):
-            t = y / cnv_h
+            t = (y - py0) / ph if ph else 0.0
+            t = min(1.0, max(0.0, t))
             br = _lerp(r0, r1, t)
             bg = _lerp(g0, g1, t)
             bb = _lerp(b0, b1, t)
+            in_cap_band = cap_h > 0 and y < py0 - self.PREVIEW_GAP / 2.0
+            if in_cap_band:
+                ct = min(1.0, max(0.0, (y - self.SHADOW) / cap_h))
+                cbr = _lerp(cr0, cr1, ct)
+                cbg = _lerp(cg0, cg1, ct)
+                cbb = _lerp(cb0, cb1, ct)
             for x in range(cnv_w):
                 px = x + 0.5
                 py = y + 0.5
+                idx = (y * cnv_w + x) * 4
+                if in_cap_band:
+                    d = self._rr_sdf(px, py, cnv_w / 2.0, cap_cy,
+                                     cap_hw, cap_hh, cap_r)
+                    cov = self._cov(d)
+                    if cov <= 0:
+                        sh = min(1.0, max(0.0, 1.0 - d / self.SHADOW)) * 0.5
+                        if sh > 0:
+                            buf[idx + 3] = int(sh * 255)
+                        continue
+                    rp = int(cbr * cov); gp = int(cbg * cov); bp = int(cbb * cov)
+                    a = int(cov * 255)
+                    buf[idx] = bp & 255; buf[idx + 1] = gp & 255
+                    buf[idx + 2] = rp & 255; buf[idx + 3] = a & 255
+                    continue
+
                 d = self._rr_sdf(px, py, cxc, cyc, hw, hh, R)
                 cov = self._cov(d)
-                idx = (y * cnv_w + x) * 4
                 if cov <= 0:
                     sh = min(1.0, max(0.0, 1.0 - d / self.SHADOW)) * 0.55
                     if sh > 0:
@@ -413,13 +506,61 @@ class Bubble:
         self._cache[key] = buf
         return buf
 
-    def _render(self, mode, text, phase, shake, cnv_w, cnv_h):
-        cxc, cyc = cnv_w / 2.0, cnv_h / 2.0
-        R = self.R
-        hw = (cnv_w - self.SHADOW * 2) / 2.0
-        hh = (cnv_h - self.SHADOW * 2) / 2.0
+    def _draw_level_bar(self, buf, cnv_w, cnv_h, mode, level):
+        px0, py0, pw, ph = self._pill_geometry(mode, cnv_w, cnv_h)
+        bx0 = px0 + self.PAD_X + self.ICON + self.ICON_GAP
+        bcy = py0 + ph / 2.0
+        track_cx = bx0 + self.METER_W / 2.0
+        track_hw = self.METER_W / 2.0
+        track_hh = self.METER_H / 2.0
+        track_r = track_hh
+        lvl = min(1.0, max(0.0, float(level)))
+        fill_w = max(float(self.METER_H), self.METER_W * max(0.03, lvl))
+        fill_hw = fill_w / 2.0
+        fill_cx = bx0 + fill_hw
+        acol = self.CYAN if mode == "recording" else self.VIOLET
+        fill_opacity = 0.35 if lvl < 0.04 else 1.0
 
-        buf = bytearray(self._static(mode, cnv_w, cnv_h))  # cached static layer
+        y_min = max(0, int(bcy - track_hh - 2))
+        y_max = min(cnv_h, int(bcy + track_hh + 3))
+        x_min = max(0, int(bx0 - 2))
+        x_max = min(cnv_w, int(bx0 + self.METER_W + 3))
+        for y in range(y_min, y_max):
+            py = y + 0.5
+            for x in range(x_min, x_max):
+                px = x + 0.5
+                dt = self._rr_sdf(px, py, track_cx, bcy, track_hw, track_hh, track_r)
+                tcov = self._cov(dt, 1.0)
+                if tcov <= 0:
+                    continue
+                idx = (y * cnv_w + x) * 4
+                # Soft translucent track
+                ta = tcov * 0.16
+                b = buf[idx]; g = buf[idx + 1]; r = buf[idx + 2]
+                r = int(_lerp(r, 255, ta))
+                g = int(_lerp(g, 255, ta))
+                b = int(_lerp(b, 255, ta))
+                # Active fill inside the track
+                df = self._rr_sdf(px, py, fill_cx, bcy, fill_hw, track_hh, track_r)
+                fcov = min(tcov, self._cov(df, 1.0)) * fill_opacity
+                if fcov > 0:
+                    r = int(_lerp(r, acol[0], fcov))
+                    g = int(_lerp(g, acol[1], fcov))
+                    b = int(_lerp(b, acol[2], fcov))
+                buf[idx] = b & 255
+                buf[idx + 1] = g & 255
+                buf[idx + 2] = r & 255
+                buf[idx + 3] = 255
+
+    def _render(self, mode, text, phase, shake, cnv_w, cnv_h,
+                level=0.0, elapsed=0.0, preview=""):
+        px0, py0, pw, ph = self._pill_geometry(mode, cnv_w, cnv_h)
+        cxc, cyc = px0 + pw / 2.0, py0 + ph / 2.0
+        R = self.R
+        hw, hh = pw / 2.0, ph / 2.0
+        has_preview = bool(preview) and mode in ("recording", "locked")
+
+        buf = bytearray(self._static(mode, cnv_w, cnv_h, has_preview=has_preview))
 
         # error shake: nudge pixels horizontally
         if mode == "error" and shake:
@@ -439,15 +580,25 @@ class Bubble:
                 buf = shbuf
 
         if mode in ("recording", "processing", "locked"):
-            pulse = 0.5 + 0.5 * math.sin(2 * math.pi * phase)
-            ring_off = 1.4 + 4.3 * pulse
-            ring_alpha = 0.55 + 0.35 * pulse
+            lvl = min(1.0, max(0.0, float(level)))
+            if mode in ("recording", "locked"):
+                pulse = 0.5 + 0.5 * math.sin(2 * math.pi * phase)
+                ring_off = 1.4 + 2.8 * max(lvl, pulse * 0.45)
+                ring_alpha = 0.38 + 0.48 * max(lvl, pulse * 0.4)
+            else:
+                pulse = 0.5 + 0.5 * math.sin(2 * math.pi * phase)
+                ring_off = 1.4 + 4.3 * pulse
+                ring_alpha = 0.55 + 0.35 * pulse
             acol = (self.CYAN if mode == "recording"
                     else self.AMBER if mode == "processing" else self.VIOLET)
-            for y in range(cnv_h):
-                for x in range(cnv_w):
+            y_min = max(0, int(py0 - ring_off - 4))
+            y_max = min(cnv_h, int(py0 + ph + ring_off + 5))
+            x_min = max(0, int(px0 - ring_off - 4))
+            x_max = min(cnv_w, int(px0 + pw + ring_off + 5))
+            for y in range(y_min, y_max):
+                py = y + 0.5
+                for x in range(x_min, x_max):
                     px = x + 0.5
-                    py = y + 0.5
                     d = self._rr_sdf(px, py, cxc, cyc, hw, hh, R)
                     if not (0.0 < d < ring_off + 10.0):
                         continue
@@ -466,10 +617,14 @@ class Bubble:
                         buf[idx] = bb & 255; buf[idx + 1] = gg & 255
                         buf[idx + 2] = rr & 255
                         buf[idx + 3] = min(255, int(a0 + ring * 120)) & 255
+
+        if mode in ("recording", "locked"):
+            self._draw_level_bar(buf, cnv_w, cnv_h, mode, level)
         return buf, cnv_w, cnv_h
 
-    def _overlay_text(self, buf, mode, text, cnv_w, cnv_h):
-        """Draw the label text over the rendered body (done/text modes).
+    def _overlay_text(self, buf, mode, text, cnv_w, cnv_h,
+                      elapsed=0.0, preview=""):
+        """Draw the label text over the rendered body (done/text/recording/locked).
 
         GDI DrawTextW writes glyph pixels into a 32bpp DIB with the alpha byte
         set to 0, so a premultiplied UpdateLayeredWindow blend would make the
@@ -478,7 +633,8 @@ class Bubble:
         scratch layer, read the per-pixel coverage, then composite premultiplied
         text pixels over the body. Returns a new buffer (buf is not mutated).
         """
-        if mode not in ("done", "text") or not text:
+        is_meter = mode in ("recording", "locked")
+        if not is_meter and (mode not in ("done", "text") or not text):
             return buf
         hdc = USER32.GetDC(self._hwnd)
         mem = GDI32.CreateCompatibleDC(hdc)
@@ -492,11 +648,28 @@ class Bubble:
             oldf = GDI32.SelectObject(mem, hfont)
             GDI32.SetBkMode(mem, 1)  # TRANSPARENT
             GDI32.SetTextColor(mem, 0x00FFFFFF)  # white coverage mask
-            tx = self.SHADOW + self.PAD_X + self.ICON + self.ICON_GAP if mode == "done" \
-                else self.SHADOW + self.PAD_X
-            tr = wt.RECT(tx, self.SHADOW + 4, cnv_w - self.SHADOW, cnv_h - self.SHADOW)
-            USER32.DrawTextW(mem, text, -1, ctypes.byref(tr),
-                             0x40 | 0x04 | 0x00000001)  # VCENTER|CENTER|SINGLELINE
+            flags = 0x04 | 0x01 | 0x20  # VCENTER|SINGLELINE
+            if is_meter:
+                px0, py0, pw, ph = self._pill_geometry(mode, cnv_w, cnv_h)
+                tx0 = int(px0 + self.PAD_X + self.ICON + self.ICON_GAP
+                          + self.METER_W + self.ICON_GAP)
+                tx1 = int(px0 + pw - self.PAD_X)
+                tr = wt.RECT(tx0, int(py0), tx1, int(py0 + ph))
+                USER32.DrawTextW(mem, _format_timer(elapsed), -1,
+                                 ctypes.byref(tr), 0x01 | 0x04 | 0x20)
+                if preview:
+                    cap_h = max(0, int(py0 - self.PREVIEW_GAP - self.SHADOW))
+                    pr = wt.RECT(self.SHADOW + self.PAD_X, self.SHADOW,
+                                 cnv_w - self.SHADOW - self.PAD_X,
+                                 self.SHADOW + cap_h)
+                    USER32.DrawTextW(mem, preview, -1, ctypes.byref(pr),
+                                     0x01 | 0x04 | 0x20 | 0x0800)  # NOPREFIX
+            else:
+                tx = self.SHADOW + self.PAD_X + self.ICON + self.ICON_GAP if mode == "done" \
+                    else self.SHADOW + self.PAD_X
+                tr = wt.RECT(tx, self.SHADOW + 4, cnv_w - self.SHADOW, cnv_h - self.SHADOW)
+                USER32.DrawTextW(mem, text, -1, ctypes.byref(tr),
+                                 0x40 | 0x04 | 0x00000001)  # VCENTER|CENTER|SINGLELINE
             layer = (ctypes.c_ubyte * (cnv_w * cnv_h * 4)).from_address(bits.value)
 
             fg = self.GREEN if mode == "done" else self.FG
@@ -529,8 +702,11 @@ class Bubble:
             try:
                 cnv_w, cnv_h = snap.cnv_w, snap.cnv_h
                 buf, w, h = self._render(
-                    snap.mode, snap.text, snap.phase, snap.shake, cnv_w, cnv_h)
-                buf = self._overlay_text(buf, snap.mode, snap.text, cnv_w, cnv_h)
+                    snap.mode, snap.text, snap.phase, snap.shake, cnv_w, cnv_h,
+                    level=snap.level, elapsed=snap.elapsed, preview=snap.preview)
+                buf = self._overlay_text(
+                    buf, snap.mode, snap.text, cnv_w, cnv_h,
+                    elapsed=snap.elapsed, preview=snap.preview)
                 hdc = USER32.GetDC(self._hwnd)
                 mem = GDI32.CreateCompatibleDC(hdc)
                 bi = struct.pack("<IiiHHIIiiII", 40, cnv_w, -cnv_h, 1, 32, 0, 0, 0, 0, 0, 0)
@@ -559,22 +735,57 @@ class Bubble:
     # ---- snapshot: one lock guards every field the painter reads ----
     def _snapshot_locked(self):
         """Returns the fields the painter reads; caller must hold ``_anim_lock``."""
+        elapsed = 0.0
+        if self._rec_start is not None and self._mode in ("recording", "locked"):
+            elapsed = max(0.0, time.monotonic() - self._rec_start)
         return _BubbleSnap(self._mode, self._text, self._phase,
-                           self._shake, self._cnv_w, self._cnv_h,
+                           self._shake, self._level, elapsed,
+                           self._preview_text, self._cnv_w, self._cnv_h,
                            self._x, self._y)
 
     # ---- public state API ----
+    def set_level_getter(self, getter):
+        """Attach a zero-arg callable returning the live mic level in [0, 1]."""
+        self._level_getter = getter
+
+    def set_preview(self, text):
+        """Update the live preview caption while recording/locked (no reset)."""
+        with self._anim_lock:
+            if self._mode not in ("recording", "locked") or not self._shown:
+                return
+            fitted = self._fit_preview_text(text)
+            if fitted == self._preview_text:
+                return
+            self._preview_text = fitted
+            cnv_w, cnv_h = self._canvas_size(self._mode, self._text, fitted)
+            self._cnv_w, self._cnv_h = cnv_w, cnv_h
+            self._x, self._y = bubble_position(cnv_w, cnv_h)
+            snap = self._snapshot_locked()
+        self._paint(snap)
+        USER32.SetWindowPos(self._hwnd, HWND_TOPMOST,
+                            snap.x, snap.y, snap.cnv_w, snap.cnv_h,
+                            0x0002 | 0x0010)  # NOACTIVATE|SHOWWINDOW
+
     def set_mode(self, mode, text="", hold_s=0):
         self._anim_stop.set()
         if self._hide_timer:
             self._hide_timer.cancel()
             self._hide_timer = None
         with self._anim_lock:
-            cnv_w, cnv_h = self._canvas_size(mode, text)
+            is_rec = mode in ("recording", "locked")
+            preview = self._fit_preview_text(text) if (is_rec and text) else ""
+            cnv_w, cnv_h = self._canvas_size(mode, text, preview=preview)
             self._mode = mode
             self._text = text
+            self._preview_text = preview
             self._phase = 0.0
             self._shake = 2.0 if mode == "error" else 0.0
+            if is_rec:
+                self._rec_start = time.monotonic()
+                self._level = 0.0
+            else:
+                self._rec_start = None
+                self._level = 0.0
             self._cnv_w, self._cnv_h = cnv_w, cnv_h
             self._x, self._y = bubble_position(cnv_w, cnv_h)
             snap = self._snapshot_locked()
@@ -605,9 +816,18 @@ class Bubble:
     def _anim_loop(self, token):
         while not self._anim_stop.is_set():
             time.sleep(1.0 / 30.0)
+            live_level = None
+            getter = self._level_getter
+            if getter is not None:
+                try:
+                    live_level = min(1.0, max(0.0, float(getter())))
+                except Exception:
+                    live_level = 0.0
             with self._anim_lock:
                 if self._mode in ("recording", "processing", "locked"):
                     self._phase += 1.0 / 30.0
+                    if live_level is not None and self._mode in ("recording", "locked"):
+                        self._level = live_level
                 else:  # error -> dampen shake
                     self._shake = max(0.0, self._shake - 2.0 / 30.0)
                 snap = self._snapshot_locked()
@@ -622,6 +842,10 @@ class Bubble:
         if self._hide_timer:
             self._hide_timer.cancel()
             self._hide_timer = None
+        with self._anim_lock:
+            self._preview_text = ""
+            self._rec_start = None
+            self._level = 0.0
         if self._hwnd and self._shown:
             USER32.ShowWindow(self._hwnd, 0)
             self._shown = False

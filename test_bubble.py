@@ -104,16 +104,73 @@ class BubbleLifecycleTest(unittest.TestCase):
     def test_bubble_canvas_sizes_per_mode(self):
         b = Bubble(font_size=11)
         try:
-            # icon-only modes are square
-            for mode in ("recording", "processing", "locked", "error"):
+            # processing/error remain square icon bubbles
+            for mode in ("processing", "error"):
                 w, h = b._canvas_size(mode, "")
                 self.assertEqual(w, h)
                 self.assertEqual(w, b.BODY + b.SHADOW * 2)
+
+            # recording/locked use Variant B horizontal meter pill (same height)
+            pw, ph = b._meter_pill_size()
+            for mode in ("recording", "locked"):
+                w, h = b._canvas_size(mode, "")
+                self.assertEqual(w, pw + b.SHADOW * 2)
+                self.assertEqual(h, ph + b.SHADOW * 2)
+                self.assertGreater(w, h)
+
+            # adding a live preview expands height above the meter pill
+            pw_pre, ph_pre = b._canvas_size("recording", "", preview="你好世界")
+            self.assertGreater(ph_pre, ph + b.SHADOW * 2)
+            self.assertGreaterEqual(pw_pre, pw + b.SHADOW * 2)
 
             # text/done pills grow with text
             short_w, _ = b._canvas_size("text", "短")
             long_w, _ = b._canvas_size("text", "這是一段比較長的話用來測試")
             self.assertGreater(long_w, short_w)
+        finally:
+            b.destroy()
+
+    def test_variant_b_meter_and_preview_glyphs_are_opaque(self):
+        b = Bubble(font_size=11)
+        try:
+            for mode in ("recording", "locked"):
+                w, h = b._canvas_size(mode, "", preview="語音 model 測試")
+                body, rw, rh = b._render(
+                    mode, "", 0.25, 0.0, w, h,
+                    level=0.75, elapsed=12.0, preview="語音 model 測試")
+                out = b._overlay_text(
+                    body, mode, "", w, h, elapsed=12.0, preview="語音 model 測試")
+                self.assertEqual((rw, rh), (w, h))
+                touched = 0
+                holes = 0
+                for i in range(0, len(out), 4):
+                    if (out[i] != body[i] or out[i + 1] != body[i + 1]
+                            or out[i + 2] != body[i + 2]):
+                        touched += 1
+                        if out[i + 3] < 200:
+                            holes += 1
+                self.assertGreater(touched, 30)
+                self.assertEqual(holes, 0)
+        finally:
+            b.destroy()
+
+    def test_set_preview_ignores_non_recording_and_preserves_rec_start(self):
+        b = Bubble(font_size=11)
+        try:
+            with mock.patch.object(bubble.USER32, "SetWindowPos", return_value=True), \
+                    mock.patch.object(bubble.USER32, "ShowWindow", return_value=True):
+                b.set_mode("text", text="ready")
+                b.set_preview("ignored")
+                self.assertEqual(b._preview_text, "")
+
+                b.set_mode("locked")
+                t0 = b._rec_start
+                self.assertIsNotNone(t0)
+                b.set_preview("一路講一路出")
+                self.assertEqual(b._preview_text, "一路講一路出")
+                self.assertEqual(b._rec_start, t0)
+                b.hide()
+                self.assertEqual(b._preview_text, "")
         finally:
             b.destroy()
 
@@ -146,7 +203,7 @@ class BubbleConcurrencyTest(unittest.TestCase):
         b = Bubble(font_size=11)
         try:
             text_dims, icon_dims = (90, 40), (50, 50)
-            b._canvas_size = lambda mode, text: (
+            b._canvas_size = lambda mode, text, preview="": (
                 icon_dims if mode in ("recording", "processing",
                                       "locked", "error") else text_dims)
             expected = {mt: b._canvas_size(*mt) for mt in self.MODES}

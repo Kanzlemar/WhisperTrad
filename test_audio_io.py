@@ -367,6 +367,25 @@ class GetAudioTest(unittest.TestCase):
         self.assertEqual(audio.dtype, np.float32)
         np.testing.assert_allclose(audio, [0.1, 1.0, -1.0, 0.4], atol=1e-5)
 
+    def test_snapshot_audio_is_non_destructive_and_supports_window(self):
+        r = audio_io.Recorder(sample_rate=4)
+        r._chunks = [
+            np.array([0.1, 0.2, 0.3], dtype=np.float32),
+            np.array([0.4, 1.5, -0.5], dtype=np.float32),
+        ]
+        snap = r.snapshot_audio(max_seconds=1.0)
+        np.testing.assert_allclose(snap, [0.3, 0.4, 1.0, -0.5], atol=1e-5)
+        # original chunks are preserved untouched for the final pass
+        self.assertEqual(len(r.get_audio()), 6)
+
+    def test_update_level_tracks_rms_and_resets_on_stop(self):
+        r = audio_io.Recorder()
+        self.assertEqual(r.level, 0.0)
+        r._update_level(np.full(160, 0.1, dtype=np.float32))
+        self.assertGreater(r.level, 0.3)
+        r.stop()
+        self.assertEqual(r.level, 0.0)
+
 
 class RecorderStartContractTest(unittest.TestCase):
     def _fake_sd(self):
