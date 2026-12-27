@@ -361,6 +361,7 @@ class Recorder:
         self._stream = None
         self._resampler = None
         self._level = 0.0
+        self._total_samples = 0
         self._lock = threading.Lock()
         self._rate_cache = {}   # learn-once table for open_capture (ADR-0006)
 
@@ -368,6 +369,12 @@ class Recorder:
     def level(self):
         """Smoothed live mic RMS level in ``[0.0, 1.0]`` while recording."""
         return self._level
+
+    @property
+    def total_samples(self):
+        """Monotonic count of captured samples (never capped by preview window)."""
+        with self._lock:
+            return self._total_samples
 
     def _update_level(self, chunk):
         if chunk.size == 0:
@@ -384,6 +391,7 @@ class Recorder:
         ensure_com_initialized()   # a fresh worker thread has no apartment
         self._chunks = []
         self._level = 0.0
+        self._total_samples = 0
         device = device if device is not None else self.device
         sample_rate = sample_rate if sample_rate is not None else self.sample_rate
         self.device = device
@@ -400,6 +408,7 @@ class Recorder:
                 else:
                     chunk = chunk.copy()  # snapshot: sounddevice recycles the buffer
                 self._update_level(chunk)
+                self._total_samples += chunk.size
                 self._chunks.append(chunk)
 
         def open(device_index, rate):

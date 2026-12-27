@@ -133,17 +133,22 @@ class Session:
         return text
 
     def _preview_loop(self, stop_ev):
-        last_size = 0
+        last_progress = 0
         while not stop_ev.wait(self._preview_interval_s):
             if not self.recording or self.busy or stop_ev.is_set():
                 return
+            total = getattr(self._recorder, "total_samples", None)
             audio = self._recorder.snapshot_audio(
                 max_seconds=self._preview_window_s)
             size = getattr(audio, "size", len(audio))
             rate = getattr(self._recorder, "sample_rate", 16000) or 16000
-            if size < int(rate * self._preview_min_s) or size == last_size:
+            # Compare against monotonic total_samples rather than the capped
+            # rolling window length, or live preview freezes once recording
+            # passes preview_window_s (e.g. stuck at 12s during a 40s take).
+            progress = total if isinstance(total, int) and total > 0 else size
+            if size < int(rate * self._preview_min_s) or progress == last_progress:
                 continue
-            last_size = size
+            last_progress = progress
             try:
                 cfg = self._get_settings()
                 transcript = self._transcriber.transcribe_preview(audio, cfg)

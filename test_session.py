@@ -554,6 +554,52 @@ class LivePreviewTest(unittest.TestCase):
             release.set()
         self.assertEqual(previews, [])
 
+    def test_preview_keeps_updating_past_window_cap(self):
+        import numpy as np
+        import time
+
+        previews = []
+
+        class RollingRecorder(FakeRecorder):
+            sample_rate = 16000
+
+            def __init__(self):
+                super().__init__()
+                self.total_samples = 192000
+
+            def snapshot_audio(self, max_seconds=None):
+                self.total_samples += 16000
+                # Always returns the capped 12s window length (192000)
+                return np.full(192000, 0.2, dtype=np.float32)
+
+        class CountingTranscriber(FakeTranscriber):
+            def __init__(self):
+                super().__init__()
+                self.n = 0
+
+            def transcribe_preview(self, audio, cfg):
+                self.n += 1
+                return Transcript("draft %d" % self.n, "en", "Whisper small")
+
+        session = Session(
+            recorder=RollingRecorder(),
+            transcriber=CountingTranscriber(),
+            converter=FakeConverter(),
+            deliver=lambda t, m: m,
+            settings_getter=lambda: make_cfg(),
+            recording_params=lambda c: ("default", 16000),
+            preview=previews.append,
+            preview_interval_s=0.015,
+            preview_min_s=0.5,
+        )
+        session.start()
+        deadline = time.time() + 2.0
+        while len(previews) < 3 and time.time() < deadline:
+            time.sleep(0.01)
+        session.discard()
+        self.assertGreaterEqual(len(previews), 3)
+        self.assertEqual(previews[:3], ["draft 1", "draft 2", "draft 3"])
+
 
 
 if __name__ == "__main__":
