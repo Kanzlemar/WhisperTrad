@@ -38,6 +38,8 @@ DEFAULTS = {
         "device": "cuda",        # cuda | cpu
         "compute_type": "float16",
         "installed": [],         # 已安裝模型 registry (see INSTALLED_PREFIX)
+        "initial_prompt": "",    # optional Whisper prompt (e.g. mixed yue+en terms)
+        "hotwords": "",          # optional faster-whisper hotword hints
     },
     "ui": {
         "theme": "system",       # system | light | dark
@@ -236,6 +238,10 @@ def _validate_model(cfg, raw=None):
         model["device"] = DEFAULTS["model"]["device"]
     if not isinstance(model.get("compute_type"), str):
         model["compute_type"] = DEFAULTS["model"]["compute_type"]
+    if not isinstance(model.get("initial_prompt"), str):
+        model["initial_prompt"] = DEFAULTS["model"]["initial_prompt"]
+    if not isinstance(model.get("hotwords"), str):
+        model["hotwords"] = DEFAULTS["model"]["hotwords"]
 
 
 def _valid_installed(entry):

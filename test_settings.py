@@ -736,3 +736,29 @@ class AtomicSaveTest(unittest.TestCase):
                 save_settings(p, cfg)
             leftovers = [n for n in os.listdir(d) if n != "settings.json"]
         self.assertEqual(leftovers, [])
+
+
+class PromptOptionsTest(unittest.TestCase):
+    def test_prompt_and_hotwords_default_empty_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "missing.json"))
+            self.assertEqual(cfg["model"]["initial_prompt"], "")
+            self.assertEqual(cfg["model"]["hotwords"], "")
+
+            p = os.path.join(d, "settings.json")
+            cfg["model"]["initial_prompt"] = "廣東話夾雜英文：model, bug"
+            cfg["model"]["hotwords"] = "model build zip"
+            save_settings(p, cfg)
+            reloaded = load_settings(p)
+        self.assertEqual(reloaded["model"]["initial_prompt"],
+                         "廣東話夾雜英文：model, bug")
+        self.assertEqual(reloaded["model"]["hotwords"], "model build zip")
+
+    def test_invalid_prompt_and_hotwords_fall_back_to_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"initial_prompt": 123, "hotwords": ["a"]}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["initial_prompt"], "")
+        self.assertEqual(cfg["model"]["hotwords"], "")

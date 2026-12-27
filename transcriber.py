@@ -37,6 +37,15 @@ def _map_sense_lang(cfg_lang):
     return "auto"
 
 
+def _map_whisper_lang(cfg_lang):
+    """Map WhisperTrad language setting -> faster-whisper language code (None=auto)."""
+    if not cfg_lang or cfg_lang == "auto":
+        return None
+    if cfg_lang.startswith("zh"):
+        return "zh"
+    return cfg_lang
+
+
 def _strip_sense_tags(raw):
     """SenseVoice prepends <|lang|><|emotion|><|event|><|itn|> meta tags + a BOM."""
     if not raw:
@@ -87,6 +96,7 @@ class Transcriber:
         self._resolver = cand
         self._log = log or (lambda msg: None)
         self._whisper_models = {}   # (source, device, compute_type) -> model
+        self._no_lang_detect = set()  # model keys whose auto-detect hit IndexError
         self._sensevoice = None
         # Startup warms models on a background thread while a dictation can
         # hit the same pool mid-load; the lock makes one load win and the
@@ -176,13 +186,32 @@ class Transcriber:
             # router fall back to bundled SenseVoice instead of dying.
             raise FileNotFoundError("whisper checkpoint missing at " + source)
         model = self._get_whisper(source, device, compute_type)
+        model_key = (source, device, compute_type)
+        kwargs = {"vad_filter": True}
+        model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+        prompt = (model_cfg or {}).get("initial_prompt") or ""
+        hotwords = (model_cfg or {}).get("hotwords") or ""
+        if isinstance(prompt, str) and prompt.strip():
+            kwargs["initial_prompt"] = prompt.strip()
+        if isinstance(hotwords, str) and hotwords.strip():
+            kwargs["hotwords"] = hotwords.strip()
+        lang = _map_whisper_lang(cfg.get("language") if isinstance(cfg, dict) else None)
+        if lang is None and model_key in self._no_lang_detect:
+            lang = "zh"
+        if lang is not None:
+            kwargs["language"] = lang
         try:
-            segments, info = model.transcribe(audio, vad_filter=True)
+            segments, info = model.transcribe(audio, **kwargs)
         except IndexError:
+            if lang is not None:
+                raise
             # Some Cantonese fine-tunes carry no standard language tokens, so
-            # auto-detection returns an empty list; force zh to keep dictation up.
+            # auto-detection returns an empty list; remember it and force zh so
+            # later dictations skip the wasted failing call.
+            self._no_lang_detect.add(model_key)
             self._log("whisper language auto-detect failed, retrying with zh")
-            segments, info = model.transcribe(audio, vad_filter=True, language="zh")
+            kwargs["language"] = "zh"
+            segments, info = model.transcribe(audio, **kwargs)
         text = "".join(seg.text for seg in segments).strip()
         return Transcript(text, info.language, self._whisper_label(source),
                           backend_key="whisper", preset=self._whisper_label(source))

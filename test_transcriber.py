@@ -28,8 +28,14 @@ class FakeWhisper:
         self.calls = []
         self.raise_once = raise_once
 
-    def transcribe(self, path, vad_filter=True, language=None):
-        self.calls.append({"path": path, "language": language})
+    def transcribe(self, path, vad_filter=True, language=None,
+                   initial_prompt=None, hotwords=None):
+        self.calls.append({
+            "path": path,
+            "language": language,
+            "initial_prompt": initial_prompt,
+            "hotwords": hotwords,
+        })
         if self.raise_once is not None and len(self.calls) <= self.raise_once:
             raise IndexError("no language tokens")
         segs = [SimpleNamespace(text=self.text)]
@@ -96,6 +102,44 @@ class WhisperEngineTest(unittest.TestCase):
         self.assertEqual(t.text, "文")
         self.assertIsNone(whisper.calls[0]["language"])
         self.assertEqual(whisper.calls[1]["language"], "zh")
+
+    def test_whisper_remembers_no_lang_detect_and_skips_auto_retry(self):
+        whisper = FakeWhisper(text="文", language="zh", raise_once=1)
+        tr, _, _ = make_transcriber(whisper=whisper)
+        tr.transcribe("a.wav", make_cfg("whisper-small"))
+        tr.transcribe("b.wav", make_cfg("whisper-small"))
+        self.assertEqual([c["language"] for c in whisper.calls],
+                         [None, "zh", "zh"])
+
+    def test_whisper_honours_configured_language(self):
+        whisper = FakeWhisper(text="hello", language="en")
+        tr, _, _ = make_transcriber(whisper=whisper)
+        tr.transcribe("a.wav", make_cfg("whisper-small", language="en"))
+        tr.transcribe("b.wav", make_cfg("whisper-small", language="zh-TW"))
+        tr.transcribe("c.wav", make_cfg("whisper-small", language="yue"))
+        self.assertEqual([c["language"] for c in whisper.calls],
+                         ["en", "zh", "yue"])
+
+    def test_whisper_forwards_prompt_and_hotwords_when_non_empty(self):
+        whisper = FakeWhisper(text="語音 model", language="zh")
+        tr, _, _ = make_transcriber(whisper=whisper)
+        cfg = make_cfg("whisper-small")
+        cfg["model"]["initial_prompt"] = "  廣東話混英文：model, bug  "
+        cfg["model"]["hotwords"] = "  model build  "
+        tr.transcribe("a.wav", cfg)
+        self.assertEqual(whisper.calls[0]["initial_prompt"],
+                         "廣東話混英文：model, bug")
+        self.assertEqual(whisper.calls[0]["hotwords"], "model build")
+
+    def test_whisper_omits_blank_prompt_and_hotwords(self):
+        whisper = FakeWhisper(text="ok", language="en")
+        tr, _, _ = make_transcriber(whisper=whisper)
+        cfg = make_cfg("whisper-small")
+        cfg["model"]["initial_prompt"] = "   "
+        cfg["model"]["hotwords"] = ""
+        tr.transcribe("a.wav", cfg)
+        self.assertIsNone(whisper.calls[0]["initial_prompt"])
+        self.assertIsNone(whisper.calls[0]["hotwords"])
 
     def test_model_pool_caches_the_whisper_model(self):
         tr, loaded, _ = make_transcriber()
