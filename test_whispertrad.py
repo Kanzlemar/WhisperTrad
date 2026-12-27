@@ -733,5 +733,111 @@ class TruthfulStartupStatusTest(unittest.TestCase):
         self.assertNotIn("就緒", opening)
 
 
+class AsyncUiDispatchTest(unittest.TestCase):
+    """Hook-thread bubble/notify calls must never block WH_KEYBOARD_LL."""
+
+    def tearDown(self):
+        whispertrad._ui_queue.join()
+
+    def test_notify_async_returns_before_slow_notify_completes(self):
+        from unittest import mock
+
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_notify(msg, accent=False, hold_s=2.5):
+            calls.append((msg, accent, hold_s))
+            started.set()
+            release.wait(5)
+
+        try:
+            with mock.patch.object(whispertrad, "notify", slow_notify):
+                t0 = time.perf_counter()
+                whispertrad.notify_async("Still processing, please wait...")
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.1)
+                self.assertTrue(started.wait(2))
+                release.set()
+                whispertrad._ui_queue.join()
+        finally:
+            release.set()
+        self.assertEqual(calls, [("Still processing, please wait...", False, 2.5)])
+
+    def test_bubble_mode_and_hide_async_preserve_fifo_order(self):
+        from unittest import mock
+
+        events = []
+
+        def slow_mode(mode, text="", hold_s=0):
+            if mode == "locked":
+                time.sleep(0.05)
+            events.append(("mode", mode, text, hold_s))
+
+        def record_hide():
+            events.append(("hide",))
+
+        with mock.patch.object(whispertrad, "bubble_mode", slow_mode), \
+                mock.patch.object(whispertrad, "bubble_hide", record_hide):
+            whispertrad.bubble_mode_async("locked")
+            whispertrad.bubble_mode_async("processing")
+            whispertrad.bubble_hide_async()
+            whispertrad._ui_queue.join()
+
+        self.assertEqual(events, [
+            ("mode", "locked", "", 0),
+            ("mode", "processing", "", 0),
+            ("hide",),
+        ])
+
+    def test_ui_worker_survives_callback_exception(self):
+        from unittest import mock
+
+        events = []
+        logged = []
+
+        def boom():
+            raise RuntimeError("paint failed")
+
+        with mock.patch.object(whispertrad, "log", logged.append):
+            whispertrad._post_ui(boom)
+            whispertrad._post_ui(events.append, "after")
+            whispertrad._ui_queue.join()
+
+        self.assertEqual(events, ["after"])
+        self.assertTrue(any("ui dispatch error" in line for line in logged))
+
+    def test_main_wires_non_blocking_ui_callbacks(self):
+        captured = {}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        orig_init_session = whispertrad.Session
+        orig_init_ctrl = whispertrad._controller_mod.DictationController
+
+        def capture_session(*args, **kwargs):
+            captured["session"] = kwargs
+            return orig_init_session(*args, **kwargs)
+
+        def capture_ctrl(*args, **kwargs):
+            captured["controller"] = kwargs
+            return orig_init_ctrl(*args, **kwargs)
+
+        from unittest import mock
+        boot_main_in_sandbox(self, tmp, extra_patches=[
+            mock.patch.object(whispertrad, "Session", capture_session),
+            mock.patch.object(whispertrad._controller_mod,
+                              "DictationController", capture_ctrl),
+        ])
+        self.assertIs(captured["session"]["bubble"],
+                      whispertrad.bubble_mode_async)
+        self.assertIs(captured["session"]["hide_bubble"],
+                      whispertrad.bubble_hide_async)
+        self.assertIs(captured["controller"]["bubble"],
+                      whispertrad.bubble_mode_async)
+        self.assertIs(captured["controller"]["notify"],
+                      whispertrad.notify_async)
+
+
 if __name__ == "__main__":
     unittest.main()

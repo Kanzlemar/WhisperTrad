@@ -270,6 +270,55 @@ def notify(msg, accent=False, hold_s=2.5):
             pass
 
 
+_ui_queue = queue.Queue()
+_ui_worker_thread = None
+_ui_worker_lock = threading.Lock()
+
+
+def _run_ui_queue():
+    while True:
+        fn, args, kwargs = _ui_queue.get()
+        try:
+            fn(*args, **kwargs)
+        except Exception as e:
+            log("ui dispatch error: " + repr(e))
+        finally:
+            _ui_queue.task_done()
+
+
+def _ensure_ui_worker():
+    global _ui_worker_thread
+    t = _ui_worker_thread
+    if t is not None and t.is_alive():
+        return
+    with _ui_worker_lock:
+        if _ui_worker_thread is None or not _ui_worker_thread.is_alive():
+            _ui_worker_thread = threading.Thread(
+                target=_run_ui_queue, daemon=True, name="whispertrad-ui")
+            _ui_worker_thread.start()
+
+
+def _post_ui(fn, *args, **kwargs):
+    """Run a bubble/notify update on the single FIFO UI worker thread."""
+    _ensure_ui_worker()
+    _ui_queue.put((fn, args, kwargs))
+
+
+def bubble_mode_async(mode, text="", hold_s=0):
+    """Non-blocking FIFO wrapper over ``bubble_mode`` for hook-thread callers."""
+    _post_ui(bubble_mode, mode, text=text, hold_s=hold_s)
+
+
+def bubble_hide_async():
+    """Non-blocking FIFO wrapper over ``bubble_hide`` for hook-thread callers."""
+    _post_ui(bubble_hide)
+
+
+def notify_async(msg, accent=False, hold_s=2.5):
+    """Non-blocking FIFO wrapper over ``notify`` for hook-thread callers."""
+    _post_ui(notify, msg, accent=accent, hold_s=hold_s)
+
+
 def tray_status():
     global _balloon_available
     try:
@@ -621,16 +670,16 @@ def main():
         recording_params=settings_mod.recording_params,
         delivery_mode=settings_mod.delivery_mode,
         log=log,
-        bubble=bubble_mode,
-        hide_bubble=bubble_hide,
+        bubble=bubble_mode_async,
+        hide_bubble=bubble_hide_async,
         wav_scratch=paths.wav_scratch(),
     )
 
     _controller = _controller_mod.DictationController(
         session=_session,
         settings_getter=current_settings,
-        notify=notify,
-        bubble=bubble_mode,
+        notify=notify_async,
+        bubble=bubble_mode_async,
         log=log,
     )
 
