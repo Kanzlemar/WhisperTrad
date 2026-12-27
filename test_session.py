@@ -474,6 +474,87 @@ class InMemoryAudioFlowTest(unittest.TestCase):
         self.assertIn(("error", "", 2.5), r.notifier.bubbles)
 
 
+class LivePreviewTest(unittest.TestCase):
+    def test_preview_loop_shapes_and_emits_draft_then_stops_on_discard(self):
+        import numpy as np
+        previews = []
+
+        class PreviewRecorder(FakeRecorder):
+            sample_rate = 16000
+
+            def snapshot_audio(self, max_seconds=None):
+                return np.full(16000, 0.2, dtype=np.float32)
+
+        class PreviewTranscriber(FakeTranscriber):
+            def transcribe_preview(self, audio, cfg):
+                return Transcript("简体", "zh", "Whisper small")
+
+        session = Session(
+            recorder=PreviewRecorder(),
+            transcriber=PreviewTranscriber(),
+            converter=FakeConverter(),
+            deliver=lambda t, m: m,
+            settings_getter=lambda: make_cfg(),
+            recording_params=lambda c: ("default", 16000),
+            should_convert=lambda c, lang: lang.startswith("zh"),
+            preview=previews.append,
+            preview_interval_s=0.02,
+            preview_min_s=0.5,
+        )
+        self.assertTrue(session.start())
+        import time
+        deadline = time.time() + 2.0
+        while not previews and time.time() < deadline:
+            time.sleep(0.01)
+        session.discard()
+        self.assertEqual(previews[0], "conv:简体")
+        count_after = len(previews)
+        time.sleep(0.06)
+        self.assertEqual(len(previews), count_after)
+
+    def test_preview_suppressed_after_stop(self):
+        import numpy as np
+        import threading
+        import time
+
+        entered = threading.Event()
+        release = threading.Event()
+        previews = []
+
+        class PreviewRecorder(FakeRecorder):
+            sample_rate = 16000
+
+            def snapshot_audio(self, max_seconds=None):
+                return np.full(16000, 0.2, dtype=np.float32)
+
+        class SlowPreviewTranscriber(FakeTranscriber):
+            def transcribe_preview(self, audio, cfg):
+                entered.set()
+                release.wait(5)
+                return Transcript("late", "en", "Whisper small")
+
+        session = Session(
+            recorder=PreviewRecorder(),
+            transcriber=SlowPreviewTranscriber(),
+            converter=FakeConverter(),
+            deliver=lambda t, m: m,
+            settings_getter=lambda: make_cfg(),
+            recording_params=lambda c: ("default", 16000),
+            preview=previews.append,
+            preview_interval_s=0.01,
+            preview_min_s=0.5,
+        )
+        try:
+            session.start()
+            self.assertTrue(entered.wait(2))
+            session.discard()
+            release.set()
+            time.sleep(0.05)
+        finally:
+            release.set()
+        self.assertEqual(previews, [])
+
+
 
 if __name__ == "__main__":
     unittest.main()

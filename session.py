@@ -23,7 +23,9 @@ class Session:
     def __init__(self, recorder, transcriber, converter, deliver, settings_getter,
                  recording_params, should_convert=None, delivery_mode=None,
                  log=None, bubble=None, hide_bubble=None, wav_scratch="",
-                 run_in_background=None):
+                 run_in_background=None, preview=None,
+                 preview_interval_s=0.9, preview_window_s=12.0,
+                 preview_min_s=0.6):
         self._recorder = recorder
         self._transcriber = transcriber
         self._converter = converter
@@ -35,6 +37,11 @@ class Session:
         self._log = log or (lambda msg: None)
         self._bubble = bubble or (lambda mode, text="", hold_s=0: None)
         self._hide_bubble = hide_bubble or (lambda: None)
+        self._preview = preview
+        self._preview_interval_s = preview_interval_s
+        self._preview_window_s = preview_window_s
+        self._preview_min_s = preview_min_s
+        self._preview_stop = threading.Event()
         self._wav_scratch = wav_scratch
         self._run_in_background = run_in_background or self._default_background
         self.recording = False
@@ -101,7 +108,55 @@ class Session:
             timing.finish(self._log, press)
             return False
         self._log("REC_START")
+        self._start_preview()
         return True
+
+    def _start_preview(self):
+        self._stop_preview()
+        if self._preview is None:
+            return
+        if not hasattr(self._recorder, "snapshot_audio") \
+                or not hasattr(self._transcriber, "transcribe_preview"):
+            return
+        stop_ev = threading.Event()
+        self._preview_stop = stop_ev
+        self._run_in_background(lambda: self._preview_loop(stop_ev))
+
+    def _stop_preview(self):
+        self._preview_stop.set()
+
+    def _shape_text(self, text, language, cfg):
+        if hasattr(self._converter, "shape"):
+            return self._converter.shape(text, language or "", cfg)
+        if self._should_convert and self._should_convert(cfg, language or ""):
+            return self._converter.convert(text)
+        return text
+
+    def _preview_loop(self, stop_ev):
+        last_size = 0
+        while not stop_ev.wait(self._preview_interval_s):
+            if not self.recording or self.busy or stop_ev.is_set():
+                return
+            audio = self._recorder.snapshot_audio(
+                max_seconds=self._preview_window_s)
+            size = getattr(audio, "size", len(audio))
+            rate = getattr(self._recorder, "sample_rate", 16000) or 16000
+            if size < int(rate * self._preview_min_s) or size == last_size:
+                continue
+            last_size = size
+            try:
+                cfg = self._get_settings()
+                transcript = self._transcriber.transcribe_preview(audio, cfg)
+            except Exception as e:
+                self._log("preview failed: " + repr(e))
+                continue
+            if stop_ev.is_set() or not self.recording or transcript is None:
+                continue
+            text = transcript.text or ""
+            if text:
+                text = self._shape_text(text, transcript.language or "", cfg)
+            if not stop_ev.is_set() and self.recording and text:
+                self._preview(text)
 
     def start_async(self, on_ready=None):
         """Start capturing without blocking the caller; True when one started.
@@ -146,6 +201,7 @@ class Session:
             self._open_token += 1
             self.state = IDLE
         self.recording = False
+        self._stop_preview()
         self._log("RELEASE WHILE OPENING - dropping this press")
         self._bubble("error", text="咪高峰未開好 · 請再撳一次", hold_s=3)
         timing.mark("opening_release")
@@ -164,6 +220,7 @@ class Session:
             return
         self.recording = False
         self.busy = True
+        self._stop_preview()
         with self._state_lock:
             self.state = IDLE
         self._log("REC_STOP, transcribing")
@@ -226,6 +283,7 @@ class Session:
     def discard(self):
         """Stop and drop any recording without transcribing (a stray tap)."""
         self.recording = False
+        self._stop_preview()
         with self._state_lock:
             self.state = IDLE
             self._open_token += 1     # also invalidate an in-flight open

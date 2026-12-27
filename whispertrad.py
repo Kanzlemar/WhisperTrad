@@ -314,6 +314,16 @@ def bubble_hide_async():
     _post_ui(bubble_hide)
 
 
+def bubble_preview(text):
+    if _bubble is not None:
+        _bubble.set_preview(text)
+
+
+def bubble_preview_async(text):
+    """Non-blocking FIFO wrapper over ``bubble_preview`` for live drafts."""
+    _post_ui(bubble_preview, text)
+
+
 def notify_async(msg, accent=False, hold_s=2.5):
     """Non-blocking FIFO wrapper over ``notify`` for hook-thread callers."""
     _post_ui(notify, msg, accent=accent, hold_s=hold_s)
@@ -661,8 +671,9 @@ def main():
     threading.Thread(target=_warmup_models, name="model-warmup",
                      daemon=True).start()
 
+    recorder = audio_io.Recorder(log=log)
     _session = Session(
-        recorder=audio_io.Recorder(log=log),
+        recorder=recorder,
         transcriber=_transcriber,
         converter=converter,
         deliver=delivery.Delivery(log=log).deliver,
@@ -672,6 +683,7 @@ def main():
         log=log,
         bubble=bubble_mode_async,
         hide_bubble=bubble_hide_async,
+        preview=bubble_preview_async,
         wav_scratch=paths.wav_scratch(),
     )
 
@@ -688,6 +700,8 @@ def main():
     # "模型就緒" notice comes from _warmup_models when the load lands.
     try:
         _bubble = Bubble(font_size=11)
+        if hasattr(_bubble, "set_level_getter"):
+            _bubble.set_level_getter(lambda: recorder.level)
         notify("載入模型中… · " + model_resolution.backend_label(current_settings()),
                accent=True, hold_s=4)
     except Exception as e:

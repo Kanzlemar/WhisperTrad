@@ -353,6 +353,37 @@ class WarmupDictationRaceTest(unittest.TestCase):
         self.assertFalse(tr.warming_up)
 
 
+class TranscribePreviewTest(unittest.TestCase):
+    def test_preview_returns_none_when_model_not_cached(self):
+        whisper = FakeWhisper(text="should not run", language="zh")
+        tr, loaded, _ = make_transcriber(whisper=whisper)
+        self.assertIsNone(tr.transcribe_preview("x.wav", make_cfg("whisper-small")))
+        self.assertEqual(loaded, [])
+
+    def test_preview_returns_none_while_warming_up(self):
+        tr, _, whisper = make_transcriber()
+        tr.transcribe("x.wav", make_cfg("whisper-small"))
+        tr._warming_count = 1
+        self.assertIsNone(tr.transcribe_preview("x.wav", make_cfg("whisper-small")))
+        self.assertEqual(len(whisper.calls), 1)
+
+    def test_preview_returns_none_when_infer_lock_busy(self):
+        tr, _, whisper = make_transcriber()
+        tr.transcribe("x.wav", make_cfg("whisper-small"))
+        with tr._infer_lock:
+            self.assertIsNone(tr.transcribe_preview("x.wav", make_cfg("whisper-small")))
+        self.assertEqual(len(whisper.calls), 1)
+
+    def test_preview_runs_using_cached_model_when_idle(self):
+        whisper = FakeWhisper(text="語音 model", language="zh")
+        tr, _, _ = make_transcriber(whisper=whisper)
+        tr.transcribe("a.wav", make_cfg("whisper-small"))
+        t = tr.transcribe_preview("b.wav", make_cfg("whisper-small"))
+        self.assertIsNotNone(t)
+        self.assertEqual(t.text, "語音 model")
+        self.assertEqual(len(whisper.calls), 2)
+
+
 class NvidiaBinDirsTest(unittest.TestCase):
     def test_dev_points_at_site_packages_nvidia(self):
         """Dev DLL dirs live under sys.base_prefix/site-packages/nvidia."""

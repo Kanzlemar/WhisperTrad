@@ -102,6 +102,7 @@ class Transcriber:
         # hit the same pool mid-load; the lock makes one load win and the
         # other caller share it (double-checked below).
         self._pool_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
         self._warming_lock = threading.Lock()
         self._warming_count = 0
         self._whisper_loader = whisper_loader or self._default_whisper_loader
@@ -177,17 +178,8 @@ class Transcriber:
         return "Whisper " + str(source)
 
     # ---- engines ----
-    def _transcribe_whisper(self, audio, cfg, source):
+    def _transcribe_whisper_unlocked(self, audio, cfg, source, model):
         _, _, device, compute_type = self._resolver.preset_params(cfg)
-        if source is None:
-            source = self._resolver.engine_fallback_source()
-        source = self._resolver.resolve_whisper_source(source)
-        if isinstance(source, str) and os.path.isabs(source) \
-                and not os.path.isdir(source):
-            # The configured checkpoint is gone (deleted out-of-band); let the
-            # router fall back to bundled SenseVoice instead of dying.
-            raise FileNotFoundError("whisper checkpoint missing at " + source)
-        model = self._get_whisper(source, device, compute_type)
         model_key = (source, device, compute_type)
         kwargs = {"vad_filter": True}
         model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
@@ -218,8 +210,21 @@ class Transcriber:
         return Transcript(text, info.language, self._whisper_label(source),
                           backend_key="whisper", preset=self._whisper_label(source))
 
-    def _transcribe_funasr(self, audio, cfg):
-        model = self._get_sensevoice()
+    def _transcribe_whisper(self, audio, cfg, source):
+        _, _, device, compute_type = self._resolver.preset_params(cfg)
+        if source is None:
+            source = self._resolver.engine_fallback_source()
+        source = self._resolver.resolve_whisper_source(source)
+        if isinstance(source, str) and os.path.isabs(source) \
+                and not os.path.isdir(source):
+            # The configured checkpoint is gone (deleted out-of-band); let the
+            # router fall back to bundled SenseVoice instead of dying.
+            raise FileNotFoundError("whisper checkpoint missing at " + source)
+        model = self._get_whisper(source, device, compute_type)
+        with self._infer_lock:
+            return self._transcribe_whisper_unlocked(audio, cfg, source, model)
+
+    def _transcribe_funasr_unlocked(self, audio, cfg, model):
         lang = _map_sense_lang(cfg["language"])
         res = model.generate(input=audio, language=lang, use_itn=True)
         raw = res[0]["text"] if res and res[0].get("text") else ""
@@ -230,6 +235,41 @@ class Transcriber:
             detected = requested if requested != "auto" else ""
         return Transcript(text, detected, "SenseVoice",
                           backend_key="sensevoice", preset="SenseVoice")
+
+    def _transcribe_funasr(self, audio, cfg):
+        model = self._get_sensevoice()
+        with self._infer_lock:
+            return self._transcribe_funasr_unlocked(audio, cfg, model)
+
+    def transcribe_preview(self, audio, cfg):
+        """Best-effort non-blocking preview pass using only an already-loaded model.
+
+        Returns ``None`` if warming up, no model is loaded yet, or inference is
+        already busy (so previews never trigger cold loads or queue behind the
+        final stop-and-deliver pass).
+        """
+        if self.warming_up:
+            return None
+        if not self._infer_lock.acquire(blocking=False):
+            return None
+        try:
+            engine, source, device, compute_type = self._resolver.preset_params(cfg)
+            if engine in ("funasr", "auto"):
+                if self._sensevoice is None:
+                    return None
+                return self._transcribe_funasr_unlocked(
+                    audio, cfg, self._sensevoice)
+            if source is None:
+                source = self._resolver.engine_fallback_source()
+            source = self._resolver.resolve_whisper_source(source)
+            model = self._whisper_models.get((source, device, compute_type))
+            if model is None:
+                return None
+            return self._transcribe_whisper_unlocked(audio, cfg, source, model)
+        except Exception:
+            return None
+        finally:
+            self._infer_lock.release()
 
     # ---- public interface ----
     def transcribe(self, audio, cfg):

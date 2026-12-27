@@ -833,6 +833,8 @@ class AsyncUiDispatchTest(unittest.TestCase):
                       whispertrad.bubble_mode_async)
         self.assertIs(captured["session"]["hide_bubble"],
                       whispertrad.bubble_hide_async)
+        self.assertIs(captured["session"]["preview"],
+                      whispertrad.bubble_preview_async)
         self.assertIs(captured["controller"]["bubble"],
                       whispertrad.bubble_mode_async)
         self.assertIs(captured["controller"]["notify"],
