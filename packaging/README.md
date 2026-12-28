@@ -47,6 +47,28 @@ folder next to the exe and are registered in `settings.json`
 
 The build is **not** CI-automated (no runner with a GPU/CUDA environment).
 
+### Building outside a sandboxed repo
+
+If the repo folder carries a Windows sandbox `Low Mandatory Level` ACL, a
+build into `dist/` inherits that label; Windows UIPI then blocks the exe's
+tray icon and Ctrl+Win hotkey (the build's `verify_bundle.py` check fails
+with `LOW INTEGRITY`). Keep the repo ACL intact and build outside it:
+
+```
+py -3.10 packaging/build.py --distpath D:\build\WhisperTrad
+```
+
+- `--distpath`: output parent directory for `WhisperTrad/` (default:
+  `dist/` inside the repo). Only `<distpath>/WhisperTrad` is replaced;
+  sibling files in `<distpath>` are never deleted.
+- `--workpath`: optional PyInstaller `--workpath` directory, forwarded when
+  given (handy for keeping build intermediates off the repo drive/ACL).
+- `--preserve-user-data`: if `<distpath>/WhisperTrad` already exists, move
+  `models/`, `settings.json` and `app.log` into a sibling backup directory
+  before the old bundle is removed, then restore them after the build —
+  even when the build fails. A restored `settings.json` is not overwritten
+  with the factory defaults.
+
 ## What the spec script does
 
 - `collect_all()` for the `nvidia-*` pip packages (cuBLAS, cuDNN, cuNvrtc)
