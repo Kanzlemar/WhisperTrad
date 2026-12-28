@@ -73,14 +73,6 @@ def requirement(model_id, requested_compute_type, supported=None):
             "compute_type": compute_type}
 
 
-def model_fit(model_id, total_mib, requested_compute_type, supported=None):
-    """適合度 for one model; 未評估 when there is no measured requirement."""
-    req = requirement(model_id, requested_compute_type, supported)
-    if req is None:
-        return UNASSESSED
-    return fit_level(total_mib, req["min_mib"], req["rec_mib"])
-
-
 def recommend(language, total_mib, requested_compute_type, supported=None):
     """The first shortlist model whose 最低 VRAM the GPU's total meets.
 

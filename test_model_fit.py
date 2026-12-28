@@ -71,10 +71,6 @@ class RequirementTest(_TablePatched):
     def test_unmeasured_compute_type_is_unassessed_not_guessed(self):
         self.assertIsNone(mf.requirement("whisper-large-v2-cantonese",
                                          "float32", {"float16", "float32"}))
-        self.assertEqual(
-            mf.model_fit("whisper-large-v2-cantonese", 9000, "float32",
-                         {"float16", "float32"}),
-            mf.UNASSESSED)
 
     def test_unknown_model_is_unassessed(self):
         self.assertIsNone(mf.requirement("custom-repo-model", "float16",
