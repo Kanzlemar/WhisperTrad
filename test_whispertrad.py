@@ -376,6 +376,32 @@ class PystrayMessageFilterPatchTest(unittest.TestCase):
         self.assertLess(events.index("patch"), events.index("thread"))
 
 
+class LowIntegrityWarningTest(unittest.TestCase):
+    """Regression: a Low-integrity exe (inherited sandbox ACL) is blocked by
+    UIPI from the tray icon and the Ctrl+Win hotkey; startup must say so."""
+
+    def test_low_integrity_logs_warning_and_returns_true(self):
+        logged = []
+        with mock.patch.object(whispertrad, "log", logged.append):
+            result = whispertrad._warn_if_low_integrity(0x1000)
+        self.assertTrue(result)
+        self.assertEqual(len(logged), 1)
+        self.assertIn("WARNING", logged[0])
+        self.assertIn("low integrity", logged[0])
+        self.assertIn("0x1000", logged[0])
+
+    def test_medium_high_and_none_are_silent(self):
+        for rid in (0x2000, 0x3000, None):
+            with self.subTest(rid=rid):
+                logged = []
+                with mock.patch.object(whispertrad, "_process_integrity_rid",
+                                       return_value=None), \
+                     mock.patch.object(whispertrad, "log", logged.append):
+                    result = whispertrad._warn_if_low_integrity(rid)
+                self.assertFalse(result)
+                self.assertEqual(logged, [])
+
+
 class StartupOrderTest(unittest.TestCase):
     """Regression: main() ran the model warmup synchronously BEFORE the tray
     icon existed, so a slow CUDA load (40s+ for large-v2) left the app

@@ -661,6 +661,86 @@ def _set_app_user_model_id():
         pass
 
 
+def _process_integrity_rid():
+    """Return this process's integrity RID (e.g. 0x1000/0x2000/0x3000).
+
+    Returns None on non-Windows or on any error. Explicit argtypes/restype are
+    set so 64-bit pointers never raise OverflowError.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        kernel32.GetCurrentProcess.restype = wt.HANDLE
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.CloseHandle.restype = wt.BOOL
+        kernel32.CloseHandle.argtypes = [wt.HANDLE]
+
+        advapi32.OpenProcessToken.restype = wt.BOOL
+        advapi32.OpenProcessToken.argtypes = [
+            wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+        advapi32.GetTokenInformation.restype = wt.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
+            ctypes.POINTER(wt.DWORD)]
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(
+            ctypes.c_ubyte)
+        advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+        advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wt.DWORD)
+        advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wt.DWORD]
+
+        TOKEN_QUERY = 0x0008
+        TokenIntegrityLevel = 25
+        token = wt.HANDLE()
+        if not advapi32.OpenProcessToken(
+                kernel32.GetCurrentProcess(), TOKEN_QUERY,
+                ctypes.byref(token)):
+            return None
+        try:
+            needed = wt.DWORD(0)
+            advapi32.GetTokenInformation(
+                token, TokenIntegrityLevel, None, 0, ctypes.byref(needed))
+            if not needed.value:
+                return None
+            buf = ctypes.create_string_buffer(needed.value)
+            if not advapi32.GetTokenInformation(
+                    token, TokenIntegrityLevel, buf, needed,
+                    ctypes.byref(needed)):
+                return None
+            # TOKEN_MANDATORY_LABEL starts with SID_AND_ATTRIBUTES: {PSID; DWORD}
+            sid = ctypes.c_void_p.from_buffer(buf).value
+            if not sid:
+                return None
+            count_ptr = advapi32.GetSidSubAuthorityCount(sid)
+            if not count_ptr:
+                return None
+            count = count_ptr.contents.value
+            if not count:
+                return None
+            rid_ptr = advapi32.GetSidSubAuthority(sid, count - 1)
+            if not rid_ptr:
+                return None
+            return int(rid_ptr.contents.value)
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:
+        return None
+
+
+def _warn_if_low_integrity(rid=None):
+    """Log loudly when this process is below Medium integrity (UIPI)."""
+    rid = _process_integrity_rid() if rid is None else rid
+    if rid is not None and rid < 0x2000:
+        log("WARNING: running at low integrity level (0x%x) — Windows UIPI "
+            "will block tray icon and Ctrl+Win hotkey; move dist\\WhisperTrad "
+            "outside the sandboxed repo or run icacls /setintegritylevel Medium"
+            % rid)
+        return True
+    return False
+
+
 def main():
     global _balloon_available, _tray_icon
     global _transcriber, _session, _bubble, _main_thread_id
@@ -698,6 +778,7 @@ def main():
     _cfg_store = config_store.start(settings_path)
     log("settings: " + settings_path)
     log(build_stamp.banner_line(paths.build_stamp_file()))
+    _warn_if_low_integrity()
 
     _transcriber = Transcriber(model_resolution, log=log)
 
