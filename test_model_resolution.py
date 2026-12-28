@@ -181,9 +181,10 @@ class FallbackTest(unittest.TestCase):
                          "large-v3-turbo")
 
     def test_resolve_whisper_source_falls_back_to_bundled_when_missing(self):
-        missing = os.path.join("Z:", os.sep, "no", "such", "dir")
-        self.assertEqual(mr.resolve_whisper_source(missing),
-                         mr.bundled_fallback_source())
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "no-such-dir")
+            self.assertEqual(mr.resolve_whisper_source(missing),
+                             mr.bundled_fallback_source())
 
     def test_bundled_fallback_is_the_cantonese_checkpoint(self):
         self.assertEqual(mr.bundled_fallback_source(),
