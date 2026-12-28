@@ -80,6 +80,19 @@ class RequirementTest(_TablePatched):
         self.assertIsNone(mf.requirement("custom-repo-model", "float16",
                                          _SUPPORTED))
 
+    def test_empty_supported_does_not_guess_float16_for_auto(self):
+        self.assertIsNone(
+            mf.effective_compute_type("whisper-large-v2-cantonese", "auto",
+                                      set()))
+        self.assertIsNone(
+            mf.requirement("whisper-large-v2-cantonese", "auto", set()))
+        self.assertEqual(
+            mf.effective_compute_type("whisper-large-v2-cantonese", "float16",
+                                      set()),
+            "float16")
+        self.assertEqual(
+            mf.effective_compute_type("sensevoice", "auto", set()), "float16")
+
 
 class RecommendTest(_TablePatched):
     def test_first_shortlist_model_that_meets_minimum(self):
@@ -100,6 +113,9 @@ class RecommendTest(_TablePatched):
 
     def test_none_when_nothing_meets_minimum(self):
         self.assertIsNone(mf.recommend("yue", 500, "float16", _SUPPORTED))
+
+    def test_none_when_total_vram_is_unknown(self):
+        self.assertIsNone(mf.recommend("yue", None, "float16", _SUPPORTED))
 
     def test_auto_uses_the_cantonese_shortlist(self):
         rec = mf.recommend("auto", 9000, "float16", _SUPPORTED)

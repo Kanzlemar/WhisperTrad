@@ -1,7 +1,7 @@
 # model_fit.py - pure VRAM 適合度 and 模型建議 logic for GPU 分析.
 #
 # No Qt, no GPU calls, no I/O: it combines a GPU snapshot's total VRAM with the
-# measured VRAM 需求 table (model_manager) and the 語言→模型推介表.
+# measured VRAM 需求 table (model_manager) and the 語言→模型推薦表.
 #
 # 適合度 (fit): 夠 = total >= 建議; 勉強 = total >= 最低; 唔夠 = below 最低.
 # 建議 (recommendation): the first shortlist model whose 最低 the GPU meets
@@ -16,11 +16,9 @@ TIGHT = "tight"
 LOW = "low"
 UNASSESSED = "unassessed"
 
-HEADROOM_MIB = model_manager.VRAM_HEADROOM_MIB  # 建議 = 最低 + 1 GB
-
 
 def shortlist_language(language):
-    """The 語言→模型推介表 key for a dictation language setting.
+    """The 語言→模型推薦表 key for a dictation language setting.
 
     ``auto`` is treated as 廣東話 (yue); zh-CN / zh-TW both use the zh table.
     """
@@ -55,14 +53,19 @@ def effective_compute_type(model_id, requested, supported=None):
     requested = requested or "auto"
     if supported is None:
         return resolve_compute_type("cuda", requested)
+    supported_set = set(supported)
+    if not supported_set and requested == "auto":
+        return None
     return resolve_compute_type(
-        "cuda", requested, supported_getter=lambda _device: set(supported))
+        "cuda", requested, supported_getter=lambda _device: supported_set)
 
 
 def requirement(model_id, requested_compute_type, supported=None):
     """{min_mib, rec_mib, compute_type} for a catalog model, or None (未評估)."""
     compute_type = effective_compute_type(
         model_id, requested_compute_type, supported)
+    if compute_type is None:
+        return None
     req = model_manager.vram_requirement(model_id, compute_type)
     if req is None:
         return None
@@ -90,7 +93,7 @@ def recommend(language, total_mib, requested_compute_type, supported=None):
         if req is None:
             continue
         level = fit_level(total_mib, req["min_mib"], req["rec_mib"])
-        if level != LOW:
+        if level in (GOOD, TIGHT):
             out = {"model_id": model_id, "level": level, "language": lang}
             out.update(req)
             return out
