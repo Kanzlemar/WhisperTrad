@@ -22,6 +22,7 @@ LEGACY_GLOSSARY_TERM = "推介表"
 SUBPROCESS_ALLOWLIST = {
     "autostart.py",  # pre-existing Windows helper, predates the guardrail
     "build_stamp.py",  # pre-existing build helper, predates the guardrail
+    "packaging/build.py",  # interactive CLI build script, not a windowed runtime
 }
 GLOSSARY_ALLOWLIST = {
     "model_manager.py",  # old comments still use the legacy glossary term
@@ -35,6 +36,13 @@ HOOK_CONTENT = (
 
 def _root_py_files():
     return sorted(p for p in ROOT.glob("*.py") if p.is_file())
+
+
+def _packaging_py_files():
+    packaging_dir = ROOT / "packaging"
+    if not packaging_dir.is_dir():
+        return []
+    return sorted(p for p in packaging_dir.glob("*.py") if p.is_file())
 
 
 def _read_lines(path):
@@ -66,12 +74,13 @@ def check_no_fake_z_drive():
 
 
 def check_subprocess_create_no_window():
-    """Root non-test *.py using subprocess.run() must suppress console windows."""
+    """Non-test root *.py and packaging/*.py using subprocess.run() must
+    suppress console windows."""
     hits = []
-    for path in _root_py_files():
+    for path in _root_py_files() + _packaging_py_files():
         if path.name.startswith("test_"):
             continue
-        if path.name in SUBPROCESS_ALLOWLIST:
+        if _rel(path) in SUBPROCESS_ALLOWLIST:
             continue
         lines = _read_lines(path)
         text = "\n".join(lines)
