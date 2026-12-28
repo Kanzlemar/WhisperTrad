@@ -104,14 +104,15 @@ class ResolveTest(unittest.TestCase):
 
     def test_registry_entry_with_missing_dir_keeps_preset_source(self):
         """A vanished checkpoint dir resolves like a missing local preset."""
-        missing = os.path.join("Z:", os.sep, "no", "such", "dir")
-        installed = [{"id": "whisper-large-v2-cantonese", "engine": "whisper",
-                      "repo": "simonl0909/x", "source_dir": missing, "languages": [],
-                      "size_bytes": 1, "builtin": False, "label": "X"}]
-        engine, source = mr.resolve(_cfg(installed=installed),
-                                    "whisper-large-v2-cantonese")
-        self.assertEqual(engine, "whisper")
-        self.assertEqual(source, mr.preset_source("whisper-large-v2-cantonese"))
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "no-such-dir")
+            installed = [{"id": "whisper-large-v2-cantonese", "engine": "whisper",
+                          "repo": "simonl0909/x", "source_dir": missing, "languages": [],
+                          "size_bytes": 1, "builtin": False, "label": "X"}]
+            engine, source = mr.resolve(_cfg(installed=installed),
+                                        "whisper-large-v2-cantonese")
+            self.assertEqual(engine, "whisper")
+            self.assertEqual(source, mr.preset_source("whisper-large-v2-cantonese"))
 
     def test_local_sources_resolve_at_use_time(self):
         """CT2 preset sources follow a monkeypatched paths.models_dir."""
