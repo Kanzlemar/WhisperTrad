@@ -140,3 +140,27 @@ Terms used across the WhisperTrad docs and design notes.
   encapsulating language gating (`should_convert`), OpenCC `s2hk` conversion,
   and Cantonese colloquial phrase corrections (`POST_FIX`) behind a single
   `shape(text, language, cfg)` interface.
+
+## GPU 分析與模型建議 (GPU analysis & model recommendation)
+
+- **GPU 分析 (GPU analysis)**: 設定視窗「模型」分頁入面嘅一次快照 — 顯卡名、
+  總 VRAM、可用 VRAM、CUDA 狀態。入「模型」分頁時刷新一次，亦可撳
+  「重新檢查」。只讀 app 用嗰張 GPU（CUDA device 0）。_Avoid_: GPU 監控、跑分
+  （唔係持續監測，亦唔係 benchmark）。
+- **VRAM 需求 (VRAM requirement)**: 每款模型目錄 model 喺一個指定 compute
+  type 下嘅顯存估算，分兩級 —「最低」係量度工具實測嘅峰值（載入 + 一次聽寫），
+  「建議」係最低 + 1 GB。只覆蓋有實測數據嘅 compute type（float16、
+  int8_float16）；冇數據就係「未評估」。_Avoid_: VRAM 用量（用量係實際用咗幾多）。
+- **實測峰值 (measured peak)**: `tools/measure_vram.py` 喺 RTX 3080 10 GB 上，
+  由載入 model 到跑完一段聽寫期間，用 nvidia-smi 抽樣度到嘅最高 VRAM 用量
+  （減去載入前 baseline）。最低 VRAM 就係呢個數；UI 仍然標明「估算」，因為
+  實際用量會跟 driver、beam size 同錄音長度變。
+- **VRAM 適合度 (fit)**: 用 GPU 總 VRAM 對比 model 嘅最低／建議，得出三級 —
+  「夠」（≥ 建議）、「勉強」（≥ 最低但 < 建議）、「唔夠」（< 最低）。
+  可用 VRAM 低過最低只係另一個提醒，唔改級別。_Avoid_: 相容（唔止講 VRAM）。
+- **模型建議 (model recommendation)**: 跟「語言→模型推介表」次序，揀第一個
+  總 VRAM ≥ 最低嘅目錄 model。GPU 只係門檻，唔改語言排序；「勉強」都照建議
+  並標明。語言設定係 `auto` 時當廣東話（yue）計。建議唔會自動套用 — 要用戶
+  撳「用呢個」或「安裝並使用」。_Avoid_: 自動選擇。
+- **未評估 (unassessed)**: 自訂 repo 安裝、冇策展 VRAM 需求嘅 model 嘅狀態；
+  唔顯示 VRAM 數字，亦唔顯示適合度標記。
