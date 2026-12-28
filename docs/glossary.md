@@ -150,7 +150,8 @@ Terms used across the WhisperTrad docs and design notes.
 - **VRAM 需求 (VRAM requirement)**: 每款模型目錄 model 喺一個指定 compute
   type 下嘅顯存估算，分兩級 —「最低」係量度工具實測嘅峰值（載入 + 一次聽寫），
   「建議」係最低 + 1 GB。只覆蓋有實測數據嘅 compute type（float16、
-  int8_float16）；冇數據就係「未評估」。_Avoid_: VRAM 用量（用量係實際用咗幾多）。
+  int8_float16；SenseVoice 只量 float16，因為 loader 寫死咗）；冇數據就係
+  「未評估」。_Avoid_: VRAM 用量（用量係實際用咗幾多）。
 - **實測峰值 (measured peak)**: `tools/measure_vram.py` 喺 RTX 3080 10 GB 上，
   由載入 model 到跑完一段聽寫期間，用 nvidia-smi 抽樣度到嘅最高 VRAM 用量
   （減去載入前 baseline）。最低 VRAM 就係呢個數；UI 仍然標明「估算」，因為

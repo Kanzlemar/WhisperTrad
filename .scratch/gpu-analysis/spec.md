@@ -1,6 +1,6 @@
 # Spec — GPU 分析與模型建議 (GPU analysis & model recommendation)
 
-Status: agreed in grilling (2026-12-28) — not implemented.
+Status: done — agreed in grilling and implemented 2026-12-28.
 
 ## Problem Statement
 
@@ -68,35 +68,42 @@ Status: agreed in grilling (2026-12-28) — not implemented.
   exception to the GUI. Injectable runner so tests never touch the machine.
 - **VRAM table — owned by `model_manager` (same owner as 模型目錄).**
   `VRAM_PEAKS_MIB[(model_id, compute_type)] = peak_mib` holds the measured
-  peaks (float16 and int8_float16 for each of the nine catalog models).
-  最低 is the peak; 建議 = peak + 1024 MiB — derived in code, not stored. A
+  peaks: float16 and int8_float16 for the Whisper models, float16 only for
+  SenseVoice (its loader hardcodes float16). 最低 is the peak; 建議 = peak +
+  1024 MiB (`VRAM_HEADROOM_MIB`) — derived in `vram_requirement`, not stored. A
   missing `(id, compute_type)` pair is 未評估 (no numbers, no badge), never a
   formula guess. A header comment records the GPU (RTX 3080 10 GB), driver,
   ctranslate2 version, date, and the tool that produced the numbers.
 - **Fit + recommendation — new pure module `model_fit.py`** (no Qt, no GPU
   calls). `fit_level(total_mib, min_mib, rec_mib)` → good/tight/low;
-  `recommend(language, total_mib, compute_type, ...)` → (model_id, level) or
-  None. Language mapping: `auto` → yue; `zh-CN`/`zh-TW` → zh; `yue`/`en` as
+  `recommend(language, total_mib, requested_compute_type, supported)` → a
+  dict (model_id, level, language, min_mib, rec_mib, compute_type) or None.
+  Language mapping: `auto` → yue; `zh-CN`/`zh-TW` → zh; `yue`/`en` as
   themselves. It reads the language shortlist and catalog from
   `model_manager` (no second copy of the order). Returns None when no
   shortlist model meets 最低.
 - **Effective compute type.** Same resolution as the transcriber:
   `resolve_compute_type("cuda", cfg["model"].get("compute_type"))` using the
-  probe's supported types. If the resolved type has no measured entry →
+  probe's supported types; SenseVoice (funasr) is always float16 because its
+  loader ignores compute_type. If the resolved type has no measured entry →
   未評估. When `device` is `cpu` the app shows 「而家用 CPU 聽寫」 and keeps
   showing the GPU snapshot + GPU fit badges (the badge describes the GPU; the
   compute type is resolved the CUDA way); when CUDA is unusable no badge is
   shown. Displayed numbers: GB to one decimal (MiB ÷ 1024).
 - **Measurement tool — `tools/measure_vram.py`.** For each catalog model ×
-  measured compute type: load fresh through the real loader (the same
-  faster-whisper / funasr path the app uses, same checkpoint the app would
-  load), run one `bench/*.wav` clip (~10–14 s) with the app's default
-  transcription settings, and sample `nvidia-smi --query-gpu=memory.used`
-  in a thread (≈100–200 ms) during load and inference. Peak = max sample −
-  baseline before loading. Outputs a table + JSON that feeds
-  `VRAM_PEAKS_MIB`. Runs on the RTX 3080 10 GB; covers float16 and
-  int8_float16 for all nine catalog models (eight are already cached;
-  `whisper-tiny` is a 75 MB download).
+  measured compute type: one fresh subprocess (no leaked allocations), load
+  the catalog checkpoint through the real loader (the same faster-whisper /
+  funasr path the app uses), run `bench/錄製 (4).wav` (14.4 s) with the app's
+  default transcription settings (including the language="zh" retry for
+  Cantonese fine-tunes), and sample `nvidia-smi --query-gpu=memory.used`
+  every ~0.1 s in a thread during load and inference. Peak = highest sample −
+  lowest sample before loading. Outputs a table + JSON that feeds
+  `VRAM_PEAKS_MIB`; `--merge` adds a re-measured pair to an existing JSON.
+  Measured on the RTX 3080 10 GB. Sources: the catalog repo for CT2 models,
+  a fresh full-precision (quantization=None) CT2 conversion for
+  `whisper-large-v2-cantonese` and the existing full-precision
+  `.models/whisper-small-cantonese` for the small fine-tune — i.e. what
+  模型庫 installs. Raw run: `.scratch/gpu-analysis/vram-measurements.json`.
 - **GUI — `settings_gui.py`.**
   - `_ModelPage` gets a third tile, **「GPU 與建議」**, full-width under the
     two existing tiles: GPU name / total / free / CUDA state, the
@@ -111,12 +118,34 @@ Status: agreed in grilling (2026-12-28) — not implemented.
   - 「用呢個」 selects the matching preset id in `self.model`
     (`<catalog id>` when it is a built-in preset option, else
     `installed:<catalog id>` after install) — it never calls `save()`.
+    `model_resolution.preset_for_catalog` owns the mapping
+    (`whisper-large-v3-turbo` → `whisper-turbo`).
+  - After an install the model combo is rebuilt
+    (`_ModelPage._fill_model_options`) so the newly installed model is
+    selectable; the 「安裝並使用」 path (`install_and_select`) then selects it.
   - The tile follows the unsaved widget choices (language, device) live, like
     the 目前模型 tile does; saving makes them the new cfg.
   - `free < 最低` adds a reminder line in the tile (not a badge change).
 - **What does not change**: the catalog, the language shortlist, install /
-  uninstall flows, `settings.json` schema, the transcriber, and the model
-  dropdown options. No new settings keys.
+  uninstall flows, `settings.json` schema, and the transcriber. No new
+  settings keys.
+
+### Measured VRAM peaks (MiB)
+
+RTX 3080 10 GB · driver 621.40 · ctranslate2 4.8.1 · 2026-12-28 ·
+`bench/錄製 (4).wav` (14.4 s) · baseline subtracted.
+
+| Model | float16 | int8_float16 |
+|---|---:|---:|
+| sensevoice | 1294 | — (loader hardcodes float16) |
+| whisper-tiny | 374 | 296 |
+| whisper-base | 451 | 372 |
+| whisper-small | 961 | 612 |
+| whisper-medium | 2389 | 1356 |
+| whisper-large-v3 | 4131 | 2450 |
+| whisper-large-v3-turbo | 2331 | 1362 |
+| whisper-small-cantonese | 894 | 622 |
+| whisper-large-v2-cantonese | 4333 | 2419 |
 
 ## Testing Decisions
 
@@ -134,7 +163,7 @@ Status: agreed in grilling (2026-12-28) — not implemented.
   badges for 夠／勉強／唔夠／未評估. Same `_pump()` style as the existing GUI
   tests, no rendered window.
 - `model_manager` — VRAM table lookup / requirement derivation; every catalog
-  id has a float16 and int8_float16 entry (guard against a new catalog model
+  id has its measured compute-type entries (guard against a new catalog model
   shipping without numbers).
 - `tools/measure_vram.py` is a dev tool; its numbers are committed in the
   table with provenance, not produced in CI.
@@ -161,7 +190,12 @@ Status: agreed in grilling (2026-12-28) — not implemented.
   is not part of this spec.
 - Eight of the nine catalog models are already in local caches
   (`HF_HOME=D:\hf-cache`, `MODELSCOPE_CACHE=D:\ms-cache`); only
-  `whisper-tiny` (75 MB) is missing.
+  `whisper-tiny` (75 MB) was missing and was downloaded for the measurement.
+- `whisper-large-v2-cantonese` needed a fresh full-precision conversion
+  (the `.models` copy on this dev machine is an old int8_float16 conversion);
+  it was converted into `.tmp/measure/` only for the measurement, not
+  installed into the app's models dir. `whisper-large-v3` was measured from
+  the catalog's Systran repo, not the local int8 conversion.
 - Glossary terms added to `docs/glossary.md`: GPU 分析, VRAM 需求, 實測峰值,
   VRAM 適合度, 模型建議, 未評估.
 - No ADR: these are reversible UI/data decisions, and the reasoning is
