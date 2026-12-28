@@ -319,9 +319,10 @@ class PresetMappingTest(unittest.TestCase):
         """HF size strings pass through; a missing local CT2 dir falls to the
         bundled whisper-small-cantonese checkpoint (offline-safe)."""
         self.assertEqual(resolve_whisper_source("large-v3-turbo"), "large-v3-turbo")
-        missing = os.path.join("Z:", os.sep, "no", "such", "dir")
         bundled = PRESETS["whisper-small-cantonese"]["source"]
-        self.assertEqual(resolve_whisper_source(missing), bundled)
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "no-such-dir")
+            self.assertEqual(resolve_whisper_source(missing), bundled)
 
     def test_engine_fallback_prefers_bundled_cantonese_when_present(self):
         """engine_fallback_source returns the bundled CT2 dir when on disk,
@@ -597,16 +598,18 @@ class InstalledRegistryTest(unittest.TestCase):
         """An installed preset whose dir vanished resolves like a missing local
         checkpoint (bundled fallback), not a crash."""
         cfg = copy.deepcopy(DEFAULTS)
-        cfg["model"]["installed"] = [{
-            "id": "gone", "engine": "whisper", "repo": "me/gone",
-            "source_dir": os.path.join("Z:", os.sep, "gone"), "languages": [],
-            "size_bytes": 1, "builtin": False, "label": "Gone",
-        }]
-        cfg["model"]["preset"] = "installed:gone"
-        engine, source, device, compute_type = preset_params(cfg)
-        self.assertEqual(engine, "whisper")
-        self.assertEqual(resolve_whisper_source(source),
-                         PRESETS["whisper-small-cantonese"]["source"])
+        with tempfile.TemporaryDirectory() as d:
+            source_dir = os.path.join(d, "gone")
+            cfg["model"]["installed"] = [{
+                "id": "gone", "engine": "whisper", "repo": "me/gone",
+                "source_dir": source_dir, "languages": [],
+                "size_bytes": 1, "builtin": False, "label": "Gone",
+            }]
+            cfg["model"]["preset"] = "installed:gone"
+            engine, source, device, compute_type = preset_params(cfg)
+            self.assertEqual(engine, "whisper")
+            self.assertEqual(resolve_whisper_source(source),
+                             PRESETS["whisper-small-cantonese"]["source"])
 
 
 class SettingsPathTest(unittest.TestCase):

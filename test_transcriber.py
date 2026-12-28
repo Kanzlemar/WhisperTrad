@@ -4,6 +4,7 @@
 import copy
 import os
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -252,11 +253,12 @@ class FallbackTest(unittest.TestCase):
         sense = FakeSense("<|yue|>\uFEFF佢好")
         tr, loaded, _ = make_transcriber(sense=sense, whisper=FakeWhisper())
         cfg = make_cfg("whisper-large-v2-cantonese")
-        missing = os.path.join("Z:", os.sep, "gone", "checkpoint")
-        with mock.patch.object(
-                mr, "resolve_whisper_source", return_value=missing), \
-                mock.patch.object(tr, "_whisper_models", {}):
-            t = tr.transcribe("x.wav", cfg)
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "gone", "checkpoint")
+            with mock.patch.object(
+                    mr, "resolve_whisper_source", return_value=missing), \
+                    mock.patch.object(tr, "_whisper_models", {}):
+                t = tr.transcribe("x.wav", cfg)
         self.assertEqual(t.text, "佢好")
         self.assertEqual(t.backend_label, "SenseVoice")
         self.assertEqual(loaded, [])
