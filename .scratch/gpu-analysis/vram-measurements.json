@@ -1,0 +1,198 @@
+{
+  "gpu": "NVIDIA GeForce RTX 3080",
+  "total_mib": 10240,
+  "driver": "621.40",
+  "ctranslate2": "4.8.1",
+  "measured_at": "2026-12-28T11:06:07",
+  "clip": "bench\\錄製 (4).wav",
+  "clip_seconds": 14.4,
+  "results": [
+    {
+      "model": "sensevoice",
+      "compute_type": "float16",
+      "source": "FunAudioLLM/SenseVoiceSmall",
+      "baseline_mib": 4764,
+      "peak_used_mib": 6058,
+      "peak_mib": 1294,
+      "seconds": 41.6,
+      "samples": 241,
+      "text_chars": 100
+    },
+    {
+      "model": "whisper-tiny",
+      "compute_type": "float16",
+      "source": "Systran/faster-whisper-tiny",
+      "baseline_mib": 4786,
+      "peak_used_mib": 5160,
+      "peak_mib": 374,
+      "seconds": 14.7,
+      "samples": 74,
+      "text_chars": 41
+    },
+    {
+      "model": "whisper-tiny",
+      "compute_type": "int8_float16",
+      "source": "Systran/faster-whisper-tiny",
+      "baseline_mib": 4771,
+      "peak_used_mib": 5067,
+      "peak_mib": 296,
+      "seconds": 5.3,
+      "samples": 38,
+      "text_chars": 41
+    },
+    {
+      "model": "whisper-base",
+      "compute_type": "float16",
+      "source": "Systran/faster-whisper-base",
+      "baseline_mib": 4764,
+      "peak_used_mib": 5215,
+      "peak_mib": 451,
+      "seconds": 7.0,
+      "samples": 47,
+      "text_chars": 46
+    },
+    {
+      "model": "whisper-base",
+      "compute_type": "int8_float16",
+      "source": "Systran/faster-whisper-base",
+      "baseline_mib": 4767,
+      "peak_used_mib": 5139,
+      "peak_mib": 372,
+      "seconds": 5.4,
+      "samples": 37,
+      "text_chars": 47
+    },
+    {
+      "model": "whisper-small",
+      "compute_type": "float16",
+      "source": "Systran/faster-whisper-small",
+      "baseline_mib": 4772,
+      "peak_used_mib": 5733,
+      "peak_mib": 961,
+      "seconds": 11.4,
+      "samples": 74,
+      "text_chars": 43
+    },
+    {
+      "model": "whisper-small",
+      "compute_type": "int8_float16",
+      "source": "Systran/faster-whisper-small",
+      "baseline_mib": 4776,
+      "peak_used_mib": 5388,
+      "peak_mib": 612,
+      "seconds": 6.4,
+      "samples": 43,
+      "text_chars": 45
+    },
+    {
+      "model": "whisper-medium",
+      "compute_type": "float16",
+      "source": "Systran/faster-whisper-medium",
+      "baseline_mib": 4764,
+      "peak_used_mib": 7153,
+      "peak_mib": 2389,
+      "seconds": 35.5,
+      "samples": 212,
+      "text_chars": 42
+    },
+    {
+      "model": "whisper-medium",
+      "compute_type": "int8_float16",
+      "source": "Systran/faster-whisper-medium",
+      "baseline_mib": 4800,
+      "peak_used_mib": 6156,
+      "peak_mib": 1356,
+      "seconds": 9.2,
+      "samples": 60,
+      "text_chars": 42
+    },
+    {
+      "model": "whisper-large-v3",
+      "compute_type": "float16",
+      "source": "Systran/faster-whisper-large-v3",
+      "baseline_mib": 4764,
+      "peak_used_mib": 8895,
+      "peak_mib": 4131,
+      "seconds": 95.6,
+      "samples": 551,
+      "text_chars": 41
+    },
+    {
+      "model": "whisper-large-v3",
+      "compute_type": "int8_float16",
+      "source": "Systran/faster-whisper-large-v3",
+      "baseline_mib": 4532,
+      "peak_used_mib": 6982,
+      "peak_mib": 2450,
+      "seconds": 27.2,
+      "samples": 162,
+      "text_chars": 42
+    },
+    {
+      "model": "whisper-large-v3-turbo",
+      "compute_type": "float16",
+      "source": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "baseline_mib": 4534,
+      "peak_used_mib": 6865,
+      "peak_mib": 2331,
+      "seconds": 18.7,
+      "samples": 120,
+      "text_chars": 47
+    },
+    {
+      "model": "whisper-large-v3-turbo",
+      "compute_type": "int8_float16",
+      "source": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "baseline_mib": 4547,
+      "peak_used_mib": 5909,
+      "peak_mib": 1362,
+      "seconds": 8.8,
+      "samples": 58,
+      "text_chars": 45
+    },
+    {
+      "model": "whisper-small-cantonese",
+      "compute_type": "float16",
+      "source": "D:\\Kevin\\Git-Repo\\WhisperTrad\\.models\\whisper-small-cantonese",
+      "baseline_mib": 4562,
+      "peak_used_mib": 5456,
+      "peak_mib": 894,
+      "seconds": 14.5,
+      "samples": 94,
+      "text_chars": 43
+    },
+    {
+      "model": "whisper-small-cantonese",
+      "compute_type": "int8_float16",
+      "source": "D:\\Kevin\\Git-Repo\\WhisperTrad\\.models\\whisper-small-cantonese",
+      "baseline_mib": 4537,
+      "peak_used_mib": 5159,
+      "peak_mib": 622,
+      "seconds": 6.0,
+      "samples": 42,
+      "text_chars": 43
+    },
+    {
+      "model": "whisper-large-v2-cantonese",
+      "compute_type": "float16",
+      "source": ".tmp\\measure\\whisper-large-v2-cantonese-fp32",
+      "baseline_mib": 4550,
+      "peak_used_mib": 8883,
+      "peak_mib": 4333,
+      "seconds": 75.0,
+      "samples": 460,
+      "text_chars": 44
+    },
+    {
+      "model": "whisper-large-v2-cantonese",
+      "compute_type": "int8_float16",
+      "source": ".tmp\\measure\\whisper-large-v2-cantonese-fp32",
+      "baseline_mib": 4548,
+      "peak_used_mib": 6967,
+      "peak_mib": 2419,
+      "seconds": 83.8,
+      "samples": 519,
+      "text_chars": 44
+    }
+  ]
+}
