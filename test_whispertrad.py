@@ -7,7 +7,9 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -261,6 +263,117 @@ class StartTrayMissingDepsTest(unittest.TestCase):
         content = self._log_content()
         self.assertIn("tray init failed", content)
         self.assertIn("PIL", content)
+
+
+class PystrayMessageFilterPatchTest(unittest.TestCase):
+    """Regression: ChangeWindowMessageFilterEx raising WinError 5 across a
+    UIPI boundary killed the whole pystray tray thread (no icon, no Settings).
+    Only that exact denial may be swallowed; other errors must propagate."""
+
+    def test_winerror_5_is_swallowed_and_logged(self):
+        def denied(hwnd, message, action, change_filter):
+            e = PermissionError(13, "存取被拒。")
+            e.winerror = 5
+            raise e
+
+        fake_win32 = types.SimpleNamespace(
+            ChangeWindowMessageFilterEx=denied)
+        logged = []
+        with mock.patch.object(whispertrad, "log", logged.append):
+            self.assertTrue(
+                whispertrad._patch_pystray_message_filter(fake_win32))
+            result = fake_win32.ChangeWindowMessageFilterEx(
+                1234, 0x0312, 0, None)
+        self.assertTrue(result)
+        self.assertEqual(len(logged), 1)
+        self.assertIn("WinError 5", logged[0])
+
+    def test_other_oserror_propagates(self):
+        def raise_87(hwnd, message, action, change_filter):
+            e = OSError(87, "invalid parameter")
+            e.winerror = 87
+            raise e
+
+        fake_win32 = types.SimpleNamespace(
+            ChangeWindowMessageFilterEx=raise_87)
+        with mock.patch.object(whispertrad, "log", lambda m: None):
+            self.assertTrue(
+                whispertrad._patch_pystray_message_filter(fake_win32))
+            with self.assertRaises(OSError) as cm:
+                fake_win32.ChangeWindowMessageFilterEx(1, 2, 3, None)
+        self.assertEqual(cm.exception.winerror, 87)
+
+    def test_other_exception_propagates(self):
+        def boom(hwnd, message, action, change_filter):
+            raise RuntimeError("boom")
+
+        fake_win32 = types.SimpleNamespace(ChangeWindowMessageFilterEx=boom)
+        with mock.patch.object(whispertrad, "log", lambda m: None):
+            self.assertTrue(
+                whispertrad._patch_pystray_message_filter(fake_win32))
+            with self.assertRaises(RuntimeError):
+                fake_win32.ChangeWindowMessageFilterEx(1, 2, 3, None)
+
+    def test_patch_is_idempotent(self):
+        def ok(hwnd, message, action, change_filter):
+            return 1
+
+        fake_win32 = types.SimpleNamespace(
+            ChangeWindowMessageFilterEx=ok)
+        self.assertTrue(whispertrad._patch_pystray_message_filter(fake_win32))
+        wrapper = fake_win32.ChangeWindowMessageFilterEx
+        self.assertFalse(
+            whispertrad._patch_pystray_message_filter(fake_win32))
+        self.assertIs(fake_win32.ChangeWindowMessageFilterEx, wrapper)
+
+    def test_missing_attribute_returns_false(self):
+        fake_win32 = types.SimpleNamespace()
+        self.assertFalse(
+            whispertrad._patch_pystray_message_filter(fake_win32))
+
+    def test_start_tray_patches_before_starting_tray_thread(self):
+        events = []
+        started = threading.Event()
+
+        class FakeIcon:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def run(self):
+                events.append("thread")
+                started.set()
+
+        fake_pystray = types.SimpleNamespace(
+            Menu=lambda *a, **k: object(),
+            MenuItem=lambda *a, **k: object(),
+            Icon=FakeIcon)
+        fake_pil = types.SimpleNamespace(Image=object(), ImageDraw=object())
+        fake_app_icon = types.SimpleNamespace(
+            is_light_taskbar=lambda: False,
+            render_tray_icon=lambda state, size, light_taskbar: object())
+
+        def fake_patch():
+            events.append("patch")
+            return True
+
+        saved_icons = whispertrad._tray_icons
+        saved_icon = whispertrad._tray_icon
+        self.addCleanup(setattr, whispertrad, "_tray_icons", saved_icons)
+        self.addCleanup(setattr, whispertrad, "_tray_icon", saved_icon)
+        with mock.patch.dict(sys.modules, {
+                "pystray": fake_pystray,
+                "PIL": fake_pil,
+                "app_icon": fake_app_icon}), \
+                mock.patch.object(whispertrad, "_patch_pystray_message_filter",
+                                  fake_patch), \
+                mock.patch.object(whispertrad, "current_settings",
+                                  lambda: {}), \
+                mock.patch.object(whispertrad.model_resolution,
+                                  "backend_label", lambda cfg: "Fake"):
+            whispertrad._start_tray()
+        self.assertTrue(started.wait(2), "tray thread should have started")
+        self.assertIn("patch", events)
+        self.assertLess(events.index("patch"), events.index("thread"))
 
 
 class StartupOrderTest(unittest.TestCase):

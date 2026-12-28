@@ -521,6 +521,44 @@ def diagnose_mic():
     threading.Thread(target=worker, daemon=True, name="mic-diagnosis").start()
 
 
+def _patch_pystray_message_filter(win32_mod=None):
+    """Make pystray tolerate WinError 5 from ChangeWindowMessageFilterEx.
+
+    pystray calls this in _create_window() to receive WM_TASKBARCREATED when
+    elevated. Across a Windows UIPI/permission boundary (e.g. launched from
+    rustyfiles.exe or a restricted shell) the call raises PermissionError
+    (WinError 5), killing the tray thread. Swallow only that exact error and
+    return Win32 TRUE (1); every other error still propagates.
+    """
+    if win32_mod is None:
+        try:
+            import pystray._util.win32 as win32_mod
+        except Exception:
+            return False
+    orig = getattr(win32_mod, "ChangeWindowMessageFilterEx", None)
+    if orig is None or getattr(orig, "_whispertrad_safe", False):
+        return False
+    logged = [False]
+
+    def safe_change_window_message_filter_ex(
+            hwnd, message, action, change_filter):
+        try:
+            return orig(hwnd, message, action, change_filter)
+        except OSError as e:
+            if getattr(e, "winerror", None) != 5:
+                raise
+            if not logged[0]:
+                logged[0] = True
+                log("tray: ChangeWindowMessageFilterEx denied (WinError 5); "
+                    "continuing without WM_TASKBARCREATED filter")
+            return 1
+
+    safe_change_window_message_filter_ex._whispertrad_safe = True
+    win32_mod.ChangeWindowMessageFilterEx = \
+        safe_change_window_message_filter_ex
+    return True
+
+
 def _start_tray():
     """Optional pystray tray icon: 設定 / 暫停錄音 / 咪高峰診斷 / Debug Log / 退出.
 
@@ -537,6 +575,7 @@ def _start_tray():
         log("tray init failed: pystray/PIL unavailable %r "
             "-- no tray icon, Settings unreachable" % (e,))
         return
+    _patch_pystray_message_filter()
     try:
         import app_icon
         light_bar = app_icon.is_light_taskbar()
