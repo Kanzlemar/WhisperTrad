@@ -25,7 +25,6 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIST = os.path.join(REPO, "dist")
 # Writable user data beside the exe that --preserve-user-data carries across
 # a rebuild. Only these entries are touched; distpath itself is never deleted.
 USER_DATA_ENTRIES = ("models", "settings.json", "app.log")
