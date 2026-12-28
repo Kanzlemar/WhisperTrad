@@ -12,7 +12,9 @@ import threading
 import audio_io
 import autostart
 import config_store
+import gpu_info
 import hotkey_chord
+import model_fit
 import model_hub
 import model_manager as mm
 import model_resolution as mr
@@ -1254,6 +1256,211 @@ if _HAS_GUI:
             if idx >= 0 and idx != self.currentIndex():
                 self.setCurrentIndex(idx)
 
+    class _GpuTile(_Tile):
+        """「GPU 與建議」tile: GPU 分析 + VRAM 需求 + 模型建議.
+
+        Reads a gpu_info.probe() snapshot and shows the GPU name / total /
+        free VRAM / CUDA state, the recommended model (model_fit.recommend)
+        with its 最低/建議 VRAM and fit level, and the 用呢個 / 安裝並使用
+        action. 重新檢查 re-probes. Nothing here blocks a choice or switches
+        the model by itself.
+        """
+
+        def __init__(self, win, parent=None):
+            super().__init__(parent)
+            self.win = win
+            self.setAccessibleName("GPU 與建議")
+            self._snapshot = None
+            self._recommendation = None
+            self._probing = False
+            self._probe = None
+
+            head = QtWidgets.QHBoxLayout()
+            head.setContentsMargins(0, 0, 0, 0)
+            head.setSpacing(8)
+            self.caption_label = _TileLabel("GPU 與建議", "TileCaption")
+            self.refresh_btn = _TileAction("重新檢查 →", self)
+            self.refresh_btn.setAccessibleName("重新檢查 GPU")
+            self.refresh_btn.clicked.connect(self.start_probe)
+            head.addWidget(self.caption_label)
+            head.addStretch(1)
+            head.addWidget(self.refresh_btn)
+            self.body.addLayout(head)
+
+            self.gpu_label = _TileLabel("檢查緊 GPU…", "TileValueCompact")
+            self.gpu_label.setWordWrap(True)
+            self.body.addWidget(self.gpu_label)
+
+            self.vram_label = _TileLabel("", "TileHelper")
+            self.vram_label.setWordWrap(True)
+            self.body.addWidget(self.vram_label)
+
+            self.cuda_label = _TileLabel("", "TileHelper")
+            self.cuda_label.setWordWrap(True)
+            self.body.addWidget(self.cuda_label)
+
+            self.rec_label = _TileLabel("", "TileValueCompact")
+            self.rec_label.setWordWrap(True)
+            self.body.addWidget(self.rec_label)
+
+            self.detail_label = _TileLabel("", "TileHelper")
+            self.detail_label.setWordWrap(True)
+            self.body.addWidget(self.detail_label)
+
+            self.reminder_label = _TileLabel("", "TileHelper")
+            self.reminder_label.setWordWrap(True)
+            self.body.addWidget(self.reminder_label)
+
+            actions = QtWidgets.QHBoxLayout()
+            actions.setContentsMargins(0, 0, 0, 0)
+            actions.setSpacing(10)
+            self.apply_btn = _TileAction("用呢個 →", self)
+            self.apply_btn.setAccessibleName("用呢個模型")
+            self.apply_btn.clicked.connect(self._on_apply)
+            actions.addWidget(self.apply_btn)
+            actions.addStretch(1)
+            self.body.addLayout(actions)
+            self.apply_btn.setVisible(False)
+
+        # ---- probe lifecycle ----
+
+        def start_probe(self):
+            """Probe the GPU off the UI thread (one probe in flight at a time)."""
+            if self._probing:
+                return
+            self._probing = True
+            self.refresh_btn.setEnabled(False)
+            self.gpu_label.setText("檢查緊 GPU…")
+            self.vram_label.setText("")
+            probe = _GpuProbe()
+            probe.signals.done.connect(self.apply_snapshot)
+            self._probe = probe  # keep the QObject alive while the thread runs
+            probe.start()
+
+        def apply_snapshot(self, snap):
+            self._probing = False
+            self.refresh_btn.setEnabled(True)
+            self._snapshot = snap or {}
+            self._render()
+            page = getattr(self.win, "models_page", None)
+            if page is not None and hasattr(page, "set_gpu_snapshot"):
+                page.set_gpu_snapshot(self._snapshot)
+
+        # ---- rendering ----
+
+        def _language(self):
+            page = getattr(self.win, "language_page", None)
+            if page is not None:
+                return page.language.value()
+            return self.win.cfg.get("language", "auto")
+
+        def _device(self):
+            page = getattr(self.win, "model_page", None)
+            if page is not None:
+                return page.compute.value()
+            return self.win.cfg.get("model", {}).get("device", "cuda")
+
+        def _render(self, *_args):
+            snap = self._snapshot
+            if not snap:
+                self.gpu_label.setText("檢查緊 GPU…")
+                self.vram_label.setText("")
+                self.cuda_label.setText("")
+                self.rec_label.setText("")
+                self.detail_label.setText("")
+                self.reminder_label.setText("")
+                self._recommendation = None
+                self.apply_btn.setVisible(False)
+                return
+
+            ok = bool(snap.get("ok"))
+            total = snap.get("total_mib")
+            free = snap.get("free_mib")
+            if ok:
+                self.gpu_label.setText(snap.get("name") or "GPU")
+                self.vram_label.setText(
+                    "%s 總 · %s 可用" % (_fmt_gb(total), _fmt_gb(free)))
+            else:
+                self.gpu_label.setText("分析唔到 GPU")
+                self.vram_label.setText(snap.get("error") or "")
+
+            cuda_usable = bool(snap.get("cuda_usable"))
+            if cuda_usable:
+                self.cuda_label.setText("CUDA 可用")
+            else:
+                self.cuda_label.setText(
+                    "CUDA 用唔到：%s" % (snap.get("cuda_reason") or "原因不明"))
+
+            requested = self.win.cfg.get("model", {}).get("compute_type", "auto")
+            supported = snap.get("compute_types") or []
+            rec = None
+            if cuda_usable and ok and total is not None:
+                rec = model_fit.recommend(
+                    self._language(), total, requested, supported)
+            self._recommendation = rec
+
+            if not cuda_usable:
+                self.rec_label.setText("計唔到建議")
+                self.detail_label.setText("CUDA 用唔到，冇得比對 VRAM 需求。")
+            elif not ok or total is None:
+                self.rec_label.setText("計唔到建議")
+                self.detail_label.setText("讀唔到 GPU 嘅總 VRAM。")
+            elif rec is None:
+                self.rec_label.setText("冇建議 model 夠位")
+                self.detail_label.setText("")
+            else:
+                self.rec_label.setText(
+                    "建議：%s" % mr.label_of(rec["model_id"]))
+                self.detail_label.setText(
+                    "最低 %s · 建議 %s · %s · 以 %s 計" % (
+                        _fmt_gb(rec["min_mib"]), _fmt_gb(rec["rec_mib"]),
+                        _FIT_LABELS.get(rec["level"], rec["level"]),
+                        rec["compute_type"]))
+
+            reminder = ""
+            if self._device() == "cpu":
+                reminder = "而家用 CPU 聽寫；以上係呢張 GPU 嘅數字。"
+            if rec is not None and free is not None \
+                    and free < rec["min_mib"]:
+                reminder = (reminder + " 而家得 %s 可用，低過最低 %s；"
+                            "可能要關咗其他 GPU 程式先。"
+                            % (_fmt_gb(free), _fmt_gb(rec["min_mib"]))).strip()
+            self.reminder_label.setText(reminder)
+            self._refresh_apply_button()
+
+        def _refresh_apply_button(self, *_args):
+            rec = self._recommendation
+            if not rec:
+                self.apply_btn.setVisible(False)
+                return
+            preset = mr.preset_for_catalog(rec["model_id"], self.win.cfg)
+            if preset is not None:
+                self.apply_btn.setText("用呢個 →")
+                self.apply_btn.setAccessibleName("用呢個模型")
+            else:
+                self.apply_btn.setText("安裝並使用 →")
+                self.apply_btn.setAccessibleName("安裝並使用呢個模型")
+            self.apply_btn.setEnabled(True)
+            self.apply_btn.setVisible(True)
+
+        # ---- the one action ----
+
+        def _on_apply(self):
+            rec = self._recommendation
+            if not rec:
+                return
+            page = getattr(self.win, "model_page", None)
+            if page is None:
+                return
+            preset = mr.preset_for_catalog(rec["model_id"], self.win.cfg)
+            if preset is not None:
+                page.select_preset(preset)
+                return
+            entry = mm.catalog().get(rec["model_id"])
+            library = getattr(self.win, "models_page", None)
+            if entry is not None and library is not None:
+                library.install_and_select(entry)
+
     class _ModelPage(QtWidgets.QWidget):
         """模型 tab: 目前模型 summary + 模型選擇 (two real combos).
 
@@ -1304,16 +1511,8 @@ if _HAS_GUI:
             self.model.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
                                      QtWidgets.QSizePolicy.Fixed)
             self.model.setMinimumHeight(36)
-            opts = mr.preset_options_for(win.cfg)
-            for preset_id in opts:
-                self.model.addItem(mr.preset_label(preset_id, win.cfg),
-                                   userData=preset_id)
             current_preset = win.cfg["model"].get("preset", mr.DEFAULT_PRESET)
-            if current_preset in opts:
-                self.model.setCurrentIndex(opts.index(current_preset))
-            elif current_preset == "auto":
-                self.model.addItem("Auto (legacy)", userData="auto")
-                self.model.setCurrentIndex(self.model.count() - 1)
+            self._fill_model_options(current_preset)
             model_col.addWidget(self.model)
             fields.addLayout(model_col, 1)
 
@@ -1345,9 +1544,54 @@ if _HAS_GUI:
             self.tile_grid.add_tile(self.summary_tile, 0, 0)
             self.tile_grid.add_tile(self.selection_tile, 0, 1)
 
+            # ---- GPU 與建議: GPU 分析 + VRAM 需求 + 模型建議 (full width) ----
+            self.gpu_tile = _GpuTile(win, self)
+            self.tile_grid.grid.addWidget(self.gpu_tile, 1, 0, 1, 2)
+            self.tiles.append(self.gpu_tile)
+
             self.model.currentIndexChanged.connect(self._refresh_summary)
             self.compute.currentIndexChanged.connect(self._refresh_summary)
+            self.compute.currentIndexChanged.connect(self.gpu_tile._render)
+            self.model.currentIndexChanged.connect(
+                self.gpu_tile._refresh_apply_button)
             self._refresh_summary()
+
+        def _fill_model_options(self, select_preset=None):
+            """(Re)build the 聽寫模型 combo from the current cfg.
+
+            Called after an install so newly installed models become
+            selectable. Keeps the current choice unless select_preset says
+            otherwise. Signals stay connected: the live tiles and the dirty
+            state follow the final index.
+            """
+            combo = self.model
+            if select_preset is None:
+                select_preset = (combo.currentData() if combo.count() else
+                                 self.win.cfg["model"].get(
+                                     "preset", mr.DEFAULT_PRESET))
+            combo.clear()
+            opts = mr.preset_options_for(self.win.cfg)
+            for preset_id in opts:
+                combo.addItem(mr.preset_label(preset_id, self.win.cfg),
+                              userData=preset_id)
+            if select_preset not in opts and select_preset == "auto":
+                combo.addItem("Auto (legacy)", userData="auto")
+            idx = combo.findData(select_preset)
+            if idx < 0 and combo.count():
+                idx = 0
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+
+        def select_preset(self, preset_id):
+            """Select a preset in the 聽寫模型 combo (no save; footer commits)."""
+            idx = self.model.findData(preset_id)
+            if idx >= 0 and idx != self.model.currentIndex():
+                self.model.setCurrentIndex(idx)
+            return idx >= 0
+
+        def start_gpu_probe(self):
+            """Refresh the GPU 分析 snapshot (entering the 模型 tab / 重新檢查)."""
+            self.gpu_tile.start_probe()
 
         def _refresh_summary(self, *_args):
             """Keep the 目前模型 tile in step with the (possibly unsaved) choices."""
@@ -1702,6 +1946,16 @@ if _HAS_GUI:
             " background: {chip_bg}; border: 1px solid {border}; }}"
             "QLabel#ModelStatus[state=\"busy\"] {{ color: {accent_text};"
             " background: {accent_soft}; border: 1px solid {accent}; }}"
+            "QLabel#ModelFit {{ font-size: 11px; font-weight: 600;"
+            " padding: 2px 10px; border-radius: 9px; }}"
+            "QLabel#ModelFit[state=\"good\"] {{ color: {success};"
+            " background: {success_bg}; border: 1px solid {success_border}; }}"
+            "QLabel#ModelFit[state=\"tight\"] {{ color: {accent_text};"
+            " background: {accent_soft}; border: 1px solid {accent}; }}"
+            "QLabel#ModelFit[state=\"low\"] {{ color: {danger};"
+            " background: {chip_bg}; border: 1px solid {border}; }}"
+            "QLabel#ModelFit[state=\"unassessed\"] {{ color: {caption};"
+            " background: {chip_bg}; border: 1px solid {border}; }}"
             "QFrame#ModelRow {{ background: transparent; border: none;"
             " border-bottom: 1px solid {border}; }}"
             "QWidget#ModelList {{ background: transparent; border: none; }}"
@@ -1904,6 +2158,9 @@ if _HAS_GUI:
             # dashboard controls (save()/tests use them as the seam).
             self.hotkey_page = _HotkeyPage(self, self.dictation_page)
             self.language_page = _LanguagePage(self, self.dictation_page)
+            # the GPU tile's recommendation follows the (unsaved) language
+            self.language_page.language.currentIndexChanged.connect(
+                self.model_page.gpu_tile._render)
 
             layout = {
                 "dictation": [self.dictation_page],
@@ -1982,7 +2239,8 @@ if _HAS_GUI:
                          dp.trad_switch, dp.output_tile.action_button,
                          dp.model_tile.action_button]
             recording = [rp.device_tile.action_button, rp.test_mic_button]
-            model = [mp.model, mp.compute]
+            model = [mp.model, mp.compute, mp.gpu_tile.refresh_btn,
+                     mp.gpu_tile.apply_btn]
             library = [ms.search]
             for row in ms.rows.values():
                 # visual order: the row's action (安裝 or 刪除). Hidden ones
@@ -2008,6 +2266,9 @@ if _HAS_GUI:
             self.tab_stack.setCurrentWidget(self.tab_pages[key])
             for other, tab in self.tabs.items():
                 tab.setChecked(other == key)
+            if key == "model":
+                # 入「模型」tab 時做一次 GPU 分析（off the UI thread）
+                self.model_page.start_gpu_probe()
 
         # ---- dirty tracking / revert ----
 
@@ -2221,6 +2482,7 @@ if _HAS_GUI:
             # The controls now equal what is stored: the footer goes clean.
             self._saved_state = self._snapshot()
             self._refresh_dirty()
+            self.model_page.gpu_tile._render()
             try:
                 autostart.apply_intent(
                     enabled=cfg["general"]["start_at_login"], sync_task=True)
@@ -2355,6 +2617,41 @@ if _HAS_GUI:
             self.signals.state.emit("done")
 
 
+    class _GpuProbeSignals(QtCore.QObject):
+        """Thread->GUI signal carrier for the GPU 分析 probe."""
+
+        done = QtCore.Signal(dict)  # gpu_info.probe() snapshot
+
+
+    class _GpuProbe:
+        """Runs gpu_info.probe() on a plain thread and emits the snapshot.
+
+        The probe is injectable (tests substitute a fake snapshot) and never
+        raises into the GUI: an unexpected exception becomes an unavailable
+        snapshot with the reason in ``error``.
+        """
+
+        def __init__(self, probe=None, signals=None):
+            self._probe = probe or gpu_info.probe
+            self.signals = signals or _GpuProbeSignals()
+
+        def start(self):
+            threading.Thread(target=self._run, daemon=True).start()
+
+        def _run(self):
+            try:
+                snap = self._probe()
+            except Exception as e:  # probe() never raises, but stay safe
+                snap = {"ok": False, "name": "", "total_mib": None,
+                        "free_mib": None, "cuda_usable": False,
+                        "cuda_reason": "", "compute_types": [],
+                        "error": str(e)}
+            try:
+                self.signals.done.emit(snap)
+            except RuntimeError:
+                pass  # the window was closed before the probe finished
+
+
     class _ModelInstallSignals(QtCore.QObject):
         """Thread->GUI signal carrier for model downloads.
 
@@ -2434,6 +2731,8 @@ if _HAS_GUI:
             self._entries = {}
             self.rows = {}
             self.installing = {}
+            self._gpu_snapshot = None
+            self._select_after_install = None
             self.setAccessibleName("模型庫")
 
             # search: qfluentwidgets SearchLineEdit (a QLineEdit subclass, so
@@ -2586,6 +2885,18 @@ if _HAS_GUI:
             size = _TileLabel(_fmt_size(entry.get("size_bytes")), "ModelSize")
             size.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
                                QtWidgets.QSizePolicy.Fixed)
+            vram_text, fit_text, fit_state = self._vram_labels(entry["id"])
+            vram = _TileLabel(vram_text, "ModelSize")
+            vram.setAccessibleName(
+                "VRAM 需求：%s" % (vram_text or "檢查緊"))
+            vram.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                               QtWidgets.QSizePolicy.Fixed)
+            fit = _TileLabel(fit_text, "ModelFit")
+            fit.setProperty("state", fit_state)
+            fit.setAccessibleName(
+                "VRAM 適合度：%s" % (fit_text or "檢查緊"))
+            fit.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                              QtWidgets.QSizePolicy.Fixed)
             bar = QtWidgets.QProgressBar()
             bar.setObjectName("ModelProgress")
             bar.setFixedHeight(6)
@@ -2596,6 +2907,8 @@ if _HAS_GUI:
             bar.setVisible(False)
             bottom.addWidget(status)
             bottom.addWidget(size)
+            bottom.addWidget(vram)
+            bottom.addWidget(fit)
             bottom.addWidget(bar, 1)
             bottom.addStretch(0)
             text_col.addLayout(bottom)
@@ -2641,7 +2954,34 @@ if _HAS_GUI:
             return {"container": container, "bar": bar, "status": status,
                     "install_btn": install_btn, "delete_btn": delete_btn,
                     "title": title, "description": desc, "size": size,
-                    "name": name}
+                    "vram": vram, "fit": fit, "name": name}
+
+        # ---- GPU 分析: VRAM 需求 + 適合度 ----
+
+        def set_gpu_snapshot(self, snap):
+            """The GPU 分析 tile's snapshot; rows rebuild with fit badges."""
+            self._gpu_snapshot = snap
+            self.refresh()
+
+        def _vram_labels(self, model_id):
+            """(requirement text, fit text, fit state) for one catalog row."""
+            snap = self._gpu_snapshot
+            if not snap:
+                return "", "", "unassessed"
+            requested = self.win.cfg.get("model", {}).get(
+                "compute_type", "auto")
+            supported = snap.get("compute_types") or []
+            req = model_fit.requirement(model_id, requested, supported)
+            if req is None:
+                return "VRAM 未評估", "未評估", "unassessed"
+            text = "最低 %s · 建議 %s" % (
+                _fmt_gb(req["min_mib"]), _fmt_gb(req["rec_mib"]))
+            total = snap.get("total_mib")
+            if not snap.get("cuda_usable") or total is None:
+                return text, "", "unassessed"
+            level = model_fit.fit_level(
+                total, req["min_mib"], req["rec_mib"])
+            return text, _FIT_LABELS.get(level, level), level
 
         @staticmethod
         def _set_status(label, text, state):
@@ -2752,21 +3092,56 @@ if _HAS_GUI:
         def _on_install_done(self, cfg):
             self.win.apply_cfg(cfg)
             self.installing.clear()
+            pending = self._select_after_install
+            self._select_after_install = None
             self.refresh()
+            if pending:
+                self._finish_install_select(pending)
             InfoBar.success("安裝完成", "去「模型」嗰頁就可以揀。",
                             parent=self, position=InfoBarPosition.TOP)
 
         def _on_install_error(self, msg):
             self.installing.clear()
+            self._select_after_install = None
             self.refresh()
             InfoBar.error("安裝失敗", msg, parent=self,
                           position=InfoBarPosition.TOP)
 
         def _on_install_cancelled(self):
             self.installing.clear()
+            self._select_after_install = None
             self.refresh()
             InfoBar.info("已取消下載", "", parent=self,
                          position=InfoBarPosition.TOP)
+
+        def install_and_select(self, entry):
+            """模型建議的「安裝並使用」: existing install flow, then select.
+
+            After the install lands the model page rebuilds its dropdown and
+            selects the new model — still unsaved; the footer 儲存變更 commits.
+            """
+            model_id = entry["id"]
+            if self.installing:
+                InfoBar.info("仲有下載進行緊", "等佢完咗先開另一個。",
+                             parent=self, position=InfoBarPosition.TOP,
+                             duration=3000)
+                return
+            installed = installed_entry(self.win.cfg, model_id)
+            if installed is not None and os.path.isdir(
+                    installed.get("source_dir") or ""):
+                # already on disk: rebuild the (possibly stale) options and
+                # select it instead of installing again
+                self._finish_install_select(model_id)
+                return
+            self._select_after_install = model_id
+            self._install_entry(entry)
+
+        def _finish_install_select(self, model_id):
+            page = self.win.model_page
+            page._fill_model_options()
+            preset = mr.preset_for_catalog(model_id, self.win.cfg)
+            if preset is not None:
+                page.select_preset(preset)
 
         def _install_custom(self):
             repo = self.repo_input.text().strip()
@@ -2895,6 +3270,21 @@ def _fmt_size(n):
     if n >= 1e6:
         return "%.0f MB" % (n / 1e6)
     return "%.0f KB" % (n / 1e3)
+
+
+_FIT_LABELS = {
+    "good": "夠",
+    "tight": "勉強",
+    "low": "唔夠",
+    "unassessed": "未評估",
+}
+
+
+def _fmt_gb(mib):
+    """VRAM in GB (1 decimal) from MiB, for the GPU 分析 labels."""
+    if mib is None:
+        return "—"
+    return "%.1f GB" % (float(mib) / 1024.0)
 
 
 class LogTailer:

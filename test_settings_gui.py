@@ -2631,5 +2631,188 @@ class AccessibilityTabOrderTest(unittest.TestCase):
         self.assertTrue(win.is_dirty())
 
 
+class GpuAnalysisTabTest(unittest.TestCase):
+    """GPU 分析 + 模型建議: the 「GPU 與建議」 tile and the rows' fit badges."""
+
+    SNAP = {
+        "ok": True,
+        "name": "NVIDIA GeForce RTX 3080",
+        "total_mib": 10240,
+        "free_mib": 5500,
+        "cuda_usable": True,
+        "cuda_reason": "",
+        "compute_types": ["bfloat16", "float16", "float32", "int8",
+                          "int8_bfloat16", "int8_float16", "int8_float32"],
+        "error": "",
+    }
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _win(self):
+        from settings_gui import SettingsWindow
+        return SettingsWindow(os.path.join(self.tmp, "settings.json"))
+
+    def _saved_cfg(self):
+        with open(os.path.join(self.tmp, "settings.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_quietly(self, win):
+        with mock.patch.object(settings_gui.autostart, "apply_intent"), \
+                mock.patch.object(settings_gui.InfoBar, "success"):
+            return win.save()
+
+    def test_gpu_tile_shows_snapshot_and_recommendation(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        self.assertEqual(tile.caption_label.text(), "GPU 與建議")
+        tile.apply_snapshot(self.SNAP)
+        self.assertEqual(tile.gpu_label.text(), "NVIDIA GeForce RTX 3080")
+        self.assertEqual(tile.vram_label.text(), "10.0 GB 總 · 5.4 GB 可用")
+        self.assertEqual(tile.cuda_label.text(), "CUDA 可用")
+        self.assertEqual(tile.rec_label.text(),
+                         "建議：Whisper large-v2 (Cantonese)")
+        self.assertEqual(
+            tile.detail_label.text(),
+            "最低 2.4 GB · 建議 3.4 GB · 夠 · 以 int8_float16 計")
+        self.assertEqual(tile.apply_btn.text(), "用呢個 →")
+        self.assertFalse(tile.apply_btn.isHidden())
+        self.assertEqual(tile._recommendation["model_id"],
+                         "whisper-large-v2-cantonese")
+
+    def test_use_this_selects_the_model_and_footer_saves(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        tile.apply_snapshot(self.SNAP)
+        tile.apply_btn.click()
+        self.assertEqual(win.model_page.model.currentData(),
+                         "whisper-large-v2-cantonese")
+        self.assertTrue(win.is_dirty())
+        # not persisted yet: the footer 儲存變更 is the only commit point
+        self.assertEqual(win.cfg["model"]["preset"], "sensevoice")
+        self._save_quietly(win)
+        self.assertEqual(self._saved_cfg()["model"]["preset"],
+                         "whisper-large-v2-cantonese")
+
+    def test_english_uses_the_english_shortlist_and_the_turbo_preset(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        win.language_page.language.setCurrentText("en")
+        tile.apply_snapshot(self.SNAP)
+        self.assertEqual(tile._recommendation["model_id"],
+                         "whisper-large-v3-turbo")
+        self.assertEqual(tile.apply_btn.text(), "用呢個 →")
+        tile.apply_btn.click()
+        self.assertEqual(win.model_page.model.currentData(), "whisper-turbo")
+
+    def test_rows_show_vram_requirement_and_fit_badge(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        page.set_gpu_snapshot(self.SNAP)
+        row = page.rows["whisper-large-v2-cantonese"]
+        self.assertEqual(row["vram"].text(), "最低 2.4 GB · 建議 3.4 GB")
+        self.assertEqual(row["fit"].text(), "夠")
+        self.assertEqual(row["fit"].property("state"), "good")
+        # a 3 GB card: the same model is 勉強 (>= 最低, < 建議)
+        page.set_gpu_snapshot(dict(self.SNAP, total_mib=3000))
+        row = page.rows["whisper-large-v2-cantonese"]
+        self.assertEqual(row["fit"].text(), "勉強")
+        self.assertEqual(row["fit"].property("state"), "tight")
+        # 1 GB: 唔夠
+        page.set_gpu_snapshot(dict(self.SNAP, total_mib=1000))
+        row = page.rows["whisper-large-v2-cantonese"]
+        self.assertEqual(row["fit"].text(), "唔夠")
+        self.assertEqual(row["fit"].property("state"), "low")
+        # a custom repo model has no curated requirement → 未評估
+        self.assertEqual(page._vram_labels("my-custom-model"),
+                         ("VRAM 未評估", "未評估", "unassessed"))
+
+    def test_no_cuda_explains_and_shows_no_fit_badges(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        snap = dict(self.SNAP, cuda_usable=False,
+                    cuda_reason="ctranslate2 見唔到 CUDA 裝置")
+        tile.apply_snapshot(snap)
+        self.assertIn("CUDA 用唔到", tile.cuda_label.text())
+        self.assertEqual(tile.rec_label.text(), "計唔到建議")
+        self.assertTrue(tile.apply_btn.isHidden())
+        row = win.models_page.rows["whisper-large-v2-cantonese"]
+        self.assertEqual(row["vram"].text(), "最低 2.4 GB · 建議 3.4 GB")
+        self.assertEqual(row["fit"].text(), "")
+
+    def test_cpu_device_note_and_low_free_vram_reminder(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        tile.apply_snapshot(self.SNAP)
+        win.model_page.compute.setCurrentText("cpu")
+        self.assertIn("而家用 CPU 聽寫", tile.reminder_label.text())
+        win.model_page.compute.setCurrentText("cuda")
+        self.assertEqual(tile.reminder_label.text(), "")
+        tile.apply_snapshot(dict(self.SNAP, free_mib=1024))
+        self.assertIn("而家得 1.0 GB 可用", tile.reminder_label.text())
+        self.assertIn("低過最低 2.4 GB", tile.reminder_label.text())
+
+    def test_probe_runs_when_the_model_tab_is_shown(self):
+        calls = []
+
+        def fake_probe():
+            calls.append(1)
+            return dict(self.SNAP)
+
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        with mock.patch.object(settings_gui.gpu_info, "probe", fake_probe):
+            win.select_tab("model")
+            for _ in range(200):
+                _pump()
+                import time
+                time.sleep(0.01)
+                if win.model_page.gpu_tile._snapshot:
+                    break
+        self.assertTrue(calls)
+        tile = win.model_page.gpu_tile
+        self.assertEqual(tile.gpu_label.text(), "NVIDIA GeForce RTX 3080")
+        self.assertEqual(
+            win.models_page.rows["whisper-large-v2-cantonese"]["fit"].text(),
+            "夠")
+
+    def test_install_and_use_selects_the_model_after_the_install(self):
+        import paths
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: self.tmp
+        try:
+            win = self._win()
+            self.addCleanup(win.deleteLater)
+            page = win.models_page
+            page._backend = FakeBackend()
+            entry = settings_gui.mm.catalog()["whisper-tiny"]
+            self.assertIsNone(
+                settings_gui.mr.preset_for_catalog("whisper-tiny", win.cfg))
+            page.install_and_select(entry)
+            for _ in range(200):
+                _pump()
+                import time
+                time.sleep(0.02)
+                if "whisper-tiny" not in page.installing:
+                    break
+            self.assertNotIn("whisper-tiny", page.installing)
+            self.assertEqual(win.model_page.model.currentData(),
+                             "installed:whisper-tiny")
+            self.assertTrue(win.is_dirty())
+            # still unsaved: the footer 儲存變更 commits the new preset
+            self.assertEqual(win.cfg["model"]["preset"], "sensevoice")
+        finally:
+            paths.user_models_dir = original
+
+
 if __name__ == "__main__":
     unittest.main()
