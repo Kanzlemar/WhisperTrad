@@ -114,15 +114,23 @@ def _add_cuda_dirs():
             os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
 
 
-def _run_sensevoice(clip):
+def _run_sensevoice(clip, source=None):
     from funasr import AutoModel
+    if source and os.path.isdir(source):
+        model = AutoModel(model=source, disable_update=True,
+                          device="cuda", dtype="float16")
+        return _sensevoice_text(model, clip), source
     local = os.path.join(paths.user_models_dir(), "sensevoice")
     if os.path.isdir(local):
         model = AutoModel(model=local, disable_update=True,
                           device="cuda", dtype="float16")
-    else:
-        model = AutoModel(model="iic/SenseVoiceSmall", trust_remote_code=True,
-                          device="cuda", dtype="float16", disable_update=True)
+        return _sensevoice_text(model, clip), local
+    model = AutoModel(model="iic/SenseVoiceSmall", trust_remote_code=True,
+                      device="cuda", dtype="float16", disable_update=True)
+    return _sensevoice_text(model, clip), "iic/SenseVoiceSmall"
+
+
+def _sensevoice_text(model, clip):
     res = model.generate(input=clip, language="auto", use_itn=True)
     return (res[0].get("text") if res else "") or ""
 
@@ -157,7 +165,7 @@ def _worker(args):
     baseline = min(sampler.samples) if sampler.samples else _memory_used_mib()
     t0 = time.time()
     if engine == "funasr":
-        text = _run_sensevoice(args.clip)
+        text, source = _run_sensevoice(args.clip, source=dict(args.source or []).get(model_id))
     else:
         text = _run_whisper(source, compute_type, args.clip)
     seconds = time.time() - t0
@@ -258,13 +266,17 @@ def main(argv=None):
                      payload["text_chars"]), flush=True)
             results.append(payload)
 
+    try:
+        clip_label = os.path.relpath(args.clip, repo)
+    except ValueError:
+        clip_label = os.path.abspath(args.clip)
     doc = {
         "gpu": gpu,
         "total_mib": total_mib,
         "driver": driver,
         "ctranslate2": ct2_version,
         "measured_at": datetime.datetime.now().isoformat(timespec="seconds"),
-        "clip": os.path.relpath(args.clip, repo),
+        "clip": clip_label,
         "clip_seconds": round(_clip_seconds(args.clip), 1),
         "results": results,
     }
@@ -294,7 +306,7 @@ def main(argv=None):
         print("\nwrote", args.out)
     print("\n=== VRAM_PEAKS_MIB ===")
     print("VRAM_PEAKS_MIB = {")
-    for r in results:
+    for r in doc["results"]:
         if "peak_mib" in r:
             print('    ("%s", "%s"): %d,'
                   % (r["model"], r["compute_type"], r["peak_mib"]))
