@@ -23,14 +23,14 @@ Status: done — agreed in grilling and implemented 2026-12-28.
   會用嘅 compute type 計。最低 = 實測峰值；建議 = 最低 + 1 GB。
 - **適合度**：總 VRAM ≥ 建議 → 夠；≥ 最低 → 勉強；< 最低 → 唔夠。可用 VRAM
   低過最低就另外提一句，唔改級別。
-- **模型建議**：跟「語言→模型推介表」次序，揀第一個總 VRAM ≥ 最低嘅目錄
-  模型（「勉強」照建議並標明）。`auto` 當廣東話，寫明「以廣東話推介表計」。
-  一個都唔夠位就講「冇建議 model 夠位」。
-- **「用呢個」**：只係喺 model dropdown 揀好嗰個 model（未儲存），要撳 footer
+- **模型建議**：跟「語言→模型推薦表」次序，揀第一個總 VRAM ≥ 最低嘅目錄
+  項目（「勉強」照建議並標明）。`auto` 當廣東話，寫明「以廣東話推薦表計」。
+  一個都唔夠位就講「冇建議模型夠位」。
+- **「用呢個」**：只係喺 model dropdown 揀好嗰個模型（未儲存），要撳 footer
   「儲存變更」先生效。未安裝嘅建議係「安裝並使用」：行現有下載流程，裝完
-  自動揀好個 model（仍然未儲存）。
-- **唔會擋**：唔夠位嘅 model 照樣可以揀、可以裝；唔會自動轉 model 或轉 CPU。
-- **自訂 repo**：標「未評估」，冇 VRAM 數、冇適合度標記。
+  自動揀好個模型（仍然未儲存）。
+- **唔會擋**：唔夠位嘅模型照樣可以揀、可以裝；唔會自動轉模型或轉 CPU。
+- **自訂 repo**：標「未評估」，冇 VRAM 數、冇「夠／勉強／唔夠」標記。
 
 ### Agreed decisions (grilling, 2026-12-28)
 
@@ -42,7 +42,7 @@ Status: done — agreed in grilling and implemented 2026-12-28.
 | 4 | 數字來源 | 量度工具實測，UI 寫明係估算 |
 | 5 | 唔夠 VRAM | 照標「唔夠」，唔擋、唔自動轉 |
 | 6 | 自訂 repo | 標「未評估」，唔顯示 VRAM 數 |
-| 7 | 排序 | 跟語言推介表；GPU 只篩走唔夠位 |
+| 7 | 排序 | 跟語言推薦表；GPU 只篩走唔夠位 |
 | 8 | 候選 | 成個模型目錄，未安裝都推介 |
 | 9 | 最低／建議 | 最低 = 實測峰值；建議 = 最低 + 1 GB |
 | 10 | compute type | 跟而家設定實際會用嘅（auto → 支援就 int8_float16） |
@@ -50,7 +50,7 @@ Status: done — agreed in grilling and implemented 2026-12-28.
 | 12 | 位置 | 模型 tab 新增「GPU 與建議」tile |
 | 13 | 用呢個 | 只揀好 model（未儲存），footer 儲存 |
 | 14 | 刷新 | 入「模型」tab 一次 + 「重新檢查」掣 |
-| 15 | 語言 auto | 當廣東話（yue）計，寫明係以廣東話推介表計 |
+| 15 | 語言 auto | 當廣東話（yue）計，寫明係以廣東話推薦表計 |
 | 16 | 建議門檻 | 第一個總 VRAM ≥ 最低；勉強照建議並標明 |
 | 17 | 未安裝建議 | 安裝並使用 → 裝完自動揀好 model（未儲存） |
 | 18 | 冇 CUDA／CPU | 照顯示 GPU 資料；CUDA 用唔到就講明，唔出夠／唔夠標記 |
@@ -121,7 +121,7 @@ Status: done — agreed in grilling and implemented 2026-12-28.
     `model_resolution.preset_for_catalog` owns the mapping
     (`whisper-large-v3-turbo` → `whisper-turbo`).
   - After an install the model combo is rebuilt
-    (`_ModelPage._fill_model_options`) so the newly installed model is
+    (`_ModelPage.fill_model_options`) so the newly installed model is
     selectable; the 「安裝並使用」 path (`install_and_select`) then selects it.
   - The tile follows the unsaved widget choices (language, device) live, like
     the 目前模型 tile does; saving makes them the new cfg.
