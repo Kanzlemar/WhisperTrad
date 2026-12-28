@@ -43,12 +43,40 @@ def _pump():
     app.processEvents()
 
 
+_gpu_probe_patch = None
+
+
+def setUpModule():
+    """Never touch the real GPU / nvidia-smi during GUI tests."""
+    global _gpu_probe_patch
+    _gpu_probe_patch = mock.patch.object(
+        settings_gui.gpu_info, "probe",
+        side_effect=lambda: settings_gui.gpu_info.empty_snapshot(
+            error="stubbed in tests", cuda_reason="stubbed in tests"))
+    _gpu_probe_patch.start()
+
+
+def tearDownModule():
+    global _gpu_probe_patch
+    if _gpu_probe_patch is not None:
+        _gpu_probe_patch.stop()
+        _gpu_probe_patch = None
+
+
+def _flush_deleted_windows():
+    """Execute queued deleteLater() calls so qfluentwidgets' styleSheetManager
+    drops finished test windows instead of re-styling every leaked widget."""
+    app = QtCore.QCoreApplication.instance()
+    if app is not None:
+        QtCore.QCoreApplication.sendPostedEvents(
+            None, QtCore.QEvent.DeferredDelete)
+        app.processEvents()
+
+
 def _teardown_app():
     """Drain events only. The module-level QApplication is never deleted."""
     global _app
-    app = QtCore.QCoreApplication.instance()
-    if app is not None:
-        app.processEvents()
+    _flush_deleted_windows()
     _app = None
 
 
@@ -343,6 +371,8 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
         try:
             from settings_gui import SettingsWindow
             win = SettingsWindow(os.path.join(tmp, "settings.json"))
+            self.addCleanup(_flush_deleted_windows)
+            self.addCleanup(win.deleteLater)
             self.assertTrue(win.models_page.rows)
             win.models_page.search.setText("cantonese")
             _pump()
@@ -370,6 +400,8 @@ class ModelManagerPageSmokeTest(unittest.TestCase):
         try:
             from settings_gui import SettingsWindow
             win = SettingsWindow(os.path.join(tmp, "settings.json"))
+            self.addCleanup(_flush_deleted_windows)
+            self.addCleanup(win.deleteLater)
             page = win.models_page
             page._backend = FakeBackend()
             page.search.setText("whisper-tiny")
@@ -402,6 +434,7 @@ class ModelTabTest(unittest.TestCase):
         _ensure_app()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
 
     def _win(self):
         from settings_gui import SettingsWindow
@@ -718,7 +751,10 @@ class AutostartSwitchSaveTest(unittest.TestCase):
 
     def _win(self, tmp):
         from settings_gui import SettingsWindow
-        return SettingsWindow(os.path.join(tmp, "settings.json"))
+        win = SettingsWindow(os.path.join(tmp, "settings.json"))
+        self.addCleanup(_flush_deleted_windows)
+        self.addCleanup(win.deleteLater)
+        return win
 
     def _fake_registry(self):
         key = FakeRunKey()
@@ -837,7 +873,10 @@ class DeliveryModePersistTest(unittest.TestCase):
 
     def _win(self, tmp):
         from settings_gui import SettingsWindow
-        return SettingsWindow(os.path.join(tmp, "settings.json"))
+        win = SettingsWindow(os.path.join(tmp, "settings.json"))
+        self.addCleanup(_flush_deleted_windows)
+        self.addCleanup(win.deleteLater)
+        return win
 
     def _saved_cfg(self, tmp):
         with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
@@ -901,7 +940,10 @@ class EveryEditablePageSaveTest(unittest.TestCase):
 
     def _win(self, tmp):
         from settings_gui import SettingsWindow
-        return SettingsWindow(os.path.join(tmp, "settings.json"))
+        win = SettingsWindow(os.path.join(tmp, "settings.json"))
+        self.addCleanup(_flush_deleted_windows)
+        self.addCleanup(win.deleteLater)
+        return win
 
     def _saved_cfg(self, tmp):
         with open(os.path.join(tmp, "settings.json"), encoding="utf-8") as f:
@@ -965,6 +1007,7 @@ class SettingsLayoutSmokeTest(unittest.TestCase):
         _ensure_app()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
 
     def _win(self):
         from settings_gui import SettingsWindow
@@ -1339,6 +1382,7 @@ class DictationDashboardTest(unittest.TestCase):
         _ensure_app()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
 
     def _win(self):
         from settings_gui import SettingsWindow
@@ -1696,9 +1740,12 @@ class AppearanceTabTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         # qfluentwidgets theme/accent are process-wide: put the light/default
-        # baseline back for the other test classes.
+        # baseline back for the other test classes. Flush deleted windows
+        # after win.deleteLater() (LIFO: registered before theme reset so the
+        # reset runs on an empty styleSheetManager).
         self.addCleanup(settings_gui.setThemeColor, settings_gui.BRAND_ACCENT)
         self.addCleanup(settings_gui.setTheme, settings_gui.Theme.LIGHT)
+        self.addCleanup(_flush_deleted_windows)
 
     def _path(self, sub="settings.json"):
         d = os.path.dirname(os.path.join(self.tmp, sub))
@@ -2095,6 +2142,7 @@ class RecordingTabTest(unittest.TestCase):
         _ensure_app()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
 
     def _win(self):
         from settings_gui import SettingsWindow
@@ -2510,6 +2558,7 @@ class AccessibilityTabOrderTest(unittest.TestCase):
         _ensure_app()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
 
     def _win(self):
         from settings_gui import SettingsWindow
@@ -2651,6 +2700,7 @@ class GpuAnalysisTabTest(unittest.TestCase):
         _ensure_app()
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
 
     def _win(self):
         from settings_gui import SettingsWindow
@@ -2678,7 +2728,7 @@ class GpuAnalysisTabTest(unittest.TestCase):
                          "建議：Whisper large-v2 (Cantonese)")
         self.assertEqual(
             tile.detail_label.text(),
-            "最低 2.4 GB · 建議 3.4 GB · 夠 · 以 int8_float16 計")
+            "最低 2.4 GB · 建議 3.4 GB（估算）· 夠 · 以 int8_float16 計 · 以廣東話推薦表計")
         self.assertEqual(tile.apply_btn.text(), "用呢個 →")
         self.assertFalse(tile.apply_btn.isHidden())
         self.assertEqual(tile._recommendation["model_id"],
@@ -2707,6 +2757,7 @@ class GpuAnalysisTabTest(unittest.TestCase):
         tile.apply_snapshot(self.SNAP)
         self.assertEqual(tile._recommendation["model_id"],
                          "whisper-large-v3-turbo")
+        self.assertNotIn("以廣東話推薦表計", tile.detail_label.text())
         self.assertEqual(tile.apply_btn.text(), "用呢個 →")
         tile.apply_btn.click()
         self.assertEqual(win.model_page.model.currentData(), "whisper-turbo")
@@ -2717,8 +2768,9 @@ class GpuAnalysisTabTest(unittest.TestCase):
         page = win.models_page
         page.set_gpu_snapshot(self.SNAP)
         row = page.rows["whisper-large-v2-cantonese"]
-        self.assertEqual(row["vram"].text(), "最低 2.4 GB · 建議 3.4 GB")
+        self.assertEqual(row["vram"].text(), "最低 2.4 GB · 建議 3.4 GB（估算）")
         self.assertEqual(row["fit"].text(), "夠")
+        self.assertFalse(row["fit"].isHidden())
         self.assertEqual(row["fit"].property("state"), "good")
         # a 3 GB card: the same model is 勉強 (>= 最低, < 建議)
         page.set_gpu_snapshot(dict(self.SNAP, total_mib=3000))
@@ -2730,23 +2782,166 @@ class GpuAnalysisTabTest(unittest.TestCase):
         row = page.rows["whisper-large-v2-cantonese"]
         self.assertEqual(row["fit"].text(), "唔夠")
         self.assertEqual(row["fit"].property("state"), "low")
-        # a custom repo model has no curated requirement → 未評估
-        self.assertEqual(page._vram_labels("my-custom-model"),
-                         ("VRAM 未評估", "未評估", "unassessed"))
+        # an installed custom repo model renders as a row marked 未評估
+        win.cfg["model"]["installed"] = [{
+            "id": "my-custom-model",
+            "engine": "whisper",
+            "repo": "someone/my-custom-model",
+            "source_dir": self.tmp,
+            "languages": ["en"],
+            "size_bytes": 123456,
+            "builtin": False,
+            "label": "My Custom",
+        }]
+        page.refresh()
+        custom = page.rows["my-custom-model"]
+        self.assertEqual(custom["status"].text(), "已安裝")
+        self.assertEqual(custom["vram"].text(), "VRAM 未評估")
+        self.assertEqual(custom["fit"].text(), "未評估")
+        self.assertFalse(custom["fit"].isHidden())
+        self.assertEqual(custom["fit"].property("state"), "unassessed")
 
     def test_no_cuda_explains_and_shows_no_fit_badges(self):
         win = self._win()
         self.addCleanup(win.deleteLater)
         tile = win.model_page.gpu_tile
-        snap = dict(self.SNAP, cuda_usable=False,
+        snap = dict(self.SNAP, cuda_usable=False, compute_types=[],
                     cuda_reason="ctranslate2 見唔到 CUDA 裝置")
         tile.apply_snapshot(snap)
         self.assertIn("CUDA 用唔到", tile.cuda_label.text())
         self.assertEqual(tile.rec_label.text(), "計唔到建議")
         self.assertTrue(tile.apply_btn.isHidden())
         row = win.models_page.rows["whisper-large-v2-cantonese"]
-        self.assertEqual(row["vram"].text(), "最低 2.4 GB · 建議 3.4 GB")
+        self.assertEqual(row["vram"].text(), "VRAM 未評估")
         self.assertEqual(row["fit"].text(), "")
+        self.assertTrue(row["fit"].isHidden())
+        self.assertEqual(row["fit"].accessibleName(), "VRAM 適合度：無")
+        # explicit float16 still shows its measured requirement, badge hidden
+        win.cfg["model"]["compute_type"] = "float16"
+        tile.apply_snapshot(snap)
+        row = win.models_page.rows["whisper-large-v2-cantonese"]
+        self.assertEqual(row["vram"].text(), "最低 4.2 GB · 建議 5.2 GB（估算）")
+        self.assertTrue(row["fit"].isHidden())
+
+    def test_no_shortlist_model_fits_message(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        tile.apply_snapshot(dict(self.SNAP, total_mib=100, free_mib=100))
+        self.assertEqual(tile.rec_label.text(), "冇建議模型夠位")
+        self.assertTrue(tile.apply_btn.isHidden())
+
+    def test_refresh_button_triggers_gpu_probe(self):
+        calls = []
+
+        def fake_probe():
+            calls.append(1)
+            return dict(self.SNAP)
+
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        tile = win.model_page.gpu_tile
+        with mock.patch.object(settings_gui.gpu_info, "probe", fake_probe):
+            tile.refresh_btn.click()
+            for _ in range(200):
+                _pump()
+                import time
+                time.sleep(0.01)
+                if tile._snapshot:
+                    break
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(tile.gpu_label.text(), "NVIDIA GeForce RTX 3080")
+
+    def test_gpu_refresh_preserves_active_install_row(self):
+        import threading
+        import paths
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: self.tmp
+        try:
+            win = self._win()
+            self.addCleanup(win.deleteLater)
+            page = win.models_page
+            started = threading.Event()
+            release = threading.Event()
+
+            class BlockingBackend(FakeBackend):
+                def install(self, spec, dest_dir, progress=None, cancel=None):
+                    if progress:
+                        progress(50, 100, "downloading")
+                    started.set()
+                    release.wait(timeout=5)
+                    super().install(spec, dest_dir, progress, cancel)
+
+            page._backend = BlockingBackend()
+            entry = settings_gui.mm.catalog()["whisper-tiny"]
+            page._install_entry(entry)
+            self.assertTrue(started.wait(timeout=2))
+            _pump()
+            try:
+                page.set_gpu_snapshot(self.SNAP)
+                row = page.rows["whisper-tiny"]
+                self.assertEqual(row["install_btn"].text(), "取消")
+                self.assertFalse(row["bar"].isHidden())
+                self.assertIn("下載緊", row["status"].text())
+            finally:
+                release.set()
+                for _ in range(200):
+                    _pump()
+                    import time
+                    time.sleep(0.01)
+                    if "whisper-tiny" not in page.installing:
+                        break
+        finally:
+            paths.user_models_dir = original
+
+    def test_normal_install_and_delete_sync_dropdown_and_apply_button(self):
+        import paths
+        original = paths.user_models_dir
+        paths.user_models_dir = lambda: self.tmp
+        try:
+            win = self._win()
+            self.addCleanup(win.deleteLater)
+            page = win.models_page
+            page._backend = FakeBackend()
+            tile = win.model_page.gpu_tile
+            win.language_page.language.setCurrentText("en")
+            entry = settings_gui.mm.catalog()["whisper-tiny"]
+            page._install_entry(entry)
+            for _ in range(200):
+                _pump()
+                import time
+                time.sleep(0.01)
+                if "whisper-tiny" not in page.installing:
+                    break
+            self.assertNotEqual(
+                win.model_page.model.findData("installed:whisper-tiny"), -1)
+            turbo_dir = os.path.join(self.tmp, "whisper-large-v3-turbo")
+            os.makedirs(turbo_dir, exist_ok=True)
+            win.cfg["model"]["installed"].append({
+                "id": "whisper-large-v3-turbo",
+                "engine": "whisper",
+                "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+                "source_dir": turbo_dir,
+                "languages": ["en"],
+                "size_bytes": 100,
+                "builtin": False,
+                "label": "Whisper large-v3-turbo",
+            })
+            tile.apply_snapshot(self.SNAP)
+            with mock.patch.object(
+                    settings_gui.mr, "preset_options_for",
+                    side_effect=lambda cfg, frozen=None: tuple(
+                        settings_gui.mr.installed_preset_options(cfg))):
+                tile.refresh_apply_button()
+                self.assertEqual(tile.apply_btn.text(), "用呢個 →")
+                with mock.patch.object(settings_gui.InfoBar, "success"):
+                    page._delete("whisper-large-v3-turbo")
+                self.assertEqual(tile.apply_btn.text(), "安裝並使用 →")
+                self.assertEqual(
+                    win.model_page.model.findData(
+                        "installed:whisper-large-v3-turbo"), -1)
+        finally:
+            paths.user_models_dir = original
 
     def test_cpu_device_note_and_low_free_vram_reminder(self):
         win = self._win()
