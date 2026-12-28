@@ -118,6 +118,49 @@ LANGUAGE_ALIASES = [
     ("mandarin", "zh"), ("國語", "zh"), ("简体", "zh"), ("简体中文", "zh"),
 ]
 
+# ---- VRAM requirements (GPU 分析) ----
+
+# Peak CUDA VRAM per (catalog id, compute type), measured with
+# tools/measure_vram.py on an RTX 3080 10 GB (driver 621.40, ctranslate2 4.8.1,
+# 2026-12-28): the highest nvidia-smi memory.used while loading the catalog
+# checkpoint and transcribing the 14.4 s bench clip, minus the pre-load
+# baseline. 最低 VRAM = the peak; 建議 VRAM = peak + VRAM_HEADROOM_MIB.
+# A (model, compute_type) pair with no measurement is 未評估 — never guessed.
+# SenseVoice is float16 only: its funasr loader hardcodes dtype="float16".
+# Raw run: .scratch/gpu-analysis/vram-measurements.json
+VRAM_HEADROOM_MIB = 1024
+
+VRAM_PEAKS_MIB = {
+    ("sensevoice", "float16"): 1294,
+    ("whisper-tiny", "float16"): 374,
+    ("whisper-tiny", "int8_float16"): 296,
+    ("whisper-base", "float16"): 451,
+    ("whisper-base", "int8_float16"): 372,
+    ("whisper-small", "float16"): 961,
+    ("whisper-small", "int8_float16"): 612,
+    ("whisper-medium", "float16"): 2389,
+    ("whisper-medium", "int8_float16"): 1356,
+    ("whisper-large-v3", "float16"): 4131,
+    ("whisper-large-v3", "int8_float16"): 2450,
+    ("whisper-large-v3-turbo", "float16"): 2331,
+    ("whisper-large-v3-turbo", "int8_float16"): 1362,
+    ("whisper-small-cantonese", "float16"): 894,
+    ("whisper-small-cantonese", "int8_float16"): 622,
+    ("whisper-large-v2-cantonese", "float16"): 4333,
+    ("whisper-large-v2-cantonese", "int8_float16"): 2419,
+}
+
+
+def vram_requirement(model_id, compute_type):
+    """{min_mib, rec_mib} for a catalog model at a compute type, or None.
+
+    None means 未評估: no measured peak for this (model, compute_type) pair.
+    """
+    peak = VRAM_PEAKS_MIB.get((model_id, compute_type))
+    if peak is None:
+        return None
+    return {"min_mib": peak, "rec_mib": peak + VRAM_HEADROOM_MIB}
+
 # Bundled models ship with the app and are adopted into the registry on first
 # run; their metadata rows live in CATALOG above, and engine/label/source come
 # from model_resolution (one id table for every catalog and preset id).

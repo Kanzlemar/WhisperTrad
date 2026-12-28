@@ -337,3 +337,24 @@ def preset_options_for(cfg, frozen=None):
     opts = list(bundled_preset_options(frozen))
     opts.extend(installed_preset_options(cfg))
     return tuple(opts)
+
+
+# Catalog ids whose dropdown preset id differs from the catalog id.
+_CATALOG_PRESET_IDS = {"whisper-large-v3-turbo": "whisper-turbo"}
+
+
+def preset_for_catalog(model_id, cfg, frozen=None):
+    """The 聽寫模型 dropdown value that selects this 模型目錄 model, or None.
+
+    Built-in presets are tried first (``whisper-large-v3-turbo`` is offered as
+    ``whisper-turbo``); catalog-only models only become selectable once
+    installed, under ``installed:<id>``.
+    """
+    opts = preset_options_for(cfg, frozen)
+    pid = _CATALOG_PRESET_IDS.get(model_id, model_id)
+    if pid in opts:
+        return pid
+    installed = INSTALLED_PREFIX + model_id
+    if installed in opts:
+        return installed
+    return None

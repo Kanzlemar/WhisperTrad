@@ -215,5 +215,37 @@ class InstallTest(unittest.TestCase):
         self.assertIsNone(spec["convert"])  # detected at install time
 
 
+class VramRequirementTest(unittest.TestCase):
+    """The measured VRAM 需求 table (GPU 分析): one source, no guesses."""
+
+    def test_every_catalog_model_has_its_measured_types(self):
+        import model_resolution as mr
+        for model_id in mm.CATALOG:
+            types = (("float16",) if mr.engine_of(model_id) == "funasr"
+                     else ("float16", "int8_float16"))
+            for compute_type in types:
+                self.assertIsNotNone(
+                    mm.vram_requirement(model_id, compute_type),
+                    "%s %s has no measured VRAM peak" % (model_id, compute_type))
+
+    def test_requirement_is_peak_plus_one_gb_headroom(self):
+        peak = mm.VRAM_PEAKS_MIB[("whisper-small", "float16")]
+        self.assertEqual(mm.vram_requirement("whisper-small", "float16"),
+                         {"min_mib": peak,
+                          "rec_mib": peak + mm.VRAM_HEADROOM_MIB})
+        self.assertEqual(mm.VRAM_HEADROOM_MIB, 1024)
+
+    def test_unmeasured_pairs_are_none_not_guessed(self):
+        self.assertIsNone(mm.vram_requirement("whisper-small", "float32"))
+        self.assertIsNone(mm.vram_requirement("no-such-model", "float16"))
+        self.assertIsNone(mm.vram_requirement("sensevoice", "int8_float16"))
+
+    def test_measured_values_are_plausible_peaks(self):
+        for (model_id, compute_type), peak in mm.VRAM_PEAKS_MIB.items():
+            self.assertIn(model_id, mm.CATALOG)
+            self.assertIn(compute_type, ("float16", "int8_float16"))
+            self.assertGreater(peak, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
