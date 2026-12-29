@@ -1,6 +1,8 @@
 # 04 — 更新 `README.md`、打包 `v1.0.0` 免安裝版與發佈 Release
 
-Status: open
+Status: done
+
+> 註：實測全包免安裝版達 3.746 GB（超 GitHub Release 2 GB 單檔上限），已按 [ADR-0010](../../../docs/adr/0010-slim-uv-launcher-distribution.md) 改用 Slim `uv` 啟動包（`WhisperTrad-v1.0.0-win64-slim.zip`，64.08 MB）對外發佈 `v1.0.0`。
 Blocked by: 02, 03
 
 ## 目標
