@@ -165,3 +165,18 @@ Terms used across the WhisperTrad docs and design notes.
   撳「用呢個」或「安裝並使用」。_Avoid_: 自動選擇。
 - **未評估 (unassessed)**: 自訂 repo 安裝、冇策展 VRAM 需求嘅項目嘅狀態；
   唔顯示 VRAM 數字，亦唔顯示「夠／勉強／唔夠」適合度標記。
+
+## 首次啟動與新手導覽 (First-run onboarding)
+
+- **新手導覽 (Onboarding wizard)**: 首次啟動時自動打開嘅獨立步驟式設定精靈
+  （4 步：歡迎＋環境檢查 → 下載模型（完整模型目錄＋必須裝完先可按下一步）
+  → 設定快捷鍵＋試咪 → 操作教學＋試講＋開機自啟動）。重用現有 GPU 分析、
+  模型庫（含搜尋同自訂 repo）、`HotkeyCapture` 與試咪元件；與常規
+  `SettingsWindow` 控制中心分開，專注帶新用戶完成最低可用閉環。完成、略過
+  或關閉後唔再設 Tray／頁腳重開入口，日後改設定統一經「設定」控制中心。
+- **導覽完成旗標 (`general.onboarding_completed`)**: `settings.json` 入面控制
+  「新手導覽」係咪於啟動時自動彈出嘅布林旗標（預設 `false`，唔做從
+  `model.installed` 推斷嘅隱性遷移）。特意同「有冇本地模型
+  （`has_local_model`）」分開：免安裝包預先附帶 `settings.json`（唔可以用
+  檔案唔存在判斷），而已完成／略過導覽但無模型嘅用戶亦唔應該每次啟動被強制
+  彈精靈（只出 Bubble 提示）。
