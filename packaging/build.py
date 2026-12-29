@@ -50,12 +50,13 @@ SETTINGS = {
     "hotkey": {"ctrl": True, "alt": False, "shift": False, "win": True, "vk": 91},
     "language": "auto",
     "convert_to_traditional": True,
+    "general": {"start_at_login": False, "onboarding_completed": False},
     "model": {"preset": "sensevoice", "backend": "funasr",
               "size": "small", "device": "cuda", "compute_type": "auto"},
 }
 
 
-def zip_bundle(bundle_dir, zip_path):
+def zip_bundle(bundle_dir, zip_path, compresslevel=1):
     """Write a clean distributable ZIP of ``bundle_dir`` and verify it."""
     zip_path = os.path.abspath(zip_path)
     os.makedirs(os.path.dirname(zip_path), exist_ok=True)
@@ -68,7 +69,7 @@ def zip_bundle(bundle_dir, zip_path):
     file_count = 0
     with zipfile.ZipFile(
             zip_path, "w", compression=zipfile.ZIP_DEFLATED,
-            allowZip64=True, compresslevel=1) as zf:
+            allowZip64=True, compresslevel=compresslevel) as zf:
         for root, dirs, files in os.walk(bundle_dir):
             dirs.sort()
             for filename in sorted(files):
@@ -110,6 +111,10 @@ def main(argv=None, runner=None):
     parser.add_argument(
         "--zip", default=None, metavar="PATH",
         help="also write a distributable ZIP archive of the verified bundle")
+    parser.add_argument(
+        "--compresslevel", type=int, default=1, choices=range(0, 10),
+        metavar="0..9",
+        help="ZIP deflate compression level 0-9 (default: %(default)s)")
     args = parser.parse_args(argv)
 
     if args.zip and args.preserve_user_data:
@@ -167,7 +172,8 @@ def main(argv=None, runner=None):
         print("verify_bundle: bundle assets OK")
 
         if args.zip:
-            file_count, size_bytes = zip_bundle(out, args.zip)
+            file_count, size_bytes = zip_bundle(
+                out, args.zip, compresslevel=args.compresslevel)
             print("zip: %d files, %.1f MB -> %s" % (
                 file_count, size_bytes / (1024.0 * 1024.0),
                 os.path.abspath(args.zip)))

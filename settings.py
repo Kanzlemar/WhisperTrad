@@ -47,6 +47,8 @@ DEFAULTS = {
     },
     "general": {
         "start_at_login": False,  # 開機自啟動 intent; the Run key is the applied state
+        # 首次啟動新手導覽完成旗標；獨立儲存，唔從 model.installed 推斷
+        "onboarding_completed": False,
     },
 }
 
@@ -73,6 +75,15 @@ def start_at_login(cfg):
     value = general.get("start_at_login") if isinstance(general, dict) else None
     if not isinstance(value, bool):
         value = DEFAULTS["general"]["start_at_login"]
+    return value
+
+
+def onboarding_completed(cfg):
+    """The validated 首次啟動新手導覽完成旗標 (never inferred from installed models)."""
+    general = cfg.get("general") if isinstance(cfg, dict) else None
+    value = general.get("onboarding_completed") if isinstance(general, dict) else None
+    if not isinstance(value, bool):
+        value = DEFAULTS["general"]["onboarding_completed"]
     return value
 
 
@@ -313,6 +324,9 @@ def _validate_general(cfg):
     general = cfg.setdefault("general", {})
     if not isinstance(general.get("start_at_login"), bool):
         general["start_at_login"] = DEFAULTS["general"]["start_at_login"]
+    if not isinstance(general.get("onboarding_completed"), bool):
+        general["onboarding_completed"] = DEFAULTS["general"][
+            "onboarding_completed"]
 
 
 def get_settings(cfg_path):

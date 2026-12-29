@@ -16,6 +16,7 @@ from settings import (
     hotkey_match,
     load_settings,
     model_params,
+    onboarding_completed,
     recording_params,
     save_settings,
     settings_path,
@@ -645,6 +646,72 @@ class GeneralSectionTest(unittest.TestCase):
                 json.dump({"general": {"start_at_login": "yes"}}, f)
             cfg = load_settings(p)
         self.assertFalse(cfg["general"]["start_at_login"])
+
+    def test_onboarding_completed_defaults_false(self):
+        """A fresh config must default onboarding_completed to False."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_settings(os.path.join(d, "nope.json"))
+        self.assertIs(cfg["general"]["onboarding_completed"], False)
+        self.assertIs(onboarding_completed(cfg), False)
+        self.assertIn("onboarding_completed", DEFAULTS["general"])
+
+    def test_onboarding_completed_round_trips(self):
+        """True and False both survive save -> load unchanged."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            for value in (True, False):
+                cfg = copy.deepcopy(DEFAULTS)
+                cfg["general"]["onboarding_completed"] = value
+                save_settings(p, cfg)
+                loaded = load_settings(p)
+                self.assertIs(loaded["general"]["onboarding_completed"], value)
+                self.assertIs(onboarding_completed(loaded), value)
+
+    def test_invalid_onboarding_completed_falls_back_to_false(self):
+        """Non-bool values (including int 1/0) must silently fall back."""
+        for bad in ("true", 1, 0, None, []):
+            with self.subTest(value=bad):
+                cfg = validated_settings(
+                    {"general": {"onboarding_completed": bad}})
+                self.assertIs(cfg["general"]["onboarding_completed"], False)
+                with tempfile.TemporaryDirectory() as d:
+                    p = os.path.join(d, "c.json")
+                    with open(p, "w", encoding="utf-8") as f:
+                        json.dump({"general": {"onboarding_completed": bad}}, f)
+                    loaded = load_settings(p)
+                self.assertIs(
+                    loaded["general"]["onboarding_completed"], False)
+
+    def test_installed_model_does_not_infer_onboarding_completed(self):
+        """A settings file with installed models but no onboarding flag must
+        still report onboarding_completed == False (no implicit migration)."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            installed = [{
+                "id": "sensevoice", "engine": "funasr",
+                "repo": "FunAudioLLM/SenseVoiceSmall",
+                "source_dir": os.path.join(d, "sensevoice"),
+                "languages": ["zh"], "size_bytes": 1, "builtin": False,
+                "label": "SenseVoiceSmall",
+            }]
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"model": {"installed": installed}}, f)
+            cfg = load_settings(p)
+        self.assertEqual(cfg["model"]["installed"], installed)
+        self.assertIs(cfg["general"]["onboarding_completed"], False)
+        self.assertIs(onboarding_completed(cfg), False)
+
+    def test_onboarding_completed_helper_handles_bad_shapes(self):
+        """The helper must be defensive like start_at_login."""
+        self.assertIs(onboarding_completed(None), False)
+        self.assertIs(onboarding_completed({}), False)
+        self.assertIs(onboarding_completed({"general": "bad"}), False)
+        self.assertIs(
+            onboarding_completed({"general": {"onboarding_completed": 1}}),
+            False)
+        self.assertIs(
+            onboarding_completed({"general": {"onboarding_completed": True}}),
+            True)
 
 
 class AtomicSaveTest(unittest.TestCase):

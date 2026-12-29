@@ -153,7 +153,12 @@ class BuildMainTest(unittest.TestCase):
                    runner=_make_fake_runner(calls))
         settings_path = os.path.join(distpath, "WhisperTrad", "settings.json")
         with open(settings_path, "r", encoding="utf-8") as f:
-            self.assertEqual(json.load(f), build.SETTINGS)
+            written = json.load(f)
+        self.assertEqual(written, build.SETTINGS)
+        self.assertEqual(written["general"], {
+            "start_at_login": False,
+            "onboarding_completed": False,
+        })
 
     def test_preserve_without_prior_settings_writes_factory_settings(self):
         distpath = os.path.join(self.tmp, "out")
@@ -255,6 +260,36 @@ class BuildMainTest(unittest.TestCase):
             "--zip cannot be combined with --preserve-user-data",
             stderr.getvalue())
 
+    def test_compresslevel_flag_is_forwarded_to_zip_bundle(self):
+        distpath = os.path.join(self.tmp, "out")
+        zip_path = os.path.join(self.tmp, "release", "WhisperTrad.zip")
+        calls = []
+        stdout = io.StringIO()
+        with mock.patch.object(
+                build, "zip_bundle", return_value=(1, 1)) as zip_mock:
+            with contextlib.redirect_stdout(stdout):
+                build.main(
+                    ["--distpath", distpath, "--zip", zip_path,
+                     "--compresslevel", "9"],
+                    runner=_make_fake_runner(calls))
+        self.assertEqual(zip_mock.call_args.kwargs["compresslevel"], 9)
+
+    def test_invalid_compresslevel_is_rejected_by_argparse(self):
+        distpath = os.path.join(self.tmp, "out")
+        for bad in ("10", "-1"):
+            with self.subTest(value=bad):
+                calls = []
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    with self.assertRaises(SystemExit) as raised:
+                        build.main(
+                            ["--distpath", distpath,
+                             "--compresslevel", bad],
+                            runner=_make_fake_runner(calls))
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(calls, [])
+                self.assertIn("--compresslevel", stderr.getvalue())
+
 
 class ZipBundleTest(unittest.TestCase):
     def setUp(self):
@@ -288,6 +323,27 @@ class ZipBundleTest(unittest.TestCase):
         self.assertEqual(size_bytes, os.path.getsize(self.zip_path))
         with zipfile.ZipFile(self.zip_path, "r") as zf:
             self.assertEqual(file_count, len(zf.namelist()))
+
+    def test_zip_bundle_supports_compresslevel(self):
+        self._make_required_files()
+        self._write(os.path.join("_internal", "runtime.bin"), b"runtime")
+        with mock.patch.object(
+                build.zipfile, "ZipFile",
+                wraps=zipfile.ZipFile) as zipfile_mock:
+            build.zip_bundle(self.bundle, self.zip_path, compresslevel=9)
+        write_call = zipfile_mock.call_args_list[0]
+        self.assertEqual(write_call.kwargs["compresslevel"], 9)
+        with zipfile.ZipFile(self.zip_path, "r") as zf:
+            self.assertIn("WhisperTrad/WhisperTrad.exe", zf.namelist())
+
+    def test_zip_bundle_defaults_to_compresslevel_one(self):
+        self._make_required_files()
+        with mock.patch.object(
+                build.zipfile, "ZipFile",
+                wraps=zipfile.ZipFile) as zipfile_mock:
+            build.zip_bundle(self.bundle, self.zip_path)
+        write_call = zipfile_mock.call_args_list[0]
+        self.assertEqual(write_call.kwargs["compresslevel"], 1)
 
     def test_zip_bundle_refuses_models_directory(self):
         self._make_required_files()

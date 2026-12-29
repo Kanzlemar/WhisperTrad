@@ -1,6 +1,6 @@
 # 01 — 新增 `general.onboarding_completed` 旗標與打包預設值
 
-Status: open
+Status: done
 
 ## 目標
 
