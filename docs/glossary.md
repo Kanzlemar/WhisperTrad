@@ -180,3 +180,14 @@ Terms used across the WhisperTrad docs and design notes.
   （`has_local_model`）」分開：免安裝包預先附帶 `settings.json`（唔可以用
   檔案唔存在判斷），而已完成／略過導覽但無模型嘅用戶亦唔應該每次啟動被強制
   彈精靈（只出 Bubble 提示）。
+
+## 發佈與執行環境 (Distribution & Runtime)
+
+- **Slim 啟動包 (Slim launcher)**: `WhisperTrad-v1.0.0-win64-slim.zip`（低於
+  GitHub Release 2 GB 上限），只包輕量 `WhisperTrad.exe`（純 PySide6 啟動器）、
+  `uv.exe`、`app/` Python 源碼、`runtime-requirements.txt`、`build.json` 同
+  預設 `settings.json`；**唔預載 PyTorch、CUDA DLL 或模型**。
+- **按需執行環境 (`runtime/`)**: 首次啟動時由 `Slim 啟動包` 透過內置 `uv.exe`
+  喺 exe 隔離建立嘅自給自足環境（`runtime/python/`、`runtime/venv/`、
+  `runtime/cache/`、`runtime/runtime-ready.json`），直接從官方 PyTorch／PyPI
+  CDN 安裝鎖定版本嘅依賴，唔依賴系統 Python。
