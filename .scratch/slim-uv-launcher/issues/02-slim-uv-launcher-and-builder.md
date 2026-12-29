@@ -1,6 +1,6 @@
 # 02 — Slim `uv` 啟動器與打包腳本
 
-Status: open
+Status: done
 Blocked by: 01
 
 ## 目標
