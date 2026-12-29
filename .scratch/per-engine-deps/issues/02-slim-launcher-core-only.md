@@ -1,6 +1,6 @@
 # 02 — Slim 啟動器改為首次只裝 `core`
 
-Status: open
+Status: done
 Blocked by: 01
 
 ## 目標

@@ -1,9 +1,9 @@
 """Slim WhisperTrad launcher.
 
-Fast path: when ``runtime/runtime-ready.json`` matches the shipped
+Fast path: when ``runtime/runtime-ready.json`` matches the shipped core
 requirements fingerprint, spawn the venv app and exit immediately without
 importing PySide6. Otherwise show a small dark-themed bootstrap window that
-runs the four-step ``uv`` install and launches the app on success.
+runs the four-step core-only ``uv`` install and launches the app on success.
 """
 import ctypes
 import os
@@ -20,11 +20,11 @@ except ImportError:  # direct script execution / frozen bundle
 APP_USER_MODEL_ID = "WhisperTrad.App"
 WINDOW_TITLE = "WhisperTrad 首次執行環境安裝"
 DESCRIPTION_TEXT = (
-    "將從官方 PyTorch / PyPI CDN 下載並安裝獨立 Python 3.10 + "
-    "AI 語音組件（約 3–4 GB），完成後會自動啟動 WhisperTrad 並打開"
-    "「新手導覽」下載模型；毋須預裝 Python。"
+    "首次只會安裝輕量核心環境（約 150 MB，毋須預裝 Python）；"
+    "稍後在「新手導覽」選擇模型時，才會自動下載該引擎所需組件"
+    "（Whisper / SenseVoice / CPU）。"
 )
-MIN_FREE_GB = 8.0
+MIN_FREE_GB = 2.0
 
 
 def exe_dir():

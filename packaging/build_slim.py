@@ -5,11 +5,13 @@ Usage (from repo root):
     py -3.10 packaging/build_slim.py --distpath D:\\build --zip D:\\build\\WhisperTrad-v1.0.0-win64-slim.zip
 
 Produces <distpath>/WhisperTrad/ with:
-    WhisperTrad.exe, _internal/, uv.exe, runtime-requirements.txt,
-    app/*.py, app/assets/whispertrad.ico, settings.json, build.json
+    WhisperTrad.exe, _internal/, uv.exe, requirements/requirements-*.txt,
+    app/*.py (including runtime_deps.py), app/assets/whispertrad.ico,
+    settings.json, build.json
 
 No AI runtime packages or models ship in the bundle: first launch installs
-them into runtime/ via uv (packaging/slim_runtime.py).
+the lightweight core runtime into runtime/ via uv (packaging/slim_runtime.py);
+per-engine profiles are installed later from the onboarding flow.
 """
 import argparse
 import copy
@@ -30,6 +32,7 @@ for _path in (REPO, PACKAGING_DIR):
         sys.path.insert(0, _path)
 
 import build_stamp  # noqa: E402
+import runtime_deps  # noqa: E402
 import verify_bundle  # noqa: E402
 
 
@@ -50,12 +53,15 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 REQUIRED_FILES = (
     "WhisperTrad.exe",
     "uv.exe",
-    "runtime-requirements.txt",
     "settings.json",
     "build.json",
     os.path.join("app", "whispertrad.py"),
     os.path.join("app", "settings_gui.py"),
+    os.path.join("app", "runtime_deps.py"),
     os.path.join("app", "assets", "whispertrad.ico"),
+) + tuple(
+    os.path.join("requirements", "requirements-%s.txt" % profile)
+    for profile in runtime_deps.PROFILES
 )
 
 FORBIDDEN_INTERNAL_DIRS = (
@@ -230,9 +236,13 @@ def main(argv=None, runner=None):
             "uv.exe not found: %s (install uv or pass --uv-exe)"
             % (uv_exe or "uv"))
 
-    req_file = os.path.join(REPO, "packaging", "runtime-requirements.txt")
-    if not os.path.isfile(req_file):
-        raise SystemExit("missing runtime requirements: %s" % req_file)
+    profile_files = []
+    for profile in runtime_deps.PROFILES:
+        src = os.path.join(
+            REPO, "packaging", "requirements-%s.txt" % profile)
+        if not os.path.isfile(src):
+            raise SystemExit("missing profile requirements: %s" % src)
+        profile_files.append((profile, src))
 
     distpath = os.path.abspath(args.distpath)
     workpath = os.path.abspath(args.workpath) if args.workpath else None
@@ -258,7 +268,11 @@ def main(argv=None, runner=None):
 
     os.makedirs(out, exist_ok=True)
     shutil.copy2(uv_exe, os.path.join(out, "uv.exe"))
-    shutil.copy2(req_file, os.path.join(out, "runtime-requirements.txt"))
+    req_dir = os.path.join(out, "requirements")
+    os.makedirs(req_dir, exist_ok=True)
+    for profile, src in profile_files:
+        shutil.copy2(
+            src, os.path.join(req_dir, "requirements-%s.txt" % profile))
     _copy_app_sources(REPO, os.path.join(out, "app"))
 
     icon_src = os.path.join(REPO, "assets", "whispertrad.ico")
