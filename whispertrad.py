@@ -431,6 +431,30 @@ def open_settings_gui():
         log("open settings gui failed: " + repr(e))
 
 
+def open_onboarding_gui():
+    """Open the first-run onboarding wizard on the shared settings GUI thread.
+
+    Shares ``_settings_win`` with ``open_settings_gui`` so the wizard and the
+    settings window can never be open at the same time.
+    """
+    global _settings_win
+    with _settings_win_lock:
+        if _settings_win is not None:
+            return  # a settings window or onboarding wizard is already open
+        _settings_win = threading.Event()
+    try:
+        _ensure_settings_gui()
+        _settings_gui_reqs.put((
+            "onboarding",
+            (paths.settings_file(), _trigger_warmup_async),
+            _settings_closed,
+        ))
+    except Exception as e:
+        with _settings_win_lock:
+            _settings_win = None
+        log("open onboarding gui failed: " + repr(e))
+
+
 def _settings_closed():
     """Called on the GUI thread when the settings window closes."""
     global _settings_win
@@ -647,6 +671,25 @@ def _warmup_models():
         log("warmup traceback:\n" + traceback.format_exc())
 
 
+def _trigger_warmup_async():
+    """Preload the model on a daemon thread so the UI thread never blocks."""
+    threading.Thread(target=_warmup_models, name="model-warmup",
+                     daemon=True).start()
+
+
+def _maybe_open_onboarding(cfg=None, launcher=None):
+    """Launch the first-run wizard off the main thread when setup is pending."""
+    if cfg is None:
+        cfg = current_settings()
+    if settings_mod.onboarding_completed(cfg):
+        return False
+    if launcher is None:
+        launcher = open_onboarding_gui
+    threading.Thread(target=launcher, name="onboarding-open",
+                     daemon=True).start()
+    return True
+
+
 def _set_dpi_aware():
     """Declare per-monitor V2 DPI awareness up front."""
     _bubble_mod.set_dpi_aware()
@@ -788,8 +831,7 @@ def main():
     # load. The pool lock in Transcriber makes a dictation racing the warmup
     # share the single load instead of starting a second one.
     _start_tray()
-    threading.Thread(target=_warmup_models, name="model-warmup",
-                     daemon=True).start()
+    _trigger_warmup_async()
 
     recorder = audio_io.Recorder(log=log)
     _session = Session(
@@ -838,6 +880,10 @@ def main():
     log("WhisperTrad running. Press Ctrl+Win to talk.")
     log("Model: " + model_resolution.backend_label(current_settings()))
     log("Hook: " + hex(hook))
+
+    # First-run wizard: opened off the main thread so booting the Qt GUI (up
+    # to 20s) never delays the message pump or the WH_KEYBOARD_LL hotkey.
+    _maybe_open_onboarding()
 
     msg = wt.MSG()
     while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:

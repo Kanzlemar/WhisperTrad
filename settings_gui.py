@@ -4073,8 +4073,9 @@ def serve(req_queue, ready):
     module-level QObjects and the QApplication share one thread — mixing them
     across threads hard-crashes on open. Runs the event loop until the process
     ends, serving window-open requests from ``req_queue`` (each a tagged tuple
-    ``("settings", cfg_path, on_close)`` or ``("log", log_path, on_close)``)
-    and setting ``ready`` once the app exists.
+    ``("settings", cfg_path, on_close)``, ``("log", log_path, on_close)`` or
+    ``("onboarding", (cfg_path, on_model_installed), on_close)``) and setting
+    ``ready`` once the app exists.
     """
     if not _HAS_GUI:
         print("PySide6 + PyQt-Fluent-Widgets required: "
@@ -4100,6 +4101,14 @@ def _drain_reqs(req_queue):
             return
         if tag == "log":
             win = LogViewerWindow(arg)
+        elif tag == "onboarding":
+            if isinstance(arg, (tuple, list)):
+                cfg_path = arg[0]
+                on_model_installed = arg[1] if len(arg) > 1 else None
+            else:
+                cfg_path, on_model_installed = arg, None
+            win = OnboardingWizard(
+                cfg_path, on_model_installed=on_model_installed)
         else:
             win = SettingsWindow(arg)
         win.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)

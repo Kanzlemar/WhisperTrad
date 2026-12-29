@@ -2,6 +2,7 @@
 import ctypes
 import io
 import os
+import queue
 import sys
 import tempfile
 import threading
@@ -482,6 +483,8 @@ class StartupOrderTest(unittest.TestCase):
                                       fake_start_tray), \
                     mock.patch.object(whispertrad, "_warmup_models",
                                       fake_warmup_models), \
+                    mock.patch.object(whispertrad, "open_onboarding_gui",
+                                      lambda: None), \
                     mock.patch.object(whispertrad, "Bubble", FakeBubble), \
                     mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
                                       return_value=1), \
@@ -604,6 +607,7 @@ def boot_main_in_sandbox(testcase, tmp, extra_patches=None,
                           lambda cfg: "Fake Backend"),
         mock.patch.object(whispertrad, "_start_tray", lambda: None),
         mock.patch.object(whispertrad, "_warmup_models", lambda: None),
+        mock.patch.object(whispertrad, "open_onboarding_gui", lambda: None),
         mock.patch.object(whispertrad, "Bubble", FakeBubble),
         mock.patch.object(whispertrad.USER32, "SetWindowsHookExW",
                           return_value=1),
@@ -870,6 +874,257 @@ class TruthfulStartupStatusTest(unittest.TestCase):
         # the old lie: claiming readiness before the model exists
         self.assertNotIn("ready", opening.lower())
         self.assertNotIn("就緒", opening)
+
+
+class OnboardingStartupTriggerTest(unittest.TestCase):
+    """Ticket 03: first-run startup opens the wizard once, off the main thread,
+    and only while onboarding is still incomplete."""
+
+    def test_incomplete_onboarding_opens_wizard_once_without_blocking_pump(
+            self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        calls = []
+        events = []
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_open():
+            calls.append(1)
+            events.append("open")
+            started.set()
+            release.wait(10)
+
+        def fake_get_message(lpmsg, hwnd, wmin, wmax):
+            events.append("pump")
+            return 0
+
+        t0 = time.perf_counter()
+        try:
+            boot_main_in_sandbox(self, tmp, extra_patches=[
+                mock.patch.object(whispertrad, "open_onboarding_gui",
+                                  fake_open),
+                mock.patch.object(whispertrad.USER32, "GetMessageW",
+                                  side_effect=fake_get_message),
+            ])
+            elapsed = time.perf_counter() - t0
+            self.assertTrue(started.wait(2),
+                            "onboarding-open thread did not run")
+            self.assertEqual(calls, [1])
+            self.assertIn("pump", events)
+            self.assertLess(elapsed, 2.0,
+                            "main() must not wait for the onboarding GUI")
+        finally:
+            release.set()
+        for t in threading.enumerate():
+            if t.name == "onboarding-open":
+                t.join(2)
+
+    def test_completed_onboarding_skips_wizard_on_startup(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg_path = os.path.join(tmp.name, "settings.json")
+        cfg = settings_mod.load_settings(cfg_path)
+        cfg["general"]["onboarding_completed"] = True
+        settings_mod.save_settings(cfg_path, cfg)
+        calls = []
+        boot_main_in_sandbox(self, tmp, extra_patches=[
+            mock.patch.object(whispertrad, "open_onboarding_gui",
+                              lambda: calls.append(1)),
+        ])
+        time.sleep(0.05)
+        self.assertEqual(calls, [])
+
+    def test_maybe_open_onboarding_runs_launcher_on_daemon_thread(self):
+        started = threading.Event()
+        release = threading.Event()
+        threads = []
+
+        def launcher():
+            threads.append(threading.current_thread())
+            started.set()
+            release.wait(5)
+
+        try:
+            triggered = whispertrad._maybe_open_onboarding(
+                cfg={"general": {"onboarding_completed": False}},
+                launcher=launcher)
+            self.assertTrue(triggered)
+            self.assertTrue(started.wait(2))
+            self.assertIsNot(threads[0], threading.current_thread())
+            self.assertTrue(threads[0].daemon)
+            self.assertEqual(threads[0].name, "onboarding-open")
+        finally:
+            release.set()
+        for t in threads:
+            t.join(2)
+        self.assertFalse(whispertrad._maybe_open_onboarding(
+            cfg={"general": {"onboarding_completed": True}},
+            launcher=launcher))
+
+
+class OpenOnboardingGuiTest(unittest.TestCase):
+    """Ticket 03: open_onboarding_gui shares the settings-window guard and
+    queues the onboarding request with a background warmup callback."""
+
+    def setUp(self):
+        self._saved_win = whispertrad._settings_win
+        self._saved_reqs = whispertrad._settings_gui_reqs
+        self._saved_log_win = whispertrad._log_win
+        whispertrad._settings_win = None
+        whispertrad._settings_gui_reqs = queue.Queue()
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        whispertrad._settings_win = self._saved_win
+        whispertrad._settings_gui_reqs = self._saved_reqs
+        whispertrad._log_win = self._saved_log_win
+
+    def test_onboarding_request_tuple_and_background_warmup_callback(self):
+        cfg_path = os.path.join("C:/fake", "settings.json")
+        with mock.patch.object(whispertrad, "_ensure_settings_gui") as ensure, \
+                mock.patch.object(whispertrad.paths, "settings_file",
+                                  return_value=cfg_path):
+            whispertrad.open_onboarding_gui()
+        ensure.assert_called_once_with()
+        tag, arg, on_close = whispertrad._settings_gui_reqs.get_nowait()
+        self.assertEqual(tag, "onboarding")
+        self.assertIsInstance(arg, tuple)
+        self.assertEqual(len(arg), 2)
+        self.assertEqual(arg[0], cfg_path)
+        self.assertIs(arg[1], whispertrad._trigger_warmup_async)
+        self.assertIs(on_close, whispertrad._settings_closed)
+        self.assertIsNotNone(whispertrad._settings_win)
+
+        started = threading.Event()
+        release = threading.Event()
+        seen = []
+
+        def fake_warmup():
+            cur = threading.current_thread()
+            seen.append((cur.name, cur.daemon))
+            started.set()
+            release.wait(5)
+
+        try:
+            with mock.patch.object(whispertrad, "_warmup_models", fake_warmup):
+                t0 = time.perf_counter()
+                arg[1]()
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.2,
+                                "warmup callback must not run inline")
+                self.assertTrue(started.wait(2))
+            self.assertEqual(seen, [("model-warmup", True)])
+        finally:
+            release.set()
+        for t in threading.enumerate():
+            if t.name == "model-warmup":
+                t.join(2)
+
+    def test_open_onboarding_and_settings_are_mutually_exclusive(self):
+        with mock.patch.object(whispertrad, "_ensure_settings_gui") as ensure, \
+                mock.patch.object(whispertrad.paths, "settings_file",
+                                  return_value="cfg.json"), \
+                mock.patch.object(whispertrad.paths, "log_path",
+                                  return_value="app.log"):
+            whispertrad.open_onboarding_gui()
+            self.assertEqual(whispertrad._settings_gui_reqs.qsize(), 1)
+            self.assertIsNotNone(whispertrad._settings_win)
+
+            # no settings window on top of an open onboarding wizard
+            whispertrad.open_settings_gui()
+            self.assertEqual(whispertrad._settings_gui_reqs.qsize(), 1)
+            self.assertEqual(ensure.call_count, 1)
+
+            # closing the wizard clears the shared guard
+            whispertrad._settings_closed()
+            self.assertIsNone(whispertrad._settings_win)
+
+            # settings now opens; onboarding cannot double-open over it
+            whispertrad.open_settings_gui()
+            self.assertEqual(whispertrad._settings_gui_reqs.qsize(), 2)
+            self.assertEqual(whispertrad._settings_gui_reqs.get_nowait()[0],
+                             "onboarding")
+            tag, arg, on_close = whispertrad._settings_gui_reqs.get_nowait()
+            self.assertEqual(tag, "settings")
+            self.assertEqual(arg, "cfg.json")
+            self.assertIs(on_close, whispertrad._settings_closed)
+
+            whispertrad.open_onboarding_gui()
+            self.assertEqual(ensure.call_count, 2)
+            self.assertEqual(whispertrad._settings_gui_reqs.qsize(), 0)
+
+    def test_open_onboarding_failure_clears_guard_and_logs(self):
+        logged = []
+        with mock.patch.object(
+                whispertrad, "_ensure_settings_gui",
+                side_effect=RuntimeError("qt boot failed")), \
+                mock.patch.object(whispertrad, "log", logged.append):
+            whispertrad.open_onboarding_gui()
+        self.assertIsNone(whispertrad._settings_win)
+        self.assertTrue(any(
+            "open onboarding gui failed: RuntimeError('qt boot failed')"
+            in line for line in logged))
+
+        logged[:] = []
+        with mock.patch.object(whispertrad, "_ensure_settings_gui"), \
+                mock.patch.object(whispertrad._settings_gui_reqs, "put",
+                                  side_effect=RuntimeError("queue broken")), \
+                mock.patch.object(whispertrad, "log", logged.append):
+            whispertrad.open_onboarding_gui()
+        self.assertIsNone(whispertrad._settings_win)
+        self.assertTrue(any(
+            "open onboarding gui failed: RuntimeError('queue broken')"
+            in line for line in logged))
+
+
+class TrayMenuItemsTest(unittest.TestCase):
+    """Ticket 03: the tray keeps exactly its original five entries."""
+
+    def test_tray_menu_has_exactly_the_five_original_items(self):
+        items = []
+
+        class FakeIcon:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def run(self):
+                pass
+
+        def fake_menu_item(text, action, **kwargs):
+            label = text(None) if callable(text) else text
+            items.append(label)
+            return types.SimpleNamespace(label=label, action=action)
+
+        fake_pystray = types.SimpleNamespace(
+            Menu=lambda *a, **k: types.SimpleNamespace(items=a),
+            MenuItem=fake_menu_item,
+            Icon=FakeIcon)
+        fake_pil = types.SimpleNamespace(Image=object(), ImageDraw=object())
+        fake_app_icon = types.SimpleNamespace(
+            is_light_taskbar=lambda: False,
+            render_tray_icon=lambda state, size, light_taskbar: object())
+        saved = (whispertrad._tray_icons, whispertrad._tray_icon,
+                 whispertrad._tray_state)
+        self.addCleanup(setattr, whispertrad, "_tray_icons", saved[0])
+        self.addCleanup(setattr, whispertrad, "_tray_icon", saved[1])
+        self.addCleanup(setattr, whispertrad, "_tray_state", saved[2])
+        with mock.patch.dict(sys.modules, {
+                "pystray": fake_pystray,
+                "PIL": fake_pil,
+                "app_icon": fake_app_icon}), \
+                mock.patch.object(whispertrad, "_patch_pystray_message_filter",
+                                  lambda: True), \
+                mock.patch.object(whispertrad, "current_settings",
+                                  lambda: {}), \
+                mock.patch.object(whispertrad, "_controller", None), \
+                mock.patch.object(whispertrad.model_resolution,
+                                  "backend_label", lambda cfg: "Fake"):
+            whispertrad._start_tray()
+        self.assertEqual(len(items), 5)
+        self.assertEqual(set(items), {
+            "設定", "暫停錄音", "開啟 Debug Log", "咪高峰診斷", "退出"})
+        self.assertNotIn("新手導覽", items)
 
 
 class AsyncUiDispatchTest(unittest.TestCase):

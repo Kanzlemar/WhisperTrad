@@ -2547,6 +2547,81 @@ class LogViewerTest(unittest.TestCase):
         self.assertEqual(closed, [True])
 
 
+class OnboardingRequestDispatchTest(unittest.TestCase):
+    """Ticket 03: _drain_reqs dispatches the onboarding tag while keeping the
+    legacy settings/log tags working."""
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self._saved_windows = list(settings_gui._open_windows)
+        settings_gui._open_windows[:] = []
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        for win in list(settings_gui._open_windows):
+            try:
+                win.close()
+                win.deleteLater()
+            except Exception:
+                pass
+        settings_gui._open_windows[:] = self._saved_windows
+        _flush_deleted_windows()
+
+    def _write_cfg(self):
+        cfg_path = os.path.join(self.tmp, "settings.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write("{}")
+        return cfg_path
+
+    def test_drain_reqs_onboarding_tag_opens_wizard_with_callback(self):
+        cfg_path = self._write_cfg()
+        q = queue.Queue()
+        cb = lambda: None  # noqa: E731
+        q.put(("onboarding", (cfg_path, cb), None))
+        with mock.patch.object(settings_gui.OnboardingWizard, "show") as show:
+            settings_gui._drain_reqs(q)
+        self.assertEqual(len(settings_gui._open_windows), 1)
+        win = settings_gui._open_windows[0]
+        self.assertIsInstance(win, settings_gui.OnboardingWizard)
+        self.assertEqual(win.cfg_path, cfg_path)
+        self.assertIs(win._on_model_installed, cb)
+        self.assertTrue(show.called)
+
+    def test_drain_reqs_onboarding_accepts_bare_cfg_path_string(self):
+        cfg_path = self._write_cfg()
+        q = queue.Queue()
+        q.put(("onboarding", cfg_path, None))
+        with mock.patch.object(settings_gui.OnboardingWizard, "show"):
+            settings_gui._drain_reqs(q)
+        self.assertEqual(len(settings_gui._open_windows), 1)
+        win = settings_gui._open_windows[0]
+        self.assertIsInstance(win, settings_gui.OnboardingWizard)
+        self.assertEqual(win.cfg_path, cfg_path)
+        self.assertIsNone(win._on_model_installed)
+
+    def test_drain_reqs_legacy_settings_and_log_tags_still_dispatch(self):
+        cfg_path = self._write_cfg()
+        log_path = os.path.join(self.tmp, "app.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("line\n")
+        q = queue.Queue()
+        q.put(("settings", cfg_path, None))
+        q.put(("log", log_path, None))
+        q.put(("onboarding", (cfg_path, None), None))
+        with mock.patch.object(settings_gui.SettingsWindow, "show"), \
+                mock.patch.object(settings_gui.LogViewerWindow, "show"), \
+                mock.patch.object(settings_gui.OnboardingWizard, "show"):
+            settings_gui._drain_reqs(q)
+        windows = list(settings_gui._open_windows)
+        self.assertEqual(len(windows), 3)
+        self.assertIsInstance(windows[0], settings_gui.SettingsWindow)
+        self.assertIsInstance(windows[1], settings_gui.LogViewerWindow)
+        self.assertIsInstance(windows[2], settings_gui.OnboardingWizard)
+
+
 class AccessibilityTabOrderTest(unittest.TestCase):
     """Ticket 06: every setting control has an accessible name, and the Tab
     chain runs top bar → the active tab's tiles → the shared footer."""

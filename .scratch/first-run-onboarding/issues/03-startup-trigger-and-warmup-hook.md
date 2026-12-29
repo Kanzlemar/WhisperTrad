@@ -1,6 +1,6 @@
 # 03 — 啟動自動觸發新手導覽與下載後背景預熱
 
-Status: open
+Status: done
 Blocked by: 01, 02
 
 ## 目標
