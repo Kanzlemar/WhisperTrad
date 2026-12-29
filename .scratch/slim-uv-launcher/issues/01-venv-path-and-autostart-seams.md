@@ -1,6 +1,6 @@
 # 01 — Venv 與 Slim 啟動器最小 Seams（`paths` / `transcriber` / `autostart`）
 
-Status: open
+Status: done
 
 ## 目標
 令 WhisperTrad 喺「`app/` 源碼 + 獨立 `runtime/venv` + 外部 `WhisperTrad.exe`」佈局下正確運作，且對現有 dev 同 frozen 行為 100% 無回歸。

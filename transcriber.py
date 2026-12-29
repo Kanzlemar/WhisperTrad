@@ -108,15 +108,25 @@ def _sense_lang(raw):
 def nvidia_bin_dirs():
     """CUDA DLL dirs (cuBLAS/cuDNN/nvrtc) to prepend to PATH at load time.
 
-    Dev: the ``nvidia`` packages under ``site-packages``. A frozen PyInstaller
-    build has no real site-packages, so the dirs resolve inside the bundle
+    Dev: the ``nvidia`` packages under the active environment's
+    ``site-packages`` (``sys.prefix``), falling back to ``sys.base_prefix``
+    in a venv that has no nvidia dirs of its own. A frozen PyInstaller build
+    has no real site-packages, so the dirs resolve inside the bundle
     (``sys._MEIPASS``) where ``collect_all`` parked the DLLs.
     """
     if getattr(sys, "frozen", False):
         base = getattr(sys, "_MEIPASS", None) \
             or os.path.dirname(os.path.abspath(sys.executable))
     else:
-        base = os.path.join(sys.base_prefix, "Lib", "site-packages")
+        base = os.path.join(sys.prefix, "Lib", "site-packages")
+        candidates = [
+            os.path.join(base, "nvidia", "cublas", "bin"),
+            os.path.join(base, "nvidia", "cudnn", "bin"),
+            os.path.join(base, "nvidia", "cuda_nvrtc", "bin"),
+        ]
+        if sys.base_prefix != sys.prefix and not any(
+                os.path.isdir(d) for d in candidates):
+            base = os.path.join(sys.base_prefix, "Lib", "site-packages")
     return [
         os.path.join(base, "nvidia", "cublas", "bin"),
         os.path.join(base, "nvidia", "cudnn", "bin"),

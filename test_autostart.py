@@ -53,6 +53,14 @@ class _CountingRegistry(_FakeRegistry):
 
 
 class CommandStringTest(unittest.TestCase):
+    def setUp(self):
+        self._saved_launcher = os.environ.pop(
+            "WHISPERTRAD_LAUNCHER_EXE", None)
+
+    def tearDown(self):
+        if self._saved_launcher is not None:
+            os.environ["WHISPERTRAD_LAUNCHER_EXE"] = self._saved_launcher
+
     def test_dev_command_runs_this_script_with_python(self):
         """In dev, the Run value must be a python invocation of the app."""
         cmd = _command_string(frozen=False, exe="")
@@ -64,10 +72,54 @@ class CommandStringTest(unittest.TestCase):
         cmd = _command_string(frozen=True, exe=r"C:\Apps\WhisperTrad.exe")
         self.assertEqual(cmd, '"%s"' % r"C:\Apps\WhisperTrad.exe")
 
+    def test_launcher_exe_overrides_dev_command(self):
+        """Slim launcher: register WhisperTrad.exe instead of pythonw."""
+        launcher = os.path.join(
+            "C:", os.sep, "Apps", "WhisperTrad", "WhisperTrad.exe")
+        with mock.patch.dict(
+                os.environ, {"WHISPERTRAD_LAUNCHER_EXE": launcher}):
+            cmd = _command_string(frozen=False)
+        self.assertEqual(cmd, '"%s"' % os.path.abspath(launcher))
+        self.assertNotIn("whispertrad.py", cmd)
+
+    def test_blank_launcher_exe_keeps_dev_command(self):
+        """Whitespace-only WHISPERTRAD_LAUNCHER_EXE counts as unset."""
+        with mock.patch.dict(
+                os.environ, {"WHISPERTRAD_LAUNCHER_EXE": "   "}):
+            cmd = _command_string(frozen=False, exe="")
+        self.assertIn("python", cmd)
+        self.assertIn("whispertrad.py", cmd)
+
+    def test_unset_launcher_exe_keeps_dev_command(self):
+        """With the env var unset, dev command behavior is unchanged."""
+        env = {k: v for k, v in os.environ.items()
+               if k != "WHISPERTRAD_LAUNCHER_EXE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            cmd = _command_string(frozen=False, exe="")
+        self.assertIn("python", cmd)
+        self.assertIn("whispertrad.py", cmd)
+
+    def test_frozen_ignores_launcher_exe(self):
+        """Frozen builds ignore WHISPERTRAD_LAUNCHER_EXE."""
+        launcher = os.path.join(
+            "C:", os.sep, "Apps", "WhisperTrad", "WhisperTrad.exe")
+        with mock.patch.dict(
+                os.environ, {"WHISPERTRAD_LAUNCHER_EXE": launcher}):
+            cmd = _command_string(frozen=True, exe=r"C:\Other\WhisperTrad.exe")
+        self.assertEqual(cmd, '"%s"' % r"C:\Other\WhisperTrad.exe")
+
 
 class DevCommandPinTest(unittest.TestCase):
     """Logon startup must pin the windowed 3.10 interpreter, never whatever
     interpreter happened to save the settings (3.14 bricks the tray)."""
+
+    def setUp(self):
+        self._saved_launcher = os.environ.pop(
+            "WHISPERTRAD_LAUNCHER_EXE", None)
+
+    def tearDown(self):
+        if self._saved_launcher is not None:
+            os.environ["WHISPERTRAD_LAUNCHER_EXE"] = self._saved_launcher
 
     def test_dev_command_uses_pythonw(self):
         """The dev Run value must be windowed (no console pop at logon)."""

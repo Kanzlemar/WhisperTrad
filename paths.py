@@ -3,8 +3,9 @@
 # Both dev and packaged (PyInstaller) layouts root here. A frozen build has
 # two roots: an immutable bundle root (sys._MEIPASS -> bundled models) and a
 # writable user root next to the executable (settings.json, app.log, the wav
-# scratch). In dev both roots are this module's directory. Callers ask this
-# module instead of deriving their own paths.
+# scratch). In dev both roots are this module's directory, unless
+# WHISPERTRAD_USER_ROOT redirects user-writable files to another folder.
+# Callers ask this module instead of deriving their own paths.
 import os
 import sys
 from types import SimpleNamespace
@@ -17,11 +18,13 @@ def resolve_paths(root_dir=None, frozen=None):
     (``sys._MEIPASS``), holding immutable program data (bundled models,
     settings_gui.py); ``user_root`` is the folder next to the executable,
     where user-writable files (settings.json, app.log, the wav scratch) live.
-    In development both roots are the directory containing this module.
+    In development both roots are the directory containing this module,
+    unless ``WHISPERTRAD_USER_ROOT`` points the writable root elsewhere
+    (the Slim launcher layout: source in ``app/``, user data outside it).
 
     `root_dir` is an explicit anchor (tests); it pins both roots to the same
     value. When None the roots default by ``sys.frozen`` (unless ``frozen``
-    is forced).
+    is forced). Frozen builds and explicit ``root_dir`` ignore the env var.
     """
     is_frozen = bool(frozen if frozen is not None
                      else getattr(sys, "frozen", False))
@@ -32,7 +35,10 @@ def resolve_paths(root_dir=None, frozen=None):
             user_root = exe_dir
         else:
             root_dir = os.path.dirname(os.path.abspath(__file__))
-            user_root = root_dir
+            env_user_root = os.environ.get(
+                "WHISPERTRAD_USER_ROOT", "").strip()
+            user_root = (os.path.abspath(env_user_root)
+                         if env_user_root else root_dir)
     else:
         user_root = root_dir
     return SimpleNamespace(
@@ -44,8 +50,9 @@ def resolve_paths(root_dir=None, frozen=None):
         build_stamp_file=os.path.join(user_root, "build.json"),
         app_icon_file=os.path.join(root_dir, "assets", "whispertrad.ico"),
         models_dir=os.path.join(root_dir, "model" if is_frozen else ".models"),
-        user_models_dir=os.path.join(user_root,
-                                     "models" if is_frozen else ".models"),
+        user_models_dir=os.path.join(
+            user_root,
+            "models" if is_frozen or user_root != root_dir else ".models"),
     )
 
 
@@ -87,6 +94,8 @@ def user_models_dir():
     """Writable directory for user-installed model checkpoints.
 
     Dev: the source `.models` dir. Frozen: a `models` folder next to the exe
-    (the bundle root under `_internal` is immutable install data).
+    (the bundle root under `_internal` is immutable install data). When
+    WHISPERTRAD_USER_ROOT splits user_root from root, a `models` folder under
+    user_root.
     """
     return resolve_paths().user_models_dir

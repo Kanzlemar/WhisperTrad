@@ -8,6 +8,14 @@ import paths
 
 
 class PathResolutionTest(unittest.TestCase):
+    def setUp(self):
+        self._saved_user_root = os.environ.pop(
+            "WHISPERTRAD_USER_ROOT", None)
+
+    def tearDown(self):
+        if self._saved_user_root is not None:
+            os.environ["WHISPERTRAD_USER_ROOT"] = self._saved_user_root
+
     def test_all_resources_rooted_under_explicit_dir(self):
         """An explicit root dir anchors every runtime path beneath it."""
         fake = os.path.join("C:", os.sep, "whispertrad")
@@ -86,6 +94,96 @@ class PathResolutionTest(unittest.TestCase):
                 mock.patch.object(sys, "_MEIPASS", fake, create=True):
             p = paths.resolve_paths(root_dir=None, frozen=False)
         self.assertEqual(p.root, os.path.dirname(os.path.abspath(paths.__file__)))
+
+    def test_user_root_env_redirects_writable_paths(self):
+        """WHISPERTRAD_USER_ROOT moves user data off the source tree."""
+        source = os.path.dirname(os.path.abspath(paths.__file__))
+        user_root = os.path.abspath(
+            os.path.join("C:", os.sep, "Users", "kevin", "WhisperTradData"))
+        with mock.patch.dict(
+                os.environ, {"WHISPERTRAD_USER_ROOT": user_root}):
+            p = paths.resolve_paths(root_dir=None, frozen=False)
+        self.assertEqual(p.root, source)
+        self.assertEqual(p.user_root, user_root)
+        self.assertEqual(p.settings_file,
+                         os.path.join(user_root, "settings.json"))
+        self.assertEqual(p.wav_scratch,
+                         os.path.join(user_root, "_tmp.wav"))
+        self.assertEqual(p.log_path, os.path.join(user_root, "app.log"))
+        self.assertEqual(p.build_stamp_file,
+                         os.path.join(user_root, "build.json"))
+        self.assertEqual(p.user_models_dir,
+                         os.path.join(user_root, "models"))
+        self.assertEqual(p.app_icon_file,
+                         os.path.join(source, "assets", "whispertrad.ico"))
+        self.assertEqual(p.models_dir, os.path.join(source, ".models"))
+
+    def test_blank_user_root_env_keeps_dev_layout(self):
+        """Whitespace-only WHISPERTRAD_USER_ROOT counts as unset."""
+        source = os.path.dirname(os.path.abspath(paths.__file__))
+        with mock.patch.dict(os.environ, {"WHISPERTRAD_USER_ROOT": "   "}):
+            p = paths.resolve_paths(root_dir=None, frozen=False)
+        self.assertEqual(p.root, source)
+        self.assertEqual(p.user_root, source)
+        self.assertEqual(p.settings_file,
+                         os.path.join(source, "settings.json"))
+        self.assertEqual(p.user_models_dir,
+                         os.path.join(source, ".models"))
+
+    def test_unset_user_root_env_keeps_dev_layout(self):
+        """With the env var unset, dev paths are unchanged (.models)."""
+        source = os.path.dirname(os.path.abspath(paths.__file__))
+        env = {k: v for k, v in os.environ.items()
+               if k != "WHISPERTRAD_USER_ROOT"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            p = paths.resolve_paths(root_dir=None, frozen=False)
+        self.assertEqual(p.root, source)
+        self.assertEqual(p.user_root, source)
+        self.assertEqual(p.settings_file,
+                         os.path.join(source, "settings.json"))
+        self.assertEqual(p.wav_scratch, os.path.join(source, "_tmp.wav"))
+        self.assertEqual(p.log_path, os.path.join(source, "app.log"))
+        self.assertEqual(p.build_stamp_file,
+                         os.path.join(source, "build.json"))
+        self.assertEqual(p.app_icon_file,
+                         os.path.join(source, "assets", "whispertrad.ico"))
+        self.assertEqual(p.models_dir, os.path.join(source, ".models"))
+        self.assertEqual(p.user_models_dir,
+                         os.path.join(source, ".models"))
+
+    def test_frozen_ignores_user_root_env(self):
+        """A frozen build keeps user data beside the exe, ignoring the env."""
+        meipass = os.path.join("C:", os.sep, "pkg", "_internal")
+        exe_dir = os.path.join("C:", os.sep, "pkg")
+        user_root = os.path.join("C:", os.sep, "Users", "kevin", "WhisperTrad")
+        with mock.patch.dict(
+                os.environ, {"WHISPERTRAD_USER_ROOT": user_root}), \
+                mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "_MEIPASS", meipass, create=True), \
+                mock.patch.object(
+                    sys, "executable",
+                    os.path.join(exe_dir, "WhisperTrad.exe"), create=True):
+            p = paths.resolve_paths()
+        self.assertEqual(p.root, meipass)
+        self.assertEqual(p.user_root, exe_dir)
+        self.assertEqual(p.settings_file,
+                         os.path.join(exe_dir, "settings.json"))
+        self.assertEqual(p.user_models_dir,
+                         os.path.join(exe_dir, "models"))
+
+    def test_explicit_root_dir_ignores_user_root_env(self):
+        """An explicit root_dir anchor pins both roots, ignoring the env."""
+        fake = os.path.join("C:", os.sep, "whispertrad")
+        user_root = os.path.join("C:", os.sep, "Users", "kevin", "WhisperTrad")
+        with mock.patch.dict(
+                os.environ, {"WHISPERTRAD_USER_ROOT": user_root}):
+            p = paths.resolve_paths(root_dir=fake, frozen=False)
+        self.assertEqual(p.root, fake)
+        self.assertEqual(p.user_root, fake)
+        self.assertEqual(p.settings_file,
+                         os.path.join(fake, "settings.json"))
+        self.assertEqual(p.user_models_dir,
+                         os.path.join(fake, ".models"))
 
 
 if __name__ == "__main__":

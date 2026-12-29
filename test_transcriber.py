@@ -394,14 +394,60 @@ class TranscribePreviewTest(unittest.TestCase):
 
 class NvidiaBinDirsTest(unittest.TestCase):
     def test_dev_points_at_site_packages_nvidia(self):
-        """Dev DLL dirs live under sys.base_prefix/site-packages/nvidia."""
-        with mock.patch.object(sys, "frozen", False, create=True):
+        """Non-venv dev DLL dirs live under sys.prefix/site-packages/nvidia."""
+        site = os.path.join("C:", os.sep, "Python310", "Lib", "site-packages")
+        with mock.patch.object(sys, "frozen", False, create=True), \
+                mock.patch.object(sys, "prefix", r"C:\Python310"), \
+                mock.patch.object(sys, "base_prefix", r"C:\Python310"):
             dirs = nvidia_bin_dirs()
-        site = os.path.join(sys.base_prefix, "Lib", "site-packages")
         self.assertEqual(dirs, [
             os.path.join(site, "nvidia", "cublas", "bin"),
             os.path.join(site, "nvidia", "cudnn", "bin"),
             os.path.join(site, "nvidia", "cuda_nvrtc", "bin"),
+        ])
+
+    def test_venv_prefers_sys_prefix_nvidia_dirs(self):
+        """In a venv with nvidia packages, use sys.prefix/site-packages."""
+        venv = os.path.join("C:", os.sep, "app", "runtime", "venv")
+        base = os.path.join("C:", os.sep, "Python310")
+        site = os.path.join(venv, "Lib", "site-packages")
+        existing = {
+            os.path.join(site, "nvidia", "cublas", "bin"),
+            os.path.join(site, "nvidia", "cudnn", "bin"),
+            os.path.join(site, "nvidia", "cuda_nvrtc", "bin"),
+        }
+        with mock.patch.object(sys, "frozen", False, create=True), \
+                mock.patch.object(sys, "prefix", venv), \
+                mock.patch.object(sys, "base_prefix", base), \
+                mock.patch.object(os.path, "isdir",
+                                  side_effect=lambda p: p in existing):
+            dirs = nvidia_bin_dirs()
+        self.assertEqual(dirs, [
+            os.path.join(site, "nvidia", "cublas", "bin"),
+            os.path.join(site, "nvidia", "cudnn", "bin"),
+            os.path.join(site, "nvidia", "cuda_nvrtc", "bin"),
+        ])
+
+    def test_venv_falls_back_to_base_prefix_when_prefix_has_no_nvidia(self):
+        """A venv without nvidia dirs falls back to sys.base_prefix."""
+        venv = os.path.join("C:", os.sep, "app", "runtime", "venv")
+        base = os.path.join("C:", os.sep, "Python310")
+        base_site = os.path.join(base, "Lib", "site-packages")
+        existing = {
+            os.path.join(base_site, "nvidia", "cublas", "bin"),
+            os.path.join(base_site, "nvidia", "cudnn", "bin"),
+            os.path.join(base_site, "nvidia", "cuda_nvrtc", "bin"),
+        }
+        with mock.patch.object(sys, "frozen", False, create=True), \
+                mock.patch.object(sys, "prefix", venv), \
+                mock.patch.object(sys, "base_prefix", base), \
+                mock.patch.object(os.path, "isdir",
+                                  side_effect=lambda p: p in existing):
+            dirs = nvidia_bin_dirs()
+        self.assertEqual(dirs, [
+            os.path.join(base_site, "nvidia", "cublas", "bin"),
+            os.path.join(base_site, "nvidia", "cudnn", "bin"),
+            os.path.join(base_site, "nvidia", "cuda_nvrtc", "bin"),
         ])
 
     def test_frozen_points_at_bundle_nvidia(self):

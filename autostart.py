@@ -74,15 +74,20 @@ def _resolve_dev_python(executable=None, version=None):
 def _command_string(frozen=None, exe=None, _executable=None, _version=None):
     """The Run-key command for this build shape.
 
-    Frozen: the quoted exe path. Dev: the pinned ``pythonw`` 3.10 invocation
-    of whispertrad.py so a logon launch starts the app exactly like the
-    launcher bat does (no console, full deps). ``_executable``/``_version``
-    are a test seam for "saved under the wrong interpreter".
+    Frozen: the quoted exe path. Dev: when ``WHISPERTRAD_LAUNCHER_EXE`` is
+    set (Slim launcher layout), the quoted launcher exe path; otherwise the
+    pinned ``pythonw`` 3.10 invocation of whispertrad.py so a logon launch
+    starts the app exactly like the launcher bat does (no console, full
+    deps). ``_executable``/``_version`` are a test seam for "saved under the
+    wrong interpreter".
     """
     frozen = frozen if frozen is not None else getattr(sys, "frozen", False)
     if frozen:
         exe = exe or os.path.abspath(sys.executable)
         return '"%s"' % exe
+    launcher_exe = os.environ.get("WHISPERTRAD_LAUNCHER_EXE", "").strip()
+    if launcher_exe:
+        return '"%s"' % os.path.abspath(launcher_exe)
     py = _resolve_dev_python(executable=_executable, version=_version)
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "whispertrad.py")
