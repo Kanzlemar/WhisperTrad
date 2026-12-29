@@ -126,7 +126,9 @@ class HuggingFaceHub(HubBackend):
         files = info["siblings"]
         if not files:
             raise RuntimeError("repo 搵唔到任何 file: " + repo)
-        total = info["total_bytes"] or len(files)
+        # Unknown total is 0 (never a file count): the UI shows an
+        # indeterminate bar instead of a fake byte percentage.
+        total = info.get("total_bytes") or 0
         acc = _Accumulator(total, progress, cancel)
 
         os.makedirs(dest_dir, exist_ok=True)
@@ -167,10 +169,18 @@ class HuggingFaceHub(HubBackend):
 
 
 class _Accumulator:
-    """Turn per-file tqdm updates into a global byte-level progress stream."""
+    """Turn per-file tqdm updates into a global byte-level progress stream.
+
+    ``total`` is the repo's byte total, or 0 when unknown. Unknown totals are
+    reported as 0 so callers never mistake a file count for bytes.
+    """
 
     def __init__(self, total, progress, cancel):
-        self.total = total
+        try:
+            total = int(total or 0)
+        except (TypeError, ValueError):
+            total = 0
+        self.total = total if total > 0 else 0
         self.progress = progress
         self.cancel = cancel
         self.done = 0
@@ -178,7 +188,11 @@ class _Accumulator:
     def step(self, n):
         if self.cancel is not None and self.cancel.is_set():
             raise RuntimeError("已取消下載")
-        self.done += n
-        if self.done > self.total:
-            self.done = self.total
+        try:
+            n = int(n or 0)
+        except (TypeError, ValueError):
+            n = 0
+        self.done = max(0, self.done + n)
+        if self.total > 0:
+            self.done = min(self.done, self.total)
         self.progress(self.done, self.total, "downloading")

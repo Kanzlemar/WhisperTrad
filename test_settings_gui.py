@@ -405,6 +405,29 @@ class ModelInstallWorkerTest(unittest.TestCase):
         self.assertEqual(got["err"], [])
         self.assertEqual(got["done"], [])
 
+    def test_progress_signal_preserves_64bit_byte_counts(self):
+        """Regression: >2 GiB totals must not truncate through Signal(int)."""
+        import threading
+        from settings_gui import _ModelInstallSignals
+        sig = _ModelInstallSignals()
+        got = []
+        sig.progress.connect(lambda *a: got.append(a))
+        total = 12_348_825_092
+
+        def worker():
+            sig.progress.emit(7594, total, "downloading")
+            sig.progress.emit(total // 2, total, "downloading")
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        t.join(5)
+        for _ in range(10):
+            _pump()
+        self.assertEqual(
+            got,
+            [(7594, total, "downloading"),
+             (total // 2, total, "downloading")])
+
     def test_engine_deps_failure_reports_error_and_skips_model_install(self):
         def fake_ensure(spec, **kwargs):
             raise RuntimeError("network error")
@@ -792,6 +815,74 @@ class ModelTabTest(unittest.TestCase):
         self.assertEqual(row["bar"].minimum(), 0)
         self.assertEqual(row["status"].text(), "安裝引擎組件…")
         self.assertEqual(row["status"].property("state"), "busy")
+
+    def test_download_progress_unknown_total_is_indeterminate(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        row = page.rows["whisper-tiny"]
+        for total in (0, None, -536076796):
+            page._on_progress("whisper-tiny", 7594, total, "downloading")
+            self.assertEqual(row["bar"].minimum(), 0)
+            self.assertEqual(row["bar"].maximum(), 0)
+            text = row["status"].text()
+            self.assertEqual(text, "下載緊…")
+            self.assertNotIn("%", text)
+            self.assertNotIn("759400", text)
+            self.assertEqual(row["status"].property("state"), "busy")
+
+    def test_download_progress_clamps_done_and_percentage(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        row = page.rows["whisper-tiny"]
+        page._on_progress("whisper-tiny", 200, 100, "downloading")
+        self.assertEqual(row["status"].text(), "下載緊 100%…")
+        self.assertNotIn("200%", row["status"].text())
+        self.assertEqual(row["bar"].minimum(), 0)
+        self.assertEqual(row["bar"].maximum(), 100)
+        self.assertEqual(row["bar"].value(), 100)
+        page._on_progress("whisper-tiny", -50, 100, "downloading")
+        self.assertEqual(row["status"].text(), "下載緊 0%…")
+        self.assertEqual(row["bar"].value(), 0)
+
+    def test_download_progress_normal_percentage_and_range(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        row = page.rows["whisper-tiny"]
+        page._on_progress("whisper-tiny", 50, 200, "downloading")
+        self.assertEqual(row["status"].text(), "下載緊 25%…")
+        self.assertEqual(row["bar"].minimum(), 0)
+        self.assertEqual(row["bar"].maximum(), 200)
+        self.assertEqual(row["bar"].value(), 50)
+
+    def test_download_progress_huge_total_keeps_bar_in_32bit_range(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        row = page.rows["whisper-tiny"]
+        total = 12_348_825_092
+        page._on_progress("whisper-tiny", total // 2, total, "downloading")
+        self.assertEqual(row["status"].text(), "下載緊 50%…")
+        self.assertEqual(row["bar"].minimum(), 0)
+        self.assertGreater(row["bar"].maximum(), 0)
+        self.assertLessEqual(row["bar"].maximum(), 2**31 - 1)
+        self.assertLessEqual(row["bar"].value(), row["bar"].maximum())
+
+    def test_stage_statuses_never_show_percentage(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        row = page.rows["whisper-tiny"]
+        for status, expected in (
+                ("resolving", "查緊 repo 資料…"),
+                ("storing", "記錄緊去設定…")):
+            page._on_progress("whisper-tiny", 7594, 0, status)
+            self.assertEqual(row["status"].text(), expected)
+            self.assertNotIn("%", row["status"].text())
+            self.assertNotIn("759400", row["status"].text())
+            self.assertEqual(row["bar"].maximum(), 0)
 
     def test_custom_repo_install_keeps_the_bottom_row_working(self):
         import paths

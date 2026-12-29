@@ -223,6 +223,57 @@ class AccumulatorTest(unittest.TestCase):
         self.assertEqual(seen, [(60, 100, "downloading"), (100, 100, "downloading")])
         self.assertEqual(acc.done, 100)
 
+    def test_unknown_total_reports_zero_not_file_count(self):
+        seen = []
+        acc = _Accumulator(0, lambda *a: seen.append(a), None)
+        acc.step(40)
+        acc.step(30)
+        self.assertEqual(
+            seen, [(40, 0, "downloading"), (70, 0, "downloading")])
+        self.assertTrue(all(total == 0 for _done, total, _status in seen))
+
+    def test_unknown_total_from_hub_never_invents_a_byte_total(self):
+        # total_bytes == 0 means "unknown": report total 0, never len(files).
+        r = Rig(CT2_FILES, total=0, convert=False)
+        try:
+            r.hub.install(r.spec, r.dest, progress=r.on_progress)
+            self.assertEqual(
+                r.progress,
+                [(40, 0, "downloading"), (80, 0, "downloading")])
+        finally:
+            r.cleanup()
+
+    def test_huge_byte_total_is_passed_through_uncapped_64bit(self):
+        total = 12_348_825_092
+        seen = []
+        acc = _Accumulator(total, lambda *a: seen.append(a), None)
+        acc.step(7594)
+        acc.step(total)  # overflow caps at total, never done > total
+        self.assertEqual(
+            seen,
+            [(7594, total, "downloading"), (total, total, "downloading")])
+        for done, reported_total, _status in seen:
+            self.assertLessEqual(done, reported_total)
+
+    def test_negative_update_is_clamped_at_zero(self):
+        seen = []
+        acc = _Accumulator(100, lambda *a: seen.append(a), None)
+        acc.step(-50)
+        acc.step(10)
+        self.assertEqual(
+            seen, [(0, 100, "downloading"), (10, 100, "downloading")])
+
+    def test_hub_reports_huge_total_intact(self):
+        total = 12_348_825_092
+        r = Rig(CT2_FILES, total=total, convert=False)
+        try:
+            r.hub.install(r.spec, r.dest, progress=r.on_progress)
+            self.assertEqual(
+                r.progress,
+                [(40, total, "downloading"), (80, total, "downloading")])
+        finally:
+            r.cleanup()
+
     def test_cancel_raises(self):
         cancel = threading.Event()
         cancel.set()

@@ -2713,7 +2713,9 @@ if _HAS_GUI:
         mirroring :class:`_MicSignals`.
         """
 
-        progress = QtCore.Signal(int, int, str)  # done, total, status
+        # PySide6's ``int`` maps to 32-bit C++ int; byte totals > 2 GiB would
+        # overflow (wrap negative). ``object`` carries Python ints intact.
+        progress = QtCore.Signal(object, object, str)  # done, total, status
         done = QtCore.Signal(dict)               # fully merged cfg
         error = QtCore.Signal(str)               # human-readable failure
         cancelled = QtCore.Signal()              # user aborted a download
@@ -2796,6 +2798,7 @@ if _HAS_GUI:
             "storing": "記錄緊去設定…",
         }
         LIST_HEIGHT = 180
+        _BAR_MAX = 2**31 - 1
 
         def __init__(self, win, parent=None):
             super().__init__("模型庫", parent)
@@ -3205,21 +3208,44 @@ if _HAS_GUI:
             row = self.rows.get(entry_id)
             if row is None:
                 return
-            if status in ("converting", "installing_deps"):
-                row["bar"].setRange(0, 0)
-                row["bar"].setValue(0)
+            bar = row["bar"]
+            if status != "downloading":
+                # Stage-only statuses (resolving / installing_deps /
+                # converting / storing): indeterminate, never a percentage.
+                bar.setRange(0, 0)
+                bar.setValue(0)
+                label = (self._PROGRESS_LABEL.get(status)
+                         or self._STATUS_LABEL.get(status, "下載緊…"))
+                self._set_status(row["status"], label, "busy")
+                return
+            try:
+                total = int(total) if total is not None else 0
+            except (TypeError, ValueError):
+                total = 0
+            try:
+                done = int(done) if done is not None else 0
+            except (TypeError, ValueError):
+                done = 0
+            if total <= 0:
+                # Unknown (or corrupt/overflowed) total: never divide by 1.
+                bar.setRange(0, 0)
+                bar.setValue(0)
                 self._set_status(
-                    row["status"], self._PROGRESS_LABEL[status], "busy")
+                    row["status"], self._STATUS_LABEL["downloading"], "busy")
+                return
+            done = max(0, min(total, done))
+            pct = max(0, min(100, int(100 * done / total)))
+            if total <= self._BAR_MAX:
+                bar.setRange(0, total)
+                bar.setValue(done)
             else:
-                total = max(total, 1)
-                row["bar"].setRange(0, total)
-                row["bar"].setValue(done)
-                pct = int(100 * done / total)
-                self._set_status(
-                    row["status"],
-                    self._PROGRESS_LABEL.get(status, "下載緊 {pct}%").format(
-                        pct=pct),
-                    "busy")
+                # QProgressBar's range is 32-bit; scale huge byte totals to %.
+                bar.setRange(0, 100)
+                bar.setValue(pct)
+            self._set_status(
+                row["status"],
+                self._PROGRESS_LABEL["downloading"].format(pct=pct),
+                "busy")
 
         def _clear_install_state(self):
             self.installing.clear()
