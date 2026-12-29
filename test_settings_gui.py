@@ -357,6 +357,86 @@ class ModelInstallWorkerTest(unittest.TestCase):
         ids = [e["id"] for e in settings_mod.installed_models(cfg)]
         self.assertEqual(ids.count("whisper-small"), 1)
 
+    def test_engine_deps_run_before_model_install_and_emit_progress(self):
+        order = []
+
+        def fake_ensure(spec, **kwargs):
+            order.append("deps")
+            on_stage = kwargs.get("on_stage")
+            if on_stage is not None:
+                on_stage(1, 2, "安裝引擎組件…")
+            return ["whisper-cuda"]
+
+        def fake_install(cfg, spec, backend, **kwargs):
+            order.append("model")
+            return cfg
+
+        worker, got = self._rig(FakeBackend())
+        with mock.patch.object(
+                settings_gui.runtime_deps, "ensure_engine_deps",
+                side_effect=fake_ensure) as ensure, \
+                mock.patch.object(
+                    settings_gui.mm, "install",
+                    side_effect=fake_install) as install:
+            worker._run()
+        _pump()
+        self.assertEqual(order, ["deps", "model"])
+        ensure.assert_called_once()
+        self.assertEqual(ensure.call_args.args[0], self.SPEC)
+        self.assertIs(ensure.call_args.kwargs["cancel_event"], worker.cancel)
+        install.assert_called_once()
+        self.assertIn((0, 0, "installing_deps"), got["prog"])
+        self.assertEqual(got["err"], [])
+        self.assertEqual(len(got["done"]), 1)
+
+    def test_engine_deps_cancel_emits_cancelled_and_skips_model_install(self):
+        def fake_ensure(spec, **kwargs):
+            raise RuntimeError("已取消安裝")
+
+        worker, got = self._rig(FakeBackend())
+        with mock.patch.object(
+                settings_gui.runtime_deps, "ensure_engine_deps",
+                side_effect=fake_ensure), \
+                mock.patch.object(settings_gui.mm, "install") as install:
+            worker._run()
+        _pump()
+        install.assert_not_called()
+        self.assertEqual(got["cancel"], [True])
+        self.assertEqual(got["err"], [])
+        self.assertEqual(got["done"], [])
+
+    def test_engine_deps_failure_reports_error_and_skips_model_install(self):
+        def fake_ensure(spec, **kwargs):
+            raise RuntimeError("network error")
+
+        worker, got = self._rig(FakeBackend())
+        with mock.patch.object(
+                settings_gui.runtime_deps, "ensure_engine_deps",
+                side_effect=fake_ensure), \
+                mock.patch.object(settings_gui.mm, "install") as install:
+            worker._run()
+        _pump()
+        install.assert_not_called()
+        self.assertEqual(len(got["err"]), 1)
+        self.assertIn("安裝引擎組件失敗", got["err"][0])
+        self.assertIn("network error", got["err"][0])
+        self.assertEqual(got["cancel"], [])
+        self.assertEqual(got["done"], [])
+
+    def test_non_slim_engine_deps_noop_still_installs_model(self):
+        import settings as settings_mod
+        worker, got = self._rig(FakeBackend())
+        with mock.patch.object(
+                settings_gui.runtime_deps, "ensure_engine_deps",
+                return_value=[]) as ensure:
+            worker._run()
+        _pump()
+        ensure.assert_called_once()
+        self.assertEqual(got["err"], [])
+        self.assertEqual(len(got["done"]), 1)
+        self.assertIsNotNone(
+            settings_mod.installed_entry(got["done"][0], "whisper-small"))
+
 
 class ModelManagerPageSmokeTest(unittest.TestCase):
     """Instantiate the real settings window offscreen; no network."""
@@ -697,6 +777,21 @@ class ModelTabTest(unittest.TestCase):
             self.assertEqual(page.rows["whisper-tiny"]["status"].text(), "已安裝")
         finally:
             paths.user_models_dir = original
+
+    def test_installing_deps_progress_is_indeterminate(self):
+        win = self._win()
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        self.assertEqual(
+            page._PROGRESS_LABEL["installing_deps"], "安裝引擎組件…")
+        self.assertEqual(
+            page._STATUS_LABEL["installing_deps"], "安裝引擎組件…")
+        page._on_progress("whisper-tiny", 0, 0, "installing_deps")
+        row = page.rows["whisper-tiny"]
+        self.assertEqual(row["bar"].maximum(), 0)
+        self.assertEqual(row["bar"].minimum(), 0)
+        self.assertEqual(row["status"].text(), "安裝引擎組件…")
+        self.assertEqual(row["status"].property("state"), "busy")
 
     def test_custom_repo_install_keeps_the_bottom_row_working(self):
         import paths

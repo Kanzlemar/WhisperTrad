@@ -19,6 +19,7 @@ import model_hub
 import model_manager as mm
 import model_resolution as mr
 import paths
+import runtime_deps
 
 from settings import (
     BRAND_ACCENT,
@@ -2739,7 +2740,26 @@ if _HAS_GUI:
         def start(self):
             threading.Thread(target=self._run, daemon=True).start()
 
+        def _emit_deps_progress(self, *_args):
+            self.signals.progress.emit(0, 0, "installing_deps")
+
         def _run(self):
+            try:
+                runtime_deps.ensure_engine_deps(
+                    self.spec,
+                    on_stage=self._emit_deps_progress,
+                    on_log=self._emit_deps_progress,
+                    cancel_event=self.cancel,
+                )
+            except Exception as e:
+                if self.cancel.is_set() or "已取消" in str(e):
+                    self.signals.cancelled.emit()
+                else:
+                    self.signals.error.emit("安裝引擎組件失敗：%s" % e)
+                return
+            if self.cancel.is_set():
+                self.signals.cancelled.emit()
+                return
             try:
                 cfg = mm.install(self.cfg, self.spec, self.backend,
                                  progress=self.signals.progress.emit,
@@ -2764,12 +2784,14 @@ if _HAS_GUI:
         _STATUS_LABEL = {
             "resolving": "查緊…",
             "downloading": "下載緊…",
+            "installing_deps": "安裝引擎組件…",
             "converting": "轉換緊…",
             "storing": "記錄緊…",
         }
         _PROGRESS_LABEL = {
             "resolving": "查緊 repo 資料…",
             "downloading": "下載緊 {pct}%…",
+            "installing_deps": "安裝引擎組件…",
             "converting": "轉換緊做 CT2…",
             "storing": "記錄緊去設定…",
         }
@@ -2807,7 +2829,9 @@ if _HAS_GUI:
             self.body.addWidget(self.search)
 
             self.hint = _TileLabel(
-                "安裝要上網；裝完喺上面「模型選擇」揀返。", "TileHelper")
+                "安裝要上網；裝完喺上面「模型選擇」揀返。"
+                "首次安裝某款引擎嘅模型時，會自動補裝該引擎組件"
+                "（Whisper / SenseVoice / CPU）。", "TileHelper")
             self.hint.setWordWrap(True)
             self.body.addWidget(self.hint)
 
@@ -3181,11 +3205,11 @@ if _HAS_GUI:
             row = self.rows.get(entry_id)
             if row is None:
                 return
-            if status == "converting":
+            if status in ("converting", "installing_deps"):
                 row["bar"].setRange(0, 0)
                 row["bar"].setValue(0)
                 self._set_status(
-                    row["status"], self._PROGRESS_LABEL["converting"], "busy")
+                    row["status"], self._PROGRESS_LABEL[status], "busy")
             else:
                 total = max(total, 1)
                 row["bar"].setRange(0, total)
@@ -3516,7 +3540,9 @@ if _HAS_GUI:
             col = page.column
             col.addWidget(_PageHeader(
                 "下載模型",
-                "揀一個適合你電腦嘅模型下載；裝完會自動設為目前模型。",
+                "揀一個適合你電腦嘅模型下載；裝完會自動設為目前模型。"
+                "首次安裝某款引擎嘅模型時，會自動補裝該引擎組件"
+                "（Whisper / SenseVoice / CPU）。",
                 page))
             self.recommendation_label = _TileLabel(
                 "檢查緊 GPU 建議…", "OnboardingRecommendation")

@@ -112,6 +112,27 @@ class ProbeTest(unittest.TestCase):
         self.assertFalse(snap["cuda_usable"])
         self.assertIn("ctranslate2", snap["cuda_reason"])
 
+    def test_missing_ctranslate2_reports_engine_not_installed(self):
+        def missing():
+            raise ModuleNotFoundError("No module named 'ctranslate2'")
+
+        snap = gpu_info.probe(runner=lambda: _ok("RTX 3080, 10240, 5215\n"),
+                              cuda_probe=missing)
+        self.assertTrue(snap["ok"])
+        self.assertFalse(snap["cuda_usable"])
+        self.assertIn("未安裝 AI 引擎", snap["cuda_reason"])
+        self.assertNotIn("ctranslate2", snap["cuda_reason"])
+
+    def test_missing_torch_import_error_reports_engine_not_installed(self):
+        def missing():
+            raise ImportError("No module named 'torch'")
+
+        snap = gpu_info.probe(runner=lambda: _ok("RTX 3080, 10240, 5215\n"),
+                              cuda_probe=missing)
+        self.assertTrue(snap["ok"])
+        self.assertFalse(snap["cuda_usable"])
+        self.assertIn("未安裝 AI 引擎", snap["cuda_reason"])
+
     def test_snapshot_always_has_every_key(self):
         snap = gpu_info.probe(runner=lambda: _ok(""), cuda_probe=_cuda(count=0))
         self.assertEqual(

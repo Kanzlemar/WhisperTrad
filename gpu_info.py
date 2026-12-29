@@ -102,6 +102,10 @@ def probe(runner=None, cuda_probe=None):
             snap["cuda_reason"] = "ctranslate2 見唔到 CUDA 裝置"
         else:
             snap["cuda_reason"] = "ctranslate2 冇支援嘅 CUDA compute type"
+    except ImportError:
+        # The Slim bundle ships without engine packages until the first
+        # model install; the GPU itself is fine, the AI engine is just absent.
+        snap["cuda_reason"] = "未安裝 AI 引擎（下載模型時會自動安裝）"
     except Exception as exc:  # noqa: BLE001
         snap["cuda_reason"] = ("ctranslate2 問唔到 CUDA：%s"
                                % (str(exc) or type(exc).__name__))
