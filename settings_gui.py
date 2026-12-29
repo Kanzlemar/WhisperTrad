@@ -8,6 +8,7 @@ import os
 import queue
 import sys
 import threading
+import traceback
 
 import audio_io
 import autostart
@@ -2757,6 +2758,7 @@ if _HAS_GUI:
                 if self.cancel.is_set() or "已取消" in str(e):
                     self.signals.cancelled.emit()
                 else:
+                    traceback.print_exc(file=sys.stderr)
                     self.signals.error.emit("安裝引擎組件失敗：%s" % e)
                 return
             if self.cancel.is_set():
@@ -2770,6 +2772,7 @@ if _HAS_GUI:
                 if self.cancel.is_set():
                     self.signals.cancelled.emit()
                 else:
+                    traceback.print_exc(file=sys.stderr)
                     self.signals.error.emit(str(e))
             else:
                 self.signals.done.emit(cfg)
@@ -3261,6 +3264,14 @@ if _HAS_GUI:
             page.fill_model_options()
             page.gpu_tile.refresh_apply_button()
 
+        def _reprobe_gpu(self):
+            if hasattr(self.win, "start_gpu_probe"):
+                self.win.start_gpu_probe()
+                return
+            page = getattr(self.win, "model_page", None)
+            if page is not None and hasattr(page, "start_gpu_probe"):
+                page.start_gpu_probe()
+
         def _on_install_done(self, cfg):
             hook = getattr(self.win, "_on_model_installed_hook", None)
             installed_id = self._active_install_id
@@ -3294,12 +3305,14 @@ if _HAS_GUI:
             else:
                 InfoBar.success("安裝完成", "去「模型」嗰頁就可以揀。",
                                 parent=self, position=InfoBarPosition.TOP)
+            self._reprobe_gpu()
 
         def _on_install_error(self, msg):
             self._clear_install_state()
             self.refresh()
             InfoBar.error("安裝失敗", msg, parent=self,
                           position=InfoBarPosition.TOP)
+            self._reprobe_gpu()
 
         def _on_install_cancelled(self):
             self._clear_install_state()

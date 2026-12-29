@@ -116,7 +116,7 @@ class FakePopen:
 
 
 class RequirementsFilesTest(unittest.TestCase):
-    def test_all_six_profiles_exist_utf8_no_bom_with_header(self):
+    def test_all_profiles_exist_utf8_no_bom_with_header(self):
         for profile in runtime_deps.PROFILES:
             path = os.path.join(_HERE, "packaging",
                                 "requirements-%s.txt" % profile)
@@ -214,6 +214,19 @@ class RequirementsFilesTest(unittest.TestCase):
                              "funasr-cpu 不應含 nvidia：%s" % name)
             self.assertNotIn(name, ("ctranslate2", "faster-whisper"))
 
+    def test_torch_cpu_pins_and_forbidden_boundaries(self):
+        pins, raw = _read_profile_pins("torch-cpu")
+        self.assertEqual(pins.get("torch"), "2.5.1+cpu")
+        self.assertIn(b"+cpu", raw)
+        for forbidden in (b"cu121", b"nvidia-", b"funasr",
+                          b"ctranslate2", b"faster-whisper"):
+            self.assertNotIn(forbidden, raw)
+        for name in pins:
+            self.assertFalse(name.startswith("nvidia-"),
+                             "torch-cpu 不應含 nvidia：%s" % name)
+            self.assertNotIn(name, ("funasr", "ctranslate2",
+                                    "faster-whisper"))
+
     def test_convert_pins_and_no_torch_or_nvidia(self):
         pins, _ = _read_profile_pins("convert")
         self.assertEqual(pins.get("transformers"), "5.14.1")
@@ -244,7 +257,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual(runtime_deps.SCHEMA_VERSION, 2)
         self.assertEqual(runtime_deps.PROFILES, (
             "core", "whisper-cuda", "whisper-cpu",
-            "funasr-cuda", "funasr-cpu", "convert",
+            "funasr-cuda", "funasr-cpu", "torch-cpu", "convert",
         ))
         self.assertEqual(runtime_deps.PYTORCH_CU121_INDEX,
                          "https://download.pytorch.org/whl/cu121")
@@ -264,6 +277,10 @@ class ConstantsTest(unittest.TestCase):
             "--index-strategy", "unsafe-best-match",
         ])
         self.assertEqual(runtime_deps.PROFILE_INDEX_ARGS["funasr-cpu"], [
+            "--extra-index-url", runtime_deps.PYTORCH_CPU_INDEX,
+            "--index-strategy", "unsafe-best-match",
+        ])
+        self.assertEqual(runtime_deps.PROFILE_INDEX_ARGS["torch-cpu"], [
             "--extra-index-url", runtime_deps.PYTORCH_CPU_INDEX,
             "--index-strategy", "unsafe-best-match",
         ])
@@ -292,8 +309,13 @@ class ConstantsTest(unittest.TestCase):
             "import torch, torchaudio, funasr; "
             "assert torch.__version__.startswith('2.5'), torch.__version__")
         self.assertEqual(
+            runtime_deps.PROFILE_VERIFY_CODE["torch-cpu"],
+            "import torch; "
+            "assert torch.__version__.startswith('2.5'), torch.__version__")
+        self.assertEqual(
             runtime_deps.PROFILE_VERIFY_CODE["convert"],
-            "import transformers, tokenizers, safetensors")
+            "import torch, transformers, tokenizers, safetensors")
+        self.assertIn("torch", runtime_deps.PROFILE_VERIFY_CODE["convert"])
 
     def test_profile_labels(self):
         self.assertEqual(runtime_deps.PROFILE_LABELS, {
@@ -302,6 +324,7 @@ class ConstantsTest(unittest.TestCase):
             "whisper-cpu": "Whisper CPU 引擎",
             "funasr-cuda": "SenseVoice GPU 引擎",
             "funasr-cpu": "SenseVoice CPU 引擎",
+            "torch-cpu": "模型轉換用 PyTorch (CPU)",
             "convert": "模型轉換組件",
         })
 
@@ -370,7 +393,7 @@ class RequiredProfilesTest(unittest.TestCase):
         self.assertEqual(
             runtime_deps.required_profiles(
                 "whisper", convert=True, cuda_available=True),
-            ("whisper-cuda", "convert"))
+            ("whisper-cuda", "torch-cpu", "convert"))
         self.assertEqual(
             runtime_deps.required_profiles(
                 "whisper", convert=False, cuda_available=False),
@@ -378,7 +401,24 @@ class RequiredProfilesTest(unittest.TestCase):
         self.assertEqual(
             runtime_deps.required_profiles(
                 "whisper", convert=True, cuda_available=False),
-            ("whisper-cpu", "convert"))
+            ("whisper-cpu", "torch-cpu", "convert"))
+
+    def test_whisper_convert_with_existing_torch_skips_torch_cpu(self):
+        for cuda_available, whisper_profile in (
+                (True, "whisper-cuda"), (False, "whisper-cpu")):
+            needed = runtime_deps.required_profiles(
+                "whisper", convert=True, cuda_available=cuda_available,
+                has_torch=True)
+            self.assertEqual(needed, (whisper_profile, "convert"))
+            self.assertNotIn("torch-cpu", needed)
+
+    def test_whisper_without_convert_never_adds_torch_cpu(self):
+        for has_torch in (False, True):
+            needed = runtime_deps.required_profiles(
+                "whisper", convert=False, cuda_available=True,
+                has_torch=has_torch)
+            self.assertEqual(needed, ("whisper-cuda",))
+            self.assertNotIn("torch-cpu", needed)
 
     def test_funasr_combinations_ignore_convert(self):
         self.assertEqual(
@@ -396,6 +436,10 @@ class RequiredProfilesTest(unittest.TestCase):
             runtime_deps.required_profiles(
                 "funasr", convert=True, cuda_available=False),
             ("funasr-cpu",))
+        self.assertEqual(
+            runtime_deps.required_profiles(
+                "funasr", convert=True, cuda_available=True, has_torch=True),
+            ("funasr-cuda",))
 
     def test_invalid_engine_raises(self):
         for engine in ("", "ctranslate2", "Whisper", None):
@@ -735,13 +779,13 @@ class InstallProfilesTest(unittest.TestCase):
             marker_snapshots.append(
                 None if marker is None else dict(marker["profiles"]))
 
-        fake = FakePopen(rcs=[0] * 12)
+        fake = FakePopen(rcs=[0] * 14)
         runtime_deps.install_profiles(
             self.paths, runtime_deps.PROFILES,
             on_stage=on_stage, popen=fake,
         )
-        self.assertEqual(len(fake.calls), 12)
-        self.assertEqual(len(stages), 12)
+        self.assertEqual(len(fake.calls), 14)
+        self.assertEqual(len(stages), 14)
 
         expected_ready = set()
         for idx, profile in enumerate(runtime_deps.PROFILES):
@@ -769,8 +813,8 @@ class InstallProfilesTest(unittest.TestCase):
                 marker_snapshots[verify_idx], expected_snapshot)
             expected_ready.add(profile)
         self.assertEqual(
-            stages[0][:2], (1, 12))
-        self.assertEqual(stages[-1][:2], (12, 12))
+            stages[0][:2], (1, 14))
+        self.assertEqual(stages[-1][:2], (14, 14))
 
         funasr_cuda_cmd = fake.calls[6][0]
         self.assertIn(runtime_deps.PYTORCH_CU121_INDEX, funasr_cuda_cmd)
@@ -779,7 +823,12 @@ class InstallProfilesTest(unittest.TestCase):
         self.assertIn("unsafe-best-match", funasr_cuda_cmd)
         funasr_cpu_cmd = fake.calls[8][0]
         self.assertIn(runtime_deps.PYTORCH_CPU_INDEX, funasr_cpu_cmd)
-        for call_idx in (0, 2, 4, 10):
+        torch_cpu_cmd = fake.calls[10][0]
+        self.assertIn(runtime_deps.PYTORCH_CPU_INDEX, torch_cpu_cmd)
+        self.assertIn("--extra-index-url", torch_cpu_cmd)
+        self.assertIn("--index-strategy", torch_cpu_cmd)
+        self.assertIn("unsafe-best-match", torch_cpu_cmd)
+        for call_idx in (0, 2, 4, 12):
             self.assertNotIn("--extra-index-url", fake.calls[call_idx][0])
 
         marker = runtime_deps.read_marker(self.paths)
@@ -1025,7 +1074,7 @@ class EnsureEngineDepsTest(unittest.TestCase):
         self.assertEqual(fake.calls, [])
 
     def test_already_ready_profiles_is_noop(self):
-        paths = self._bundle(ready=("whisper-cuda", "convert"))
+        paths = self._bundle(ready=("whisper-cuda", "torch-cpu", "convert"))
         fake = FakePopen()
         with mock.patch.object(
                 runtime_deps, "detect_cuda_available") as detect:
@@ -1041,15 +1090,15 @@ class EnsureEngineDepsTest(unittest.TestCase):
 
     def test_missing_profiles_installed_in_order(self):
         paths = self._bundle(ready=("core",))
-        fake = FakePopen(rcs=[0, 0, 0, 0])
+        fake = FakePopen(rcs=[0, 0, 0, 0, 0, 0])
         result = runtime_deps.ensure_engine_deps(
             {"engine": "whisper", "convert": True},
             user_root=paths.exe_dir,
             cuda_available=False,
             popen=fake,
         )
-        self.assertEqual(result, ["whisper-cpu", "convert"])
-        self.assertEqual(len(fake.calls), 4)
+        self.assertEqual(result, ["whisper-cpu", "torch-cpu", "convert"])
+        self.assertEqual(len(fake.calls), 6)
         self.assertEqual(fake.calls[0][0], [
             paths.uv_exe, "pip", "install", "--python",
             paths.venv_python, "-r",
@@ -1058,11 +1107,89 @@ class EnsureEngineDepsTest(unittest.TestCase):
         self.assertEqual(fake.calls[2][0], [
             paths.uv_exe, "pip", "install", "--python",
             paths.venv_python, "-r",
+            runtime_deps.profile_file(paths, "torch-cpu"),
+            "--extra-index-url", runtime_deps.PYTORCH_CPU_INDEX,
+            "--index-strategy", "unsafe-best-match",
+        ])
+        self.assertEqual(fake.calls[4][0], [
+            paths.uv_exe, "pip", "install", "--python",
+            paths.venv_python, "-r",
             runtime_deps.profile_file(paths, "convert"),
         ])
         marker = runtime_deps.read_marker(paths)
         self.assertEqual(set(marker["profiles"]), {
-            "core", "whisper-cpu", "convert"})
+            "core", "whisper-cpu", "torch-cpu", "convert"})
+
+    def test_funasr_cuda_ready_skips_torch_cpu_for_whisper_convert(self):
+        paths = self._bundle(ready=("core", "funasr-cuda"))
+        fake = FakePopen(rcs=[0, 0, 0, 0])
+        result = runtime_deps.ensure_engine_deps(
+            {"engine": "whisper", "convert": True},
+            user_root=paths.exe_dir,
+            cuda_available=True,
+            popen=fake,
+        )
+        self.assertEqual(result, ["whisper-cuda", "convert"])
+        self.assertNotIn("torch-cpu", result)
+        installed_files = [
+            call[0][call[0].index("-r") + 1] for call in fake.calls[::2]
+        ]
+        self.assertEqual(installed_files, [
+            runtime_deps.profile_file(paths, "whisper-cuda"),
+            runtime_deps.profile_file(paths, "convert"),
+        ])
+        marker = runtime_deps.read_marker(paths)
+        self.assertEqual(set(marker["profiles"]), {
+            "core", "funasr-cuda", "whisper-cuda", "convert"})
+        self.assertNotIn("torch-cpu", marker["profiles"])
+
+    def test_funasr_cpu_ready_also_skips_torch_cpu(self):
+        paths = self._bundle(ready=("core", "funasr-cpu"))
+        fake = FakePopen(rcs=[0, 0, 0, 0])
+        result = runtime_deps.ensure_engine_deps(
+            {"engine": "whisper", "convert": True},
+            user_root=paths.exe_dir,
+            cuda_available=False,
+            popen=fake,
+        )
+        self.assertEqual(result, ["whisper-cpu", "convert"])
+        self.assertNotIn("torch-cpu", result)
+
+    def test_torch_cpu_ready_skips_torch_cpu_for_whisper_convert(self):
+        paths = self._bundle(ready=("core", "torch-cpu"))
+        fake = FakePopen(rcs=[0, 0, 0, 0])
+        result = runtime_deps.ensure_engine_deps(
+            {"engine": "whisper", "convert": True},
+            user_root=paths.exe_dir,
+            cuda_available=True,
+            popen=fake,
+        )
+        self.assertEqual(result, ["whisper-cuda", "convert"])
+        self.assertNotIn("torch-cpu", result)
+
+    def test_whisper_convert_without_torch_installs_torch_cpu_only_once(self):
+        paths = self._bundle(ready=("core", "whisper-cuda", "convert"))
+        fake = FakePopen(rcs=[0, 0])
+        result = runtime_deps.ensure_engine_deps(
+            {"engine": "whisper", "convert": True},
+            user_root=paths.exe_dir,
+            cuda_available=True,
+            popen=fake,
+        )
+        self.assertEqual(result, ["torch-cpu"])
+        self.assertEqual(len(fake.calls), 2)
+        self.assertIn(runtime_deps.PYTORCH_CPU_INDEX, fake.calls[0][0])
+        self.assertIn("torch-cpu",
+                      runtime_deps.read_marker(paths)["profiles"])
+        # Next ensure sees torch-cpu ready via marker -> no-op.
+        self.assertEqual(
+            runtime_deps.ensure_engine_deps(
+                {"engine": "whisper", "convert": True},
+                user_root=paths.exe_dir,
+                cuda_available=True,
+                popen=FakePopen(),
+            ),
+            [])
 
     def test_cuda_available_none_uses_detect_cuda_available(self):
         paths = self._bundle(ready=("core",))

@@ -12,6 +12,43 @@ import os
 import shutil
 
 
+def _file_name(entry):
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        return entry.get("rfilename") or entry.get("filename") or ""
+    return getattr(entry, "rfilename", "") or ""
+
+
+def _file_size(entry):
+    if isinstance(entry, str):
+        return 0
+    if isinstance(entry, dict):
+        size = entry.get("size")
+    else:
+        size = getattr(entry, "size", None)
+    try:
+        return max(0, int(size or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _filter_duplicate_weights(files):
+    """Skip pytorch_model*.bin when the repo also ships safetensors."""
+    names = {_file_name(entry) for entry in files}
+    if ("model.safetensors" not in names
+            and "model.safetensors.index.json" not in names):
+        return list(files)
+
+    def is_pytorch_weight(name):
+        return (name == "pytorch_model.bin.index.json"
+                or (name.startswith("pytorch_model")
+                    and name.endswith(".bin")))
+
+    return [entry for entry in files
+            if not is_pytorch_weight(_file_name(entry))]
+
+
 class HubBackend:
     """The acquirer interface: plan a download and perform it."""
 
@@ -87,7 +124,8 @@ class HuggingFaceHub(HubBackend):
         Raises when the repo looks like neither Whisper family, so a custom
         install fails before downloading.
         """
-        files = {s.rfilename for s in self._model_info(repo).get("siblings", [])}
+        files = {_file_name(s)
+                 for s in self._model_info(repo).get("siblings", [])}
         is_ct2 = ("model.bin" in files and "config.json" in files
                   and not any(f.endswith((".safetensors",
                                           "pytorch_model.bin")) for f in files))
@@ -126,9 +164,12 @@ class HuggingFaceHub(HubBackend):
         files = info["siblings"]
         if not files:
             raise RuntimeError("repo 搵唔到任何 file: " + repo)
+        files = _filter_duplicate_weights(files)
         # Unknown total is 0 (never a file count): the UI shows an
         # indeterminate bar instead of a fake byte percentage.
-        total = info.get("total_bytes") or 0
+        total = sum(_file_size(entry) for entry in files)
+        if total <= 0:
+            total = info.get("total_bytes") or 0
         acc = _Accumulator(total, progress, cancel)
 
         os.makedirs(dest_dir, exist_ok=True)
@@ -137,7 +178,7 @@ class HuggingFaceHub(HubBackend):
             if cancel is not None and cancel.is_set():
                 raise RuntimeError("已取消下載")
             self._download_file(
-                repo, f.rfilename, dest_dir, cache_dir, acc.step)
+                repo, _file_name(f), dest_dir, cache_dir, acc.step)
 
     def _real_convert_checkpoint(self, staging, dest_dir):
         """Convert a staged HF-format snapshot into a CT2 checkpoint."""

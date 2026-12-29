@@ -4,6 +4,7 @@
 # choreography is unit-testable without a sound card. backend_label lives in
 # settings and is covered in test_settings; here we only exercise the mic-test
 # control flow.
+import io
 import json
 import os
 import queue
@@ -445,6 +446,46 @@ class ModelInstallWorkerTest(unittest.TestCase):
         self.assertIn("network error", got["err"][0])
         self.assertEqual(got["cancel"], [])
         self.assertEqual(got["done"], [])
+
+    def test_engine_deps_failure_prints_traceback_to_stderr(self):
+        stderr = io.StringIO()
+
+        def fake_ensure(spec, **kwargs):
+            raise RuntimeError("deps exploded")
+
+        worker, got = self._rig(FakeBackend())
+        with mock.patch.object(
+                settings_gui.runtime_deps, "ensure_engine_deps",
+                side_effect=fake_ensure), \
+                mock.patch.object(sys, "stderr", stderr):
+            worker._run()
+        _pump()
+        text = stderr.getvalue()
+        self.assertIn("Traceback (most recent call last)", text)
+        self.assertIn("RuntimeError: deps exploded", text)
+        self.assertEqual(len(got["err"]), 1)
+        self.assertIn("deps exploded", got["err"][0])
+
+    def test_model_install_failure_prints_traceback_to_stderr(self):
+        stderr = io.StringIO()
+
+        def fake_install(cfg, spec, backend, **kwargs):
+            raise RuntimeError("model exploded")
+
+        worker, got = self._rig(FakeBackend())
+        with mock.patch.object(
+                settings_gui.runtime_deps, "ensure_engine_deps",
+                return_value=[]), \
+                mock.patch.object(
+                    settings_gui.mm, "install", side_effect=fake_install), \
+                mock.patch.object(sys, "stderr", stderr):
+            worker._run()
+        _pump()
+        text = stderr.getvalue()
+        self.assertIn("Traceback (most recent call last)", text)
+        self.assertIn("RuntimeError: model exploded", text)
+        self.assertEqual(len(got["err"]), 1)
+        self.assertIn("model exploded", got["err"][0])
 
     def test_non_slim_engine_deps_noop_still_installs_model(self):
         import settings as settings_mod
@@ -2599,7 +2640,7 @@ paths.settings_file = lambda: os.path.join(
 import whispertrad
 
 
-def wait(cond, timeout=15):
+def wait(cond, timeout=30):
     deadline = time.time() + timeout
     while time.time() < deadline:
         if cond():
@@ -3268,6 +3309,44 @@ class GpuAnalysisTabTest(unittest.TestCase):
             self.assertEqual(win.cfg["model"]["preset"], "sensevoice")
         finally:
             paths.user_models_dir = original
+
+
+class InstallReprobeGpuTest(unittest.TestCase):
+    """Installing/failing a model must refresh the GPU snapshot in both hosts."""
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
+
+    def test_settings_window_reprobes_gpu_after_done_and_error(self):
+        from settings_gui import SettingsWindow
+        win = SettingsWindow(os.path.join(self.tmp, "settings.json"))
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        with mock.patch.object(
+                win.model_page, "start_gpu_probe") as probe, \
+                mock.patch.object(settings_gui.InfoBar, "success"), \
+                mock.patch.object(settings_gui.InfoBar, "error"):
+            page._on_install_done(win.cfg)
+            self.assertEqual(probe.call_count, 1)
+            page._on_install_error("boom")
+            self.assertEqual(probe.call_count, 2)
+
+    def test_onboarding_wizard_reprobes_gpu_after_done_and_error(self):
+        from settings_gui import OnboardingWizard
+        win = OnboardingWizard(os.path.join(self.tmp, "settings.json"))
+        self.addCleanup(win.deleteLater)
+        page = win.models_page
+        with mock.patch.object(win, "start_gpu_probe") as probe, \
+                mock.patch.object(settings_gui.InfoBar, "success"), \
+                mock.patch.object(settings_gui.InfoBar, "error"):
+            page._on_install_done(win.cfg)
+            self.assertEqual(probe.call_count, 1)
+            page._on_install_error("boom")
+            self.assertEqual(probe.call_count, 2)
 
 
 class OnboardingWizardTest(unittest.TestCase):

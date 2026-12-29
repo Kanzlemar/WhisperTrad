@@ -13,7 +13,11 @@ import threading
 import types
 import unittest
 
-from model_hub import HuggingFaceHub, _Accumulator
+from model_hub import (
+    HuggingFaceHub,
+    _Accumulator,
+    _filter_duplicate_weights,
+)
 
 CT2_FILES = ["model.bin", "config.json"]
 HF_SAFETENSORS = ["model.safetensors", "config.json"]
@@ -21,15 +25,25 @@ HF_PYTORCH = ["pytorch_model.bin", "config.json"]
 NEITHER = ["tokenizer.json", "vocab.txt"]
 
 
-def sibling(name):
-    return types.SimpleNamespace(rfilename=name, size=1)
+def sibling(name, size=1):
+    return types.SimpleNamespace(rfilename=name, size=size)
 
 
-def fake_model_info(files, total=1000, raises=None):
+def fake_model_info(files, total=1000, raises=None, sizes=None):
     def _info(repo):
         if raises is not None:
             raise raises
-        return {"siblings": [sibling(f) for f in files], "total_bytes": total}
+        if sizes is not None:
+            entries = [sibling(f, sizes.get(f, 0)) for f in files]
+        elif total and files:
+            base, remainder = divmod(total, len(files))
+            entries = [
+                sibling(name, base + (1 if idx < remainder else 0))
+                for idx, name in enumerate(files)
+            ]
+        else:
+            entries = [sibling(name, 0) for name in files]
+        return {"siblings": entries, "total_bytes": total}
     return _info
 
 
@@ -62,14 +76,15 @@ class FakeConverter:
 
 class Rig:
     def __init__(self, files, total=1000, raises=None, convert=None,
-                 engine="whisper", size_bytes=9000):
+                 engine="whisper", size_bytes=9000, sizes=None):
         self.tmp = tempfile.mkdtemp()
         self.dest = os.path.join(self.tmp, "dest")
         self.downloader = FakeDownloader()
         self.converter = FakeConverter()
         self.hub = HuggingFaceHub(
             user_dir=self.tmp,
-            model_info=fake_model_info(files, total=total, raises=raises),
+            model_info=fake_model_info(files, total=total, raises=raises,
+                                       sizes=sizes),
             download_file=self.downloader,
             convert_checkpoint=self.converter)
         self.progress = []
@@ -308,6 +323,127 @@ class AccumulatorTest(unittest.TestCase):
         self.assertTrue(callable(hub._convert_checkpoint))
         self.assertTrue(callable(hub._model_info))
         self.assertTrue(callable(hub._real_model_info))
+
+
+class DuplicateWeightFilterTest(unittest.TestCase):
+    def test_filter_skips_pytorch_bin_when_safetensors_present(self):
+        files = [sibling("model.safetensors"), sibling("pytorch_model.bin"),
+                 sibling("config.json")]
+        filtered = _filter_duplicate_weights(files)
+        self.assertEqual([f.rfilename for f in filtered],
+                         ["model.safetensors", "config.json"])
+
+    def test_filter_keeps_pytorch_bin_when_no_safetensors(self):
+        files = [sibling("pytorch_model.bin"), sibling("config.json")]
+        filtered = _filter_duplicate_weights(files)
+        self.assertEqual([f.rfilename for f in filtered],
+                         ["pytorch_model.bin", "config.json"])
+
+    def test_filter_skips_sharded_pytorch_weights_with_safetensors_index(self):
+        files = [
+            sibling("model.safetensors.index.json"),
+            sibling("model-00001-of-00002.safetensors"),
+            sibling("model-00002-of-00002.safetensors"),
+            sibling("pytorch_model.bin.index.json"),
+            sibling("pytorch_model-00001-of-00002.bin"),
+            sibling("pytorch_model-00002-of-00002.bin"),
+            sibling("config.json"),
+        ]
+        filtered = _filter_duplicate_weights(files)
+        self.assertEqual(
+            [f.rfilename for f in filtered],
+            ["model.safetensors.index.json",
+             "model-00001-of-00002.safetensors",
+             "model-00002-of-00002.safetensors",
+             "config.json"])
+
+    def test_filter_handles_dict_and_string_siblings(self):
+        dict_files = [
+            {"rfilename": "model.safetensors", "size": 10},
+            {"rfilename": "pytorch_model.bin", "size": 90},
+            {"rfilename": "config.json", "size": 1},
+        ]
+        self.assertEqual(
+            [f["rfilename"] for f in _filter_duplicate_weights(dict_files)],
+            ["model.safetensors", "config.json"])
+        string_files = ["model.safetensors", "pytorch_model.bin",
+                        "config.json"]
+        self.assertEqual(
+            _filter_duplicate_weights(string_files),
+            ["model.safetensors", "config.json"])
+
+    def test_install_with_safetensors_and_bin_downloads_only_safetensors(
+            self):
+        files = ["model.safetensors", "pytorch_model.bin", "config.json"]
+        sizes = {"model.safetensors": 100, "pytorch_model.bin": 900,
+                 "config.json": 10}
+        r = Rig(files, total=1010, convert=True, sizes=sizes)
+        try:
+            r.hub.install(r.spec, r.dest, progress=r.on_progress)
+            self.assertEqual(
+                [name for _repo, name in r.downloader.calls],
+                ["model.safetensors", "config.json"])
+            self.assertEqual(
+                [p for p in r.progress if p[2] == "downloading"],
+                [(40, 110, "downloading"), (80, 110, "downloading")])
+            self.assertEqual(len(r.converter.calls), 1)
+        finally:
+            r.cleanup()
+
+    def test_install_keeps_pytorch_bin_and_its_total_when_no_safetensors(
+            self):
+        files = ["pytorch_model.bin", "config.json"]
+        sizes = {"pytorch_model.bin": 900, "config.json": 10}
+        r = Rig(files, total=910, convert=True, sizes=sizes)
+        try:
+            r.hub.install(r.spec, r.dest, progress=r.on_progress)
+            self.assertEqual(
+                [name for _repo, name in r.downloader.calls],
+                ["pytorch_model.bin", "config.json"])
+            self.assertEqual(
+                [p for p in r.progress if p[2] == "downloading"],
+                [(40, 910, "downloading"), (80, 910, "downloading")])
+        finally:
+            r.cleanup()
+
+    def test_install_with_sharded_safetensors_skips_pytorch_shards(self):
+        files = [
+            "model.safetensors.index.json",
+            "model-00001-of-00002.safetensors",
+            "model-00002-of-00002.safetensors",
+            "pytorch_model.bin.index.json",
+            "pytorch_model-00001-of-00002.bin",
+            "pytorch_model-00002-of-00002.bin",
+            "config.json",
+        ]
+        sizes = {
+            "model.safetensors.index.json": 1,
+            "model-00001-of-00002.safetensors": 50,
+            "model-00002-of-00002.safetensors": 50,
+            "pytorch_model.bin.index.json": 1,
+            "pytorch_model-00001-of-00002.bin": 400,
+            "pytorch_model-00002-of-00002.bin": 400,
+            "config.json": 9,
+        }
+        r = Rig(files, total=911, convert=True, sizes=sizes)
+        try:
+            r.hub.install(r.spec, r.dest, progress=r.on_progress)
+            self.assertEqual(
+                [name for _repo, name in r.downloader.calls],
+                ["model.safetensors.index.json",
+                 "model-00001-of-00002.safetensors",
+                 "model-00002-of-00002.safetensors",
+                 "config.json"])
+            downloading = [p for p in r.progress if p[2] == "downloading"]
+            self.assertEqual(
+                downloading,
+                [(40, 110, "downloading"), (80, 110, "downloading"),
+                 (110, 110, "downloading"), (110, 110, "downloading")])
+            # Accumulator caps at total; progress never exceeds 100%.
+            self.assertTrue(all(done <= total
+                                for done, total, _s in downloading))
+        finally:
+            r.cleanup()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Slim WhisperTrad runtime profile dependencies (stdlib only).
 
-單一深模組：管理 6 個 runtime profile 嘅鎖定 requirements、按引擎／GPU 狀態
+單一深模組：管理 7 個 runtime profile 嘅鎖定 requirements、按引擎／GPU 狀態
 判斷需要邊啲 profile、以內置 ``uv.exe`` 安裝並驗證，成功先原子更新
 ``runtime/runtime-ready.json``（schema 2）。非 Slim 環境完全 no-op。
 """
@@ -22,6 +22,7 @@ PROFILES = (
     "whisper-cpu",
     "funasr-cuda",
     "funasr-cpu",
+    "torch-cpu",
     "convert",
 )
 PYTORCH_CU121_INDEX = "https://download.pytorch.org/whl/cu121"
@@ -36,6 +37,10 @@ PROFILE_INDEX_ARGS = {
         "--index-strategy", "unsafe-best-match",
     ],
     "funasr-cpu": [
+        "--extra-index-url", PYTORCH_CPU_INDEX,
+        "--index-strategy", "unsafe-best-match",
+    ],
+    "torch-cpu": [
         "--extra-index-url", PYTORCH_CPU_INDEX,
         "--index-strategy", "unsafe-best-match",
     ],
@@ -58,7 +63,11 @@ PROFILE_VERIFY_CODE = {
         "import torch, torchaudio, funasr; "
         "assert torch.__version__.startswith('2.5'), torch.__version__"
     ),
-    "convert": "import transformers, tokenizers, safetensors",
+    "torch-cpu": (
+        "import torch; "
+        "assert torch.__version__.startswith('2.5'), torch.__version__"
+    ),
+    "convert": "import torch, transformers, tokenizers, safetensors",
 }
 
 PROFILE_LABELS = {
@@ -67,6 +76,7 @@ PROFILE_LABELS = {
     "whisper-cpu": "Whisper CPU 引擎",
     "funasr-cuda": "SenseVoice GPU 引擎",
     "funasr-cpu": "SenseVoice CPU 引擎",
+    "torch-cpu": "模型轉換用 PyTorch (CPU)",
     "convert": "模型轉換組件",
 }
 
@@ -128,12 +138,15 @@ def is_slim_managed(exe_dir=None):
         return False
 
 
-def required_profiles(engine, convert=False, cuda_available=True):
+def required_profiles(engine, convert=False, cuda_available=True,
+                      has_torch=False):
     """Return the ordered profile tuple needed for an engine."""
     if engine == "whisper":
         profile = "whisper-cuda" if cuda_available else "whisper-cpu"
         if convert:
-            return (profile, "convert")
+            if has_torch:
+                return (profile, "convert")
+            return (profile, "torch-cpu", "convert")
         return (profile,)
     if engine == "funasr":
         return ("funasr-cuda" if cuda_available else "funasr-cpu",)
@@ -473,10 +486,16 @@ def ensure_engine_deps(spec, user_root=None, cuda_available=None,
         raise ValueError("未知引擎：%s" % (engine,))
     if cuda_available is None:
         cuda_available = detect_cuda_available()
+    has_torch = (
+        is_profile_ready(paths, "funasr-cuda")
+        or is_profile_ready(paths, "funasr-cpu")
+        or is_profile_ready(paths, "torch-cpu")
+    )
     needed = required_profiles(
         engine,
         convert=bool(spec.get("convert")),
         cuda_available=cuda_available,
+        has_torch=has_torch,
     )
     missing = missing_profiles(paths, needed)
     if not missing:
