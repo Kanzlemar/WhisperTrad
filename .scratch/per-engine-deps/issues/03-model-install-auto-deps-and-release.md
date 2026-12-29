@@ -1,6 +1,6 @@
 # 03 — 模型安裝按需補齊依賴、`gpu_info` 改善、測試與打包
 
-Status: open
+Status: done
 Blocked by: 01, 02
 
 ## 目標
