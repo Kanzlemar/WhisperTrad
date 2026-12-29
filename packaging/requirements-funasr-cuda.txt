@@ -1,10 +1,8 @@
-# WhisperTrad runtime dependencies (locked by uv pip compile for Windows x64, Python 3.10).
-# Used by packaging/slim_runtime.py to bootstrap runtime/venv from official PyTorch + PyPI CDNs.
-# Excludes build-only / WIP packages (pyinstaller, speechbrain, openwakeword).
-# Install command:
-#   uv pip install -r packaging/runtime-requirements.txt `
-#     --extra-index-url https://download.pytorch.org/whl/cu121 `
-#     --index-strategy unsafe-best-match
+# WhisperTrad runtime profile: funasr-cuda (PyTorch cu121 + FunASR).
+# Locked for Windows x64 / Python 3.10 by `uv pip compile`
+# constrained by packaging/requirements-core.txt.
+# Install: uv pip install --python <venv_python> -r requirements-funasr-cuda.txt
+#   --extra-index-url https://download.pytorch.org/whl/cu121 --index-strategy unsafe-best-match
 aliyun-python-sdk-core==2.16.1
 aliyun-python-sdk-kms==2.16.5
 annotated-doc==0.0.6
@@ -12,23 +10,17 @@ annotated-types==0.8.0
 antlr4-python3-runtime==4.9.3
 anyio==4.16.0
 audioread==3.1.0
-av==17.1.0
 certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 cloudpickle==3.1.3
 colorama==0.4.6
-coloredlogs==15.0.2
 crcmod==1.7
 cryptography==51.0.1
-ctranslate2==4.8.1
-darkdetect==0.8.0
 decorator==5.3.2
 exceptiongroup==1.3.2
-faster-whisper==1.2.1
 filelock==4.1.0
-flatbuffers==26.12.11
 fsspec==2026.9.0
 funasr==1.4.1
 h11==0.16.0
@@ -36,7 +28,6 @@ hf-xet==1.8.2
 httpcore==1.0.9
 httpx==0.29.0
 huggingface-hub==1.27.0
-humanfriendly==10.1
 hydra-core==1.3.8
 idna==3.22
 jaconv==0.5.0
@@ -59,15 +50,9 @@ msgpack==1.2.4
 networkx==3.4.2
 numba==0.68.1
 numpy==2.2.6
-nvidia-cublas-cu12==12.9.2.10
-nvidia-cuda-nvrtc-cu12==12.9.86
-nvidia-cudnn-cu12==9.24.0.43
 omegaconf==2.3.1
-onnxruntime==1.23.2
-opencc==1.4.1
 oss2==2.19.1
 packaging==26.4
-pillow==12.3.0
 platformdirs==4.12.4
 pooch==1.9.0
 protobuf==7.37.1
@@ -77,14 +62,6 @@ pydantic==2.14.4
 pydantic-core==2.50.5
 pygments==2.21.1
 pynndescent==0.7.0
-pyreadline3==3.8.1
-pyside6==6.11.1
-pyside6-addons==6.11.1
-pyside6-essentials==6.11.1
-pyside6-fluent-widgets==1.11.3
-pysidesix-frameless-window==0.8.2
-pystray==0.19.5
-pywin32==304
 pyyaml==6.0.5
 rapidfuzz==3.14.5
 regex==2026.9.29
@@ -96,22 +73,19 @@ scipy==1.15.3
 sentencepiece==0.2.3
 setuptools==84.2.1
 shellingham==1.5.4
-shiboken6==6.11.1
 six==1.17.0
-sounddevice==0.5.5
 soundfile==0.14.0
 soxr==1.2.0
 sympy==1.13.1
 tensorboardx==2.6.5
 threadpoolctl==3.8.0
 tiktoken==0.14.0
-tokenizers==0.22.2
-tomli==2.5.0
+tokenizers==0.23.3
 torch==2.5.1+cu121
 torch-complex==0.4.4
 torchaudio==2.5.1+cu121
 tqdm==4.70.0
-transformers==5.14.1
+transformers==5.17.0
 typer==0.29.1
 typing-extensions==4.16.0
 typing-inspection==0.4.5

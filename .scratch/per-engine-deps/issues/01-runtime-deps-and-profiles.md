@@ -1,6 +1,6 @@
 # 01 — 6 個鎖定 Profile 與 `runtime_deps.py` 深模組
 
-Status: open
+Status: done
 
 ## 目標
 建立單一真相來源嘅 6 個 `packaging/requirements-*.txt` 鎖定檔同純標準庫深模組 `runtime_deps.py`（連完整 `test_runtime_deps.py`）。
