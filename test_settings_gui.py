@@ -3009,5 +3009,295 @@ class GpuAnalysisTabTest(unittest.TestCase):
             paths.user_models_dir = original
 
 
+class OnboardingWizardTest(unittest.TestCase):
+    """Ticket 02: the 4-step first-run OnboardingWizard UI and flow."""
+
+    SNAP = {
+        "ok": True,
+        "name": "NVIDIA GeForce RTX 3080",
+        "total_mib": 10240,
+        "free_mib": 5500,
+        "cuda_usable": True,
+        "cuda_reason": "",
+        "compute_types": ["bfloat16", "float16", "float32", "int8",
+                          "int8_bfloat16", "int8_float16", "int8_float32"],
+        "error": "",
+    }
+
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _ensure_app()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(_flush_deleted_windows)
+        self.cfg_path = os.path.join(self.tmp, "settings.json")
+
+    def _saved_cfg(self):
+        with open(self.cfg_path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def _write_cfg(self, *, installed=None, hotkey=None, device=None):
+        import settings as settings_mod
+        cfg = settings_mod.load_settings(self.cfg_path)
+        if installed:
+            cfg["model"]["installed"] = installed
+            cfg["model"]["preset"] = "installed:" + installed[-1]["id"]
+        if hotkey is not None:
+            cfg["hotkey"] = dict(hotkey)
+        if device is not None:
+            cfg["recording"]["device"] = device
+        settings_mod.save_settings(self.cfg_path, cfg)
+        return cfg
+
+    def _installed_entry(self, model_id="whisper-tiny", label="Whisper tiny"):
+        model_dir = os.path.join(self.tmp, model_id)
+        os.makedirs(model_dir, exist_ok=True)
+        return {
+            "id": model_id,
+            "engine": "whisper",
+            "repo": "Systran/faster-whisper-"
+                    + model_id.replace("whisper-", ""),
+            "source_dir": model_dir,
+            "languages": ["多語言"],
+            "size_bytes": 75_000_000,
+            "builtin": False,
+            "label": label,
+        }
+
+    def _wizard(self, **kwargs):
+        from settings_gui import OnboardingWizard
+        win = OnboardingWizard(self.cfg_path, **kwargs)
+        self.addCleanup(win.deleteLater)
+        return win
+
+    def test_steps_switch_forward_and_back_with_installed_model(self):
+        self._write_cfg(installed=[self._installed_entry()])
+        win = self._wizard()
+        self.assertEqual(win.objectName(), "OnboardingWizard")
+        self.assertEqual(win.windowTitle(), "WhisperTrad 新手導覽")
+        self.assertEqual(win.minimumSize().width(), 780)
+        self.assertEqual(win.minimumSize().height(), 560)
+        self.assertEqual(win.step_stack.count(), 4)
+        self.assertEqual(win.step_stack.currentIndex(), 0)
+        self.assertEqual(win.step_label.text(), "步驟 1 / 4")
+        self.assertEqual(win.next_button.text(), "開始設定 →")
+        self.assertTrue(win.next_button.isEnabled())
+        self.assertTrue(win.skip_button.isEnabled())
+        self.assertFalse(win.skip_button.isHidden())
+        self.assertTrue(win.back_button.isHidden())
+
+        win.next_step()
+        self.assertEqual(win.step_stack.currentIndex(), 1)
+        self.assertEqual(win.step_label.text(), "步驟 2 / 4")
+        self.assertEqual(win.next_button.text(), "下一步 →")
+        self.assertTrue(win.next_button.isEnabled())
+        self.assertFalse(win.skip_button.isHidden())
+        self.assertFalse(win.back_button.isHidden())
+
+        win.next_step()
+        self.assertEqual(win.step_stack.currentIndex(), 2)
+        self.assertEqual(win.step_label.text(), "步驟 3 / 4")
+        self.assertEqual(win.next_button.text(), "下一步 →")
+        self.assertTrue(win.next_button.isEnabled())
+
+        win.next_step()
+        self.assertEqual(win.step_stack.currentIndex(), 3)
+        self.assertEqual(win.step_label.text(), "步驟 4 / 4")
+        self.assertEqual(win.next_button.text(), "完成")
+        self.assertTrue(win.next_button.isEnabled())
+        self.assertTrue(win.skip_button.isHidden())
+        self.assertFalse(win.back_button.isHidden())
+
+        win.prev_step()
+        self.assertEqual(win.step_stack.currentIndex(), 2)
+        self.assertEqual(win.step_label.text(), "步驟 3 / 4")
+        self.assertFalse(win.skip_button.isHidden())
+        win.prev_step()
+        self.assertEqual(win.step_stack.currentIndex(), 1)
+        self.assertEqual(win.step_label.text(), "步驟 2 / 4")
+        win.prev_step()
+        self.assertEqual(win.step_stack.currentIndex(), 0)
+        self.assertEqual(win.step_label.text(), "步驟 1 / 4")
+        self.assertTrue(win.back_button.isHidden())
+
+    def test_step1_gate_blocks_without_local_model_and_skip_stays_enabled(self):
+        win = self._wizard()
+        win.set_step(1)
+        self.assertEqual(win.step_stack.currentIndex(), 1)
+        self.assertEqual(win.step_label.text(), "步驟 2 / 4")
+        self.assertFalse(win.next_button.isEnabled())
+        self.assertTrue(win.skip_button.isEnabled())
+        self.assertFalse(win.skip_button.isHidden())
+        self.assertFalse(win.model_gate_hint.isHidden())
+        self.assertEqual(
+            win.model_gate_hint.text(),
+            "請先下載至少一個模型，或按『稍後再設定』略過")
+        self.assertEqual(win.models_page.caption_text(), "模型庫")
+        self.assertTrue(win.models_page.rows)
+        self.assertTrue(win.models_page.search.placeholderText())
+        self.assertTrue(win.models_page.repo_input.placeholderText())
+        win.next_step()
+        self.assertEqual(win.step_stack.currentIndex(), 1)
+        self.assertFalse(win.next_button.isEnabled())
+
+    def test_model_install_enables_gate_persists_preset_and_calls_callback_once(
+            self):
+        calls = []
+        win = self._wizard(on_model_installed=lambda: calls.append(1))
+        win.set_step(1)
+        self.assertFalse(win.next_button.isEnabled())
+        cfg = win._store.get()
+        cfg["model"]["installed"].append(self._installed_entry())
+        with mock.patch.object(settings_gui.InfoBar, "success"):
+            win.models_page._on_install_done(cfg)
+        self.assertTrue(win.next_button.isEnabled())
+        self.assertTrue(win.model_gate_hint.isHidden())
+        self.assertEqual(win.cfg["model"]["preset"], "installed:whisper-tiny")
+        saved = self._saved_cfg()
+        self.assertEqual(saved["model"]["preset"], "installed:whisper-tiny")
+        self.assertEqual(saved["model"]["backend"], "whisper")
+        self.assertEqual(len(calls), 1)
+        # the warmup callback is one-shot per wizard session
+        win._on_model_installed_hook("whisper-tiny")
+        self.assertEqual(len(calls), 1)
+        win.next_step()
+        self.assertEqual(win.step_stack.currentIndex(), 2)
+
+    def test_skip_without_model_persists_completed_and_keeps_settings(self):
+        custom_hotkey = {"ctrl": True, "alt": True, "shift": False,
+                         "win": False, "vk": 0x41}
+        self._write_cfg(hotkey=custom_hotkey, device="Mic One")
+        win = self._wizard()
+        win.set_step(1)
+        self.assertFalse(win.next_button.isEnabled())
+        win.skip()
+        self.assertTrue(win._finished)
+        saved = self._saved_cfg()
+        self.assertIs(saved["general"]["onboarding_completed"], True)
+        self.assertEqual(saved["hotkey"], custom_hotkey)
+        self.assertEqual(saved["recording"]["device"], "Mic One")
+
+    def test_close_event_completes_and_keeps_installed_model_and_hotkey(self):
+        custom_hotkey = {"ctrl": True, "alt": False, "shift": True,
+                         "win": False, "vk": 0x42}
+        self._write_cfg(installed=[self._installed_entry()],
+                        hotkey=custom_hotkey, device="Mic One")
+        win = self._wizard()
+        win.show()
+        win.set_step(1)
+        _pump()
+        win.close()
+        _pump()
+        self.assertTrue(win._finished)
+        saved = self._saved_cfg()
+        self.assertIs(saved["general"]["onboarding_completed"], True)
+        self.assertEqual(saved["model"]["preset"], "installed:whisper-tiny")
+        self.assertEqual(len(saved["model"]["installed"]), 1)
+        self.assertEqual(saved["hotkey"], custom_hotkey)
+        self.assertEqual(saved["recording"]["device"], "Mic One")
+
+    def test_step2_next_persists_hotkey_and_device_and_updates_tutorial(self):
+        devices = [{"index": 1, "name": "Mic One"},
+                   {"index": 2, "name": "Mic Two"}]
+        self._write_cfg(installed=[self._installed_entry()])
+        with mock.patch.object(settings_gui.audio_io, "list_input_devices",
+                               return_value=devices):
+            win = self._wizard()
+        win.set_step(2)
+        self.assertEqual(win.device.itemText(0), "預設麥克風")
+        self.assertEqual(win.device.itemData(0), "default")
+        self.assertEqual(win.device.currentText(), "default")
+        self.assertEqual(win.device.displayText(), "預設麥克風")
+        new_hotkey = {"ctrl": True, "alt": True, "shift": False,
+                      "win": False, "vk": 0x41}
+        win.hotkey.set_combo(new_hotkey)
+        win.device.setCurrentText("Mic One")
+        self.assertEqual(win.device.currentText(), "Mic One")
+        self.assertEqual(self._saved_cfg()["recording"]["device"], "default")
+        win.next_button.click()
+        _pump()
+        self.assertEqual(win.step_stack.currentIndex(), 3)
+        saved = self._saved_cfg()
+        self.assertEqual(saved["hotkey"], new_hotkey)
+        self.assertEqual(saved["recording"]["device"], "Mic One")
+        tutorial = win.tutorial_label.text()
+        self.assertIn(win.hotkey.display_text(), tutorial)
+        self.assertIn("Ctrl + Alt + A", tutorial)
+        self.assertIn("按住", tutorial)
+        self.assertIn("雙擊", tutorial)
+        self.assertIn("系統匣", tutorial)
+        self.assertNotIn("未下載模型", win.trial_hint.text())
+
+    def test_step3_trial_focus_autostart_default_and_finish(self):
+        calls = []
+        win = self._wizard(on_complete=lambda: calls.append(1))
+        win.set_step(3)
+        self.assertIsInstance(win.trial_input, settings_gui.LineEdit)
+        self.assertNotEqual(win.trial_input.focusPolicy(),
+                            QtCore.Qt.FocusPolicy.NoFocus)
+        self.assertIn("未下載模型", win.trial_hint.text())
+        self.assertFalse(win.autostart_switch.isChecked())
+        win.show()
+        win.activateWindow()
+        win.trial_input.setFocus(QtCore.Qt.FocusReason.TabFocusReason)
+        _pump()
+        self.assertTrue(win.trial_input.hasFocus())
+        win.autostart_switch.setChecked(True)
+        self.assertEqual(win.autostart_tile.value_text(), "開")
+        with mock.patch.object(
+                settings_gui.autostart, "apply_intent") as apply_intent:
+            win.finish()
+        apply_intent.assert_called_once_with(enabled=True, sync_task=True)
+        saved = self._saved_cfg()
+        self.assertIs(saved["general"]["onboarding_completed"], True)
+        self.assertIs(saved["general"]["start_at_login"], True)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(win._finished)
+
+    def test_finish_autostart_failure_surfaces_error_without_crashing(self):
+        win = self._wizard()
+        win.set_step(3)
+        with mock.patch.object(
+                settings_gui.autostart, "apply_intent",
+                side_effect=RuntimeError("denied")), \
+                mock.patch.object(settings_gui.InfoBar, "error") as error:
+            win.finish()
+        self.assertTrue(error.called)
+        self.assertIs(self._saved_cfg()["general"]["onboarding_completed"],
+                      True)
+
+    def test_welcome_gpu_probe_is_async_and_updates_step2_recommendation(self):
+        import threading
+        import time
+        release = threading.Event()
+
+        def slow_probe():
+            release.wait(2)
+            return dict(self.SNAP)
+
+        with mock.patch.object(settings_gui.gpu_info, "probe", slow_probe):
+            win = self._wizard()
+            # constructing the wizard did not block on nvidia-smi
+            self.assertFalse(win._gpu_snapshot)
+            self.assertIn("檢查緊 GPU", win.gpu_status_label.text())
+            release.set()
+            for _ in range(200):
+                _pump()
+                time.sleep(0.01)
+                if win._gpu_snapshot:
+                    break
+        self.assertEqual(win._gpu_snapshot["name"],
+                         "NVIDIA GeForce RTX 3080")
+        status = win.gpu_status_label.text()
+        self.assertIn("NVIDIA GeForce RTX 3080", status)
+        self.assertIn("10.0 GB", status)
+        self.assertIn("5.4 GB", status)
+        self.assertIn("CUDA 可用", status)
+        self.assertIn("Whisper large-v2 (Cantonese)",
+                      win.recommendation_label.text())
+        row = win.models_page.rows["whisper-large-v2-cantonese"]
+        self.assertEqual(row["fit"].text(), "夠")
+
+
 if __name__ == "__main__":
     unittest.main()

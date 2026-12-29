@@ -27,6 +27,7 @@ from settings import (
     VALID_MODEL_DEVICES,
     installed_entry,
     is_installed,
+    onboarding_completed,
     start_at_login,
     ui_accent,
     ui_theme,
@@ -199,6 +200,24 @@ def _model_summary(model_name, compute, cfg):
     label = {"cuda": "CUDA", "cpu": "CPU"}.get(
         device_name, str(device_name).upper())
     return model_name or "未揀模型", label, compute_type
+
+
+def _unique_device_names():
+    """Input-device names with the raw 'default' entry first.
+
+    One physical mic appears once per host API (MME/DirectSound/WASAPI/
+    WDM-KS); show unique names. resolve_device picks the WASAPI variant when
+    a name matches several, so order here just needs to be stable, not
+    authoritative.
+    """
+    names = [d["name"] for d in audio_io.list_input_devices()]
+    seen = set()
+    uniq = []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            uniq.append(name)
+    return ["default"] + uniq
 
 
 if _HAS_GUI:
@@ -2061,6 +2080,40 @@ if _HAS_GUI:
             "QPushButton#ModelRepoButton:focus {{ border: 1px solid {accent}; }}"
         ).format(**tokens)
 
+    def _onboarding_stylesheet(tokens):
+        """Onboarding wizard chrome QSS, built only from _palette() tokens."""
+        return (
+            "QWidget#OnboardingWizard {{ background: {canvas}; }}"
+            "QFrame#OnboardingTopBar {{ background: {canvas}; }}"
+            "QLabel#BrandLabel {{ color: {text}; font-size: 17px;"
+            " font-weight: 700; }}"
+            "QLabel#StepLabel {{ color: {caption}; font-size: 13px;"
+            " font-weight: 600; }}"
+            "QFrame#FooterBar {{ background: {surface};"
+            " border-top: 1px solid {border}; }}"
+            "QLabel#OnboardingIntro {{ color: {text}; font-size: 14px; }}"
+            "QLabel#OnboardingNote {{ color: {caption}; font-size: 12px; }}"
+            "QLabel#OnboardingRecommendation {{ color: {accent_text};"
+            " font-size: 14px; font-weight: 600; }}"
+            "QLabel#OnboardingGate {{ color: {danger}; font-size: 12px;"
+            " font-weight: 600; }}"
+            "QLabel#OnboardingTutorial {{ color: {text}; font-size: 14px; }}"
+            "QLabel#OnboardingTrialHint {{ color: {caption}; font-size: 12px; }}"
+        ).format(**tokens)
+
+    def _onboarding_trial_qss(tokens):
+        """Token QSS for the onboarding wizard's optional 試講 input."""
+        return (
+            "LineEdit#TrialInput {{ color: {text}; background-color: {field_bg};"
+            " border: 1px solid {field_border}; border-radius: 8px;"
+            " padding: 0px 10px; selection-background-color: {accent};"
+            " selection-color: {on_accent}; }}"
+            "LineEdit#TrialInput:hover {{ background-color: {hover};"
+            " border: 1px solid {accent}; }}"
+            "LineEdit#TrialInput:focus {{ background-color: {field_bg};"
+            " border: 1px solid {accent}; }}"
+        ).format(**tokens)
+
     class SettingsWindow(QtWidgets.QWidget):
         """Control-centre settings window: top pill tabs, four tabs, one footer."""
 
@@ -2110,18 +2163,7 @@ if _HAS_GUI:
                 self._apply_shell_style(theme, accent)
 
         def _device_names(self):
-            names = [d["name"] for d in audio_io.list_input_devices()]
-            # One physical mic appears once per host API (MME/DirectSound/
-            # WASAPI/WDM-KS); show unique names. resolve_device picks the
-            # WASAPI variant when a name matches several, so order here just
-            # needs to be stable, not authoritative.
-            seen = set()
-            uniq = []
-            for name in names:
-                if name not in seen:
-                    seen.add(name)
-                    uniq.append(name)
-            return ["default"] + uniq
+            return _unique_device_names()
 
         def _build(self):
             # ---- window chrome: top bar / stacked tabs / one footer ----
@@ -2745,6 +2787,7 @@ if _HAS_GUI:
             self._last_progress = {}
             self._gpu_snapshot = None
             self._select_after_install = None
+            self._active_install_id = None
             self.setAccessibleName("模型庫")
 
             # search: qfluentwidgets SearchLineEdit (a QLineEdit subclass, so
@@ -3082,6 +3125,7 @@ if _HAS_GUI:
                                    self._backend)
             self.installing[entry["id"]] = worker
             self._installing_entries[entry["id"]] = entry
+            self._active_install_id = entry["id"]
             if synthetic:
                 self._insert_synthetic_row(entry)
             self._set_row_state(entry["id"], True)
@@ -3158,24 +3202,48 @@ if _HAS_GUI:
             self._installing_entries.clear()
             self._last_progress.clear()
             self._select_after_install = None
+            self._active_install_id = None
 
         def _sync_model_page(self):
-            page = self.win.model_page
+            page = getattr(self.win, "model_page", None)
+            if page is None:
+                return
             page.fill_model_options()
             page.gpu_tile.refresh_apply_button()
 
         def _on_install_done(self, cfg):
+            hook = getattr(self.win, "_on_model_installed_hook", None)
+            installed_id = self._active_install_id
+            if callable(hook) and installed_id is None:
+                # Hosts (or tests) that hand _on_install_done a finished cfg
+                # without going through _install_entry still get the id.
+                before = {e.get("id") for e in
+                          (self.win.cfg.get("model") or {}).get("installed") or []
+                          if isinstance(e, dict)}
+                new_ids = [e.get("id") for e in
+                           (cfg.get("model") or {}).get("installed") or []
+                           if isinstance(e, dict)
+                           and e.get("id") not in before]
+                if len(new_ids) == 1:
+                    installed_id = new_ids[0]
             self.win.apply_cfg(cfg)
             pending = self._select_after_install
             self._clear_install_state()
             self.refresh()
             self._sync_model_page()
             if pending:
-                preset = mr.preset_for_catalog(pending, self.win.cfg)
-                if preset is not None:
-                    self.win.model_page.select_preset(preset)
-            InfoBar.success("安裝完成", "去「模型」嗰頁就可以揀。",
-                            parent=self, position=InfoBarPosition.TOP)
+                page = getattr(self.win, "model_page", None)
+                if page is not None:
+                    preset = mr.preset_for_catalog(pending, self.win.cfg)
+                    if preset is not None:
+                        page.select_preset(preset)
+            if callable(hook):
+                hook(installed_id)
+                InfoBar.success("安裝完成", "模型已下載並設為目前模型。",
+                                parent=self, position=InfoBarPosition.TOP)
+            else:
+                InfoBar.success("安裝完成", "去「模型」嗰頁就可以揀。",
+                                parent=self, position=InfoBarPosition.TOP)
 
         def _on_install_error(self, msg):
             self._clear_install_state()
@@ -3205,9 +3273,11 @@ if _HAS_GUI:
                 # already on disk: rebuild the (possibly stale) options and
                 # select it instead of installing again
                 self._sync_model_page()
-                preset = mr.preset_for_catalog(model_id, self.win.cfg)
-                if preset is not None:
-                    self.win.model_page.select_preset(preset)
+                page = getattr(self.win, "model_page", None)
+                if page is not None:
+                    preset = mr.preset_for_catalog(model_id, self.win.cfg)
+                    if preset is not None:
+                        page.select_preset(preset)
                 return
             self._select_after_install = model_id
             self._install_entry(entry)
@@ -3258,6 +3328,609 @@ if _HAS_GUI:
             InfoBar.success("已刪除", "「%s」移除咗。"
                             % entry_id, parent=self,
                             position=InfoBarPosition.TOP)
+
+    class OnboardingWizard(QtWidgets.QWidget):
+        """First-run 4-step setup wizard (ADR-0009).
+
+        Reuses the control-centre vocabulary: ``_palette`` tokens,
+        ``_ModelManagerPage``, ``HotkeyCapture``, ``_MicTest`` and
+        ``autostart``. Every way out (skip, close button, finish) persists
+        ``general.onboarding_completed = True`` while keeping whatever the
+        user already saved.
+        """
+
+        TOTAL_STEPS = 4
+        GATE_TEXT = "請先下載至少一個模型，或按『稍後再設定』略過"
+
+        def __init__(self, cfg_path, on_model_installed=None,
+                     on_complete=None, parent=None):
+            super().__init__(parent)
+            self.setObjectName("OnboardingWizard")
+            self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+            self.cfg_path = cfg_path
+            self._store = config_store.for_path(cfg_path)
+            self.cfg = self._store.get()
+            self._on_model_installed = on_model_installed
+            self._on_complete = on_complete
+            self._finished = False
+            self._last_warmed_id = None
+            self._gpu_snapshot = None
+            self._gpu_probing = False
+            self._gpu_probe = None
+            self._mic_process = None
+
+            theme = ui_theme(self.cfg)
+            accent = ui_accent(self.cfg)
+            dark = _theme_dark_flag(theme)
+            if dark is None:
+                dark = isDarkTheme()
+            self._tokens = _palette(dark, accent)
+
+            self._apply_theme_policy()
+            self.setWindowTitle("WhisperTrad 新手導覽")
+            self.setWindowIcon(_app_window_icon())
+            self.setMinimumSize(780, 560)
+            self.resize(860, 640)
+            self._build()
+            self._apply_shell_style()
+            self.set_step(0)
+            self._refresh_model_gate()
+            self.start_gpu_probe()
+
+        # ---- theme + chrome -------------------------------------------------
+
+        def _apply_theme_policy(self, theme=None, accent=None):
+            if theme is None:
+                theme = ui_theme(self.cfg)
+            if accent is None:
+                accent = ui_accent(self.cfg)
+            setTheme(_fluent_theme(theme))
+            setThemeColor(accent)
+            if hasattr(self, "step_stack"):
+                self._apply_shell_style(theme, accent)
+
+        def _apply_shell_style(self, theme=None, accent=None):
+            if theme is None:
+                theme = ui_theme(self.cfg)
+            if accent is None:
+                accent = ui_accent(self.cfg)
+            dark = _theme_dark_flag(theme)
+            if dark is None:
+                dark = isDarkTheme()
+            p = _palette(dark, accent)
+            self._tokens = p
+            self.setStyleSheet(
+                _onboarding_stylesheet(p) + _tile_stylesheet(p))
+            for tile in self.findChildren(_Tile):
+                tile.apply_tokens(p)
+            if hasattr(self, "models_page"):
+                self.models_page.apply_tokens(p)
+            if hasattr(self, "trial_input"):
+                setCustomStyleSheet(
+                    self.trial_input,
+                    _onboarding_trial_qss(_palette(False, accent)),
+                    _onboarding_trial_qss(_palette(True, accent)))
+
+        def showEvent(self, event):
+            _apply_native_window_icon(self)
+            super().showEvent(event)
+
+        # ---- build ----------------------------------------------------------
+
+        def _build(self):
+            root = QtWidgets.QVBoxLayout(self)
+            root.setContentsMargins(0, 0, 0, 0)
+            root.setSpacing(0)
+
+            self.top_bar = QtWidgets.QFrame(self)
+            self.top_bar.setObjectName("OnboardingTopBar")
+            top = QtWidgets.QHBoxLayout(self.top_bar)
+            top.setContentsMargins(36, 16, 36, 16)
+            top.setSpacing(8)
+            self.brand_label = QtWidgets.QLabel(
+                "WhisperTrad 新手導覽", self.top_bar)
+            self.brand_label.setObjectName("BrandLabel")
+            top.addWidget(self.brand_label)
+            top.addStretch(1)
+            self.step_label = QtWidgets.QLabel("步驟 1 / 4", self.top_bar)
+            self.step_label.setObjectName("StepLabel")
+            self.step_label.setAccessibleName("導覽步驟進度")
+            top.addWidget(self.step_label, 0,
+                          QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            root.addWidget(self.top_bar)
+
+            self.step_stack = QtWidgets.QStackedWidget(self)
+            self.step_stack.setObjectName("StepStack")
+            self.step_stack.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                                          QtWidgets.QSizePolicy.Expanding)
+            self.step_pages = [
+                self._build_welcome_step(),
+                self._build_model_step(),
+                self._build_hotkey_mic_step(),
+                self._build_tutorial_step(),
+            ]
+            for page in self.step_pages:
+                self.step_stack.addWidget(page)
+            root.addWidget(self.step_stack, 1)
+
+            self.footer = QtWidgets.QFrame(self)
+            self.footer.setObjectName("FooterBar")
+            foot = QtWidgets.QHBoxLayout(self.footer)
+            foot.setContentsMargins(36, 12, 36, 12)
+            foot.setSpacing(12)
+            self.skip_button = _FocusPushButton(
+                "稍後再設定（略過導覽）", self.footer)
+            self.skip_button.setObjectName("SkipButton")
+            self.skip_button.setAccessibleName("稍後再設定（略過導覽）")
+            self.skip_button.clicked.connect(self.skip)
+            foot.addWidget(self.skip_button)
+            foot.addStretch(1)
+            self.back_button = _FocusPushButton("← 上一步", self.footer)
+            self.back_button.setObjectName("BackButton")
+            self.back_button.setAccessibleName("上一步")
+            self.back_button.clicked.connect(self.prev_step)
+            foot.addWidget(self.back_button)
+            self.next_button = _FocusPrimaryPushButton(
+                "開始設定 →", self.footer)
+            self.next_button.setObjectName("NextButton")
+            self.next_button.setAccessibleName("下一步")
+            self.next_button.clicked.connect(self.next_step)
+            foot.addWidget(self.next_button)
+            root.addWidget(self.footer)
+
+            self.hotkey.comboChanged.connect(self._refresh_tutorial)
+
+        def _build_welcome_step(self):
+            page = _TabPage(self)
+            col = page.column
+            col.addWidget(_PageHeader(
+                "歡迎使用 WhisperTrad",
+                "免安裝版冇預載模型，會喺下一步帶你下載模型同設快捷鍵。",
+                page))
+            intro = _TileLabel(
+                "WhisperTrad 免安裝版冇預載模型，會喺下一步帶你下載模型"
+                "同設定聽寫快捷鍵。",
+                "OnboardingIntro", page)
+            intro.setWordWrap(True)
+            col.addWidget(intro)
+            reminder = _TileLabel(
+                "提醒：請將整個 WhisperTrad 資料夾放喺可寫目錄"
+                "（例如「文件」或桌面），唔好放喺 Program Files。",
+                "OnboardingNote", page)
+            reminder.setWordWrap(True)
+            col.addWidget(reminder)
+
+            gpu_card = _CaptionTile("環境檢查", page)
+            gpu_card.setAccessibleName("GPU 狀態")
+            self.gpu_status_label = _TileLabel(
+                "檢查緊 GPU…", "TileValueCompact")
+            self.gpu_status_label.setWordWrap(True)
+            self.gpu_status_label.setAccessibleName("GPU 狀態")
+            gpu_card.body.addWidget(self.gpu_status_label)
+            col.addWidget(gpu_card)
+            col.addStretch(1)
+            return page
+
+        def _build_model_step(self):
+            page = _TabPage(self)
+            col = page.column
+            col.addWidget(_PageHeader(
+                "下載模型",
+                "揀一個適合你電腦嘅模型下載；裝完會自動設為目前模型。",
+                page))
+            self.recommendation_label = _TileLabel(
+                "檢查緊 GPU 建議…", "OnboardingRecommendation")
+            self.recommendation_label.setWordWrap(True)
+            self.recommendation_label.setAccessibleName("GPU 建議")
+            col.addWidget(self.recommendation_label)
+            self.models_page = _ModelManagerPage(self)
+            col.addWidget(self.models_page)
+            self.model_gate_hint = _TileLabel(
+                self.GATE_TEXT, "OnboardingGate")
+            self.model_gate_hint.setWordWrap(True)
+            self.model_gate_hint.setAccessibleName("下載模型提示")
+            col.addWidget(self.model_gate_hint)
+            col.addStretch(1)
+            return page
+
+        def _build_hotkey_mic_step(self):
+            page = _TabPage(self)
+            col = page.column
+            col.addWidget(_PageHeader(
+                "設定快捷鍵同麥克風",
+                "揀用邊個麥克風收音，再試下錄音；撳「下一步」時會即刻儲存。",
+                page))
+            self.tile_grid = _TileGrid(page)
+
+            self.hotkey = HotkeyCapture()
+            self.hotkey.set_combo(self.cfg["hotkey"])
+            self.hotkey_tile = _SettingTile(
+                "聽寫熱鍵",
+                helper="撳一下開始，再撳新嘅組合鍵；預設係 Ctrl + Win。",
+                value_widget=self.hotkey, parent=self.tile_grid)
+            self.hotkey_tile.add_action("更改 →", self.hotkey.start_capture)
+            self.hotkey_tile.action_button.setAccessibleName("更改聽寫熱鍵")
+
+            options = [("預設麥克風" if name == "default" else name, name)
+                       for name in _unique_device_names()]
+            self.device_tile = _ChoiceTile(
+                "錄音裝置", "揀用邊個麥克風收音。",
+                options, self.cfg["recording"]["device"],
+                text_is_data=True, parent=self.tile_grid)
+            self.device = self.device_tile.choice
+            self.device_combo = self.device
+            self.device_tile.setAccessibleName("錄音裝置")
+            self.device_tile.action_button.setAccessibleName("更改錄音裝置")
+
+            self.meter = QtWidgets.QProgressBar()
+            self.meter.setObjectName("MicMeter")
+            self.meter.setRange(0, 100)
+            self.meter.setValue(0)
+            self.meter.setTextVisible(False)
+            self.meter.setFixedHeight(10)
+            self.meter.setAccessibleName("試咪音量")
+            self.test_mic_button = _FocusPrimaryPushButton("試咪")
+            self.test_mic_button.setObjectName("MicTestButton")
+            self.test_mic_button.setAccessibleName("試咪")
+            self.test_mic_button.clicked.connect(self.test_mic)
+            self.test_status = _TileLabel("", "MicTestStatus")
+            self.test_status.setWordWrap(True)
+            self.test_status.setAccessibleName("試咪狀態")
+            self.mic_tile = _SettingTile(
+                "試咪", helper="錄 3 秒，即時睇音量，再播返出嚟。",
+                value_widget=self.test_mic_button, parent=self.tile_grid)
+            body = self.mic_tile.body
+            before_helper = body.indexOf(self.mic_tile.helper_label)
+            body.insertWidget(before_helper, self.meter)
+            body.insertWidget(before_helper + 1, self.test_status)
+
+            self.tile_grid.add_tile(self.hotkey_tile, 0, 0)
+            self.tile_grid.add_tile(self.device_tile, 0, 1)
+            self.tile_grid.add_tile(self.mic_tile, 1, 0, col_span=2)
+            col.addWidget(self.tile_grid)
+            col.addStretch(1)
+            self._test_state("idle")
+            return page
+
+        def _build_tutorial_step(self):
+            page = _TabPage(self)
+            col = page.column
+            col.addWidget(_PageHeader(
+                "操作教學", "記住呢三招，之後就可以隨時用語音輸入。", page))
+
+            tutorial_tile = _CaptionTile("點樣用", page)
+            tutorial_tile.setAccessibleName("操作教學")
+            self.tutorial_label = _TileLabel("", "OnboardingTutorial")
+            self.tutorial_label.setWordWrap(True)
+            self.tutorial_label.setAccessibleName("操作教學")
+            tutorial_tile.body.addWidget(self.tutorial_label)
+            col.addWidget(tutorial_tile)
+
+            trial_tile = _CaptionTile("喺度試講（可選）", page)
+            trial_tile.setAccessibleName("喺度試講")
+            self.trial_input = LineEdit(trial_tile)
+            self.trial_input.setObjectName("TrialInput")
+            self.trial_input.setAccessibleName("喺度試講")
+            self.trial_input.setPlaceholderText(
+                "撳入嚟，再按住熱鍵講嘢，放開就會貼上…")
+            self.trial_input.setMinimumHeight(36)
+            self.trial_input.setFocusPolicy(QtCore.Qt.StrongFocus)
+            trial_tile.body.addWidget(self.trial_input)
+            self.trial_hint = _TileLabel("", "OnboardingTrialHint")
+            self.trial_hint.setWordWrap(True)
+            self.trial_hint.setAccessibleName("試講提示")
+            trial_tile.body.addWidget(self.trial_hint)
+            col.addWidget(trial_tile)
+
+            self.autostart_switch = _FocusSwitch()
+            self.autostart_switch.setOnText("開")
+            self.autostart_switch.setOffText("關")
+            self.autostart_switch.setAccessibleName("開機自啟動")
+            self.autostart_switch.setChecked(start_at_login(self.cfg))
+            self.autostart_tile = _SettingTile(
+                "開機自啟動",
+                "開" if self.autostart_switch.isChecked() else "關",
+                "登入 Windows 時自動開 WhisperTrad。",
+                trailing=self.autostart_switch, parent=page)
+            self.autostart_switch.checkedChanged.connect(
+                self._refresh_autostart)
+            col.addWidget(self.autostart_tile)
+            col.addStretch(1)
+            return page
+
+        # ---- step navigation / footer --------------------------------------
+
+        def set_step(self, index):
+            if not 0 <= index < self.step_stack.count():
+                raise ValueError("invalid onboarding step: %r" % (index,))
+            self.step_stack.setCurrentIndex(index)
+            self._update_footer()
+            if index == 1:
+                self._refresh_model_gate()
+            elif index == 3:
+                self._refresh_tutorial()
+
+        def next_step(self):
+            step = self.step_stack.currentIndex()
+            if step == 0:
+                self.set_step(1)
+            elif step == 1:
+                if not mr.has_local_model(self.cfg):
+                    self._refresh_model_gate()
+                    return
+                self.set_step(2)
+            elif step == 2:
+                self._persist_step2_settings()
+                self.set_step(3)
+            elif step == 3:
+                self.finish()
+
+        def prev_step(self):
+            step = self.step_stack.currentIndex()
+            if step > 0:
+                self.set_step(step - 1)
+
+        def _update_footer(self):
+            if not hasattr(self, "step_stack"):
+                return
+            step = self.step_stack.currentIndex()
+            self.step_label.setText(
+                "步驟 %d / %d" % (step + 1, self.TOTAL_STEPS))
+            self.skip_button.setVisible(step != 3)
+            self.back_button.setVisible(step != 0)
+            self.back_button.setEnabled(step != 0)
+            if step == 0:
+                self.next_button.setText("開始設定 →")
+                self.next_button.setEnabled(True)
+            elif step == 1:
+                self.next_button.setText("下一步 →")
+                self.next_button.setEnabled(mr.has_local_model(self.cfg))
+            elif step == 2:
+                self.next_button.setText("下一步 →")
+                self.next_button.setEnabled(True)
+            else:
+                self.next_button.setText("完成")
+                self.next_button.setEnabled(True)
+
+        def _refresh_model_gate(self):
+            has_model = mr.has_local_model(self.cfg)
+            if hasattr(self, "model_gate_hint"):
+                if has_model:
+                    self.model_gate_hint.setText("")
+                    self.model_gate_hint.setVisible(False)
+                else:
+                    self.model_gate_hint.setText(self.GATE_TEXT)
+                    self.model_gate_hint.setVisible(True)
+            if hasattr(self, "next_button"):
+                self._update_footer()
+
+        # ---- step 0: GPU probe ---------------------------------------------
+
+        def start_gpu_probe(self):
+            if self._gpu_probing:
+                return
+            self._gpu_probing = True
+            self.gpu_status_label.setText("檢查緊 GPU…")
+            probe = _GpuProbe()
+            probe.signals.done.connect(self._on_gpu_snapshot)
+            self._gpu_probe = probe
+            probe.start()
+
+        def _on_gpu_snapshot(self, snap):
+            self._gpu_probing = False
+            self._gpu_snapshot = snap or {}
+            self._render_gpu_status()
+            if hasattr(self, "models_page"):
+                self.models_page.set_gpu_snapshot(self._gpu_snapshot)
+            self._refresh_recommendation()
+
+        def _render_gpu_status(self):
+            snap = self._gpu_snapshot
+            if not snap:
+                self.gpu_status_label.setText("檢查緊 GPU…")
+                return
+            ok = bool(snap.get("ok"))
+            total = snap.get("total_mib")
+            free = snap.get("free_mib")
+            if ok:
+                lines = [snap.get("name") or "GPU",
+                         "%s 總 · %s 可用" % (_fmt_gb(total), _fmt_gb(free))]
+            else:
+                lines = ["分析唔到 GPU"]
+                if snap.get("error"):
+                    lines.append(str(snap.get("error")))
+            if snap.get("cuda_usable"):
+                lines.append("CUDA 可用")
+            else:
+                lines.append("CUDA 用唔到：%s"
+                             % (snap.get("cuda_reason") or "原因不明"))
+            self.gpu_status_label.setText("\n".join(lines))
+
+        def _refresh_recommendation(self):
+            if not hasattr(self, "recommendation_label"):
+                return
+            snap = self._gpu_snapshot
+            if not snap:
+                self.recommendation_label.setText("檢查緊 GPU 建議…")
+                return
+            total = snap.get("total_mib")
+            if not snap.get("ok") or not snap.get("cuda_usable") \
+                    or total is None:
+                self.recommendation_label.setText(
+                    "GPU 建議：未有足夠資料（CUDA 用唔到或讀唔到 VRAM）")
+                return
+            requested, supported = _gpu_compute_args(self.cfg, snap)
+            lang = self.cfg.get("language", "auto")
+            if lang == "auto":
+                lang = "yue"
+            rec = model_fit.recommend(lang, total, requested, supported)
+            if rec is None:
+                self.recommendation_label.setText(
+                    "GPU 建議：冇建議模型夠位")
+                return
+            self.recommendation_label.setText(
+                "GPU 建議：%s（%s · 最低 %s · 建議 %s）" % (
+                    mr.label_of(rec["model_id"]),
+                    _FIT_LABELS.get(rec["level"], rec["level"]),
+                    _fmt_gb(rec["min_mib"]), _fmt_gb(rec["rec_mib"])))
+
+        # ---- step 1: model install hook / gate -----------------------------
+
+        def apply_cfg(self, cfg):
+            """Host adapter: persist a worker-mutated cfg and re-gate."""
+            self._store.replace(cfg)
+            self.cfg = cfg
+            self._refresh_model_gate()
+
+        def _on_model_installed_hook(self, installed_id):
+            if not installed_id:
+                return
+            cfg = self._store.get()
+            preset = mr.preset_for_catalog(installed_id, cfg)
+            if preset is None:
+                preset = mr.INSTALLED_PREFIX + installed_id
+            cfg["model"]["preset"] = preset
+            cfg["model"]["backend"] = (
+                mr.engine_of(preset, cfg)
+                or cfg["model"].get("backend"))
+            self._store.replace(cfg)
+            self.cfg = self._store.get()
+            self._refresh_model_gate()
+            self._refresh_tutorial()
+            if (self._on_model_installed is not None
+                    and self._last_warmed_id != installed_id):
+                self._last_warmed_id = installed_id
+                self._on_model_installed()
+
+        # ---- step 2: hotkey + mic ------------------------------------------
+
+        def _persist_step2_settings(self):
+            cfg = self._store.get()
+            cfg["hotkey"] = self.hotkey.combo()
+            cfg["recording"]["device"] = self.device.currentText()
+            self._store.replace(cfg)
+            self.cfg = cfg
+            self._refresh_tutorial()
+
+        def _test_state(self, state):
+            """Drive the mic-test indicator: idle | recording | playing | done."""
+            if state == "idle":
+                self.test_mic_button.setText("試咪")
+                self.test_mic_button.setEnabled(True)
+                self.test_status.setText(
+                    "閒置 ── 㩒一下「試咪」，錄 3 秒再播返出嚟")
+            elif state == "recording":
+                self.test_mic_button.setText("錄緊…")
+                self.test_mic_button.setEnabled(False)
+                self.test_status.setText(
+                    "● 錄緊「%s」── 講啲嘢，睇下個音量表"
+                    % (self.device.displayText() or "預設麥克風"))
+                self.meter.setValue(0)
+            elif state == "playing":
+                self.test_mic_button.setText("播緊…")
+                self.test_mic_button.setEnabled(False)
+                self.test_status.setText("▶ 播緊 ── 聽下有冇聲")
+            elif state == "done":
+                self.test_mic_button.setText("試咪")
+                self.test_mic_button.setEnabled(True)
+                self.test_status.setText("✔ 完成 ── 想再試就㩒多次")
+            else:
+                return
+            self.test_status.setProperty("tone", state)
+            _repolish(self.test_status)
+
+        def test_mic(self):
+            """Record ~3s through the selected device; live metre; play back."""
+            try:
+                self._test_state("recording")
+                process = _MicTest(
+                    self.device.currentText(), self.meter, parent=self)
+                process.signals.state.connect(self._test_state)
+                process.signals.error.connect(self._mic_test_error)
+                self._mic_process = process
+                process.start()
+            except Exception as e:
+                InfoBar.error(
+                    "試咪失敗", repr(e), parent=self,
+                    position=InfoBarPosition.TOP)
+
+        def _mic_test_error(self, msg):
+            self._test_state("idle")
+            InfoBar.error(
+                "試咪失敗", msg, parent=self,
+                position=InfoBarPosition.TOP)
+
+        # ---- step 3: tutorial + autostart ----------------------------------
+
+        def _hotkey_text(self):
+            if getattr(self.hotkey, "_capturing", False):
+                return " + ".join(self.hotkey.parts())
+            return self.hotkey.display_text()
+
+        def _refresh_tutorial(self, *_args):
+            if not hasattr(self, "tutorial_label"):
+                return
+            hk = self._hotkey_text()
+            self.tutorial_label.setText(
+                "1. 按住 %s 講嘢 → 放開自動貼上\n"
+                "2. 雙擊 %s 鎖定模式（免按住，再撳停止）\n"
+                "3. 右下角系統匣（Tray）可開「設定」、暫停錄音、"
+                "睇 Debug Log、退出" % (hk, hk))
+            if not mr.has_local_model(self.cfg):
+                self.trial_hint.setText(
+                    "暫時未下載模型：你可以返上一步下載模型先試講，"
+                    "或者直接撳「完成」稍後再設定。")
+            else:
+                self.trial_hint.setText(
+                    "撳入上面文字框，再按住 %s 講嘢，放開就會自動貼上。"
+                    % hk)
+
+        def _refresh_autostart(self, *_args):
+            if hasattr(self, "autostart_tile"):
+                self.autostart_tile.set_value(
+                    "開" if self.autostart_switch.isChecked() else "關")
+
+        # ---- finish / skip / close -----------------------------------------
+
+        def _mark_onboarding_completed(self):
+            cfg = self._store.get()
+            if not onboarding_completed(cfg):
+                cfg["general"]["onboarding_completed"] = True
+                self._store.replace(cfg)
+            self.cfg = cfg
+
+        def skip(self):
+            if not self._finished:
+                self._finished = True
+                self._mark_onboarding_completed()
+            self.close()
+
+        def finish(self):
+            if self._finished:
+                return
+            self._finished = True
+            cfg = self._store.get()
+            enabled = self.autostart_switch.isChecked()
+            cfg["general"]["start_at_login"] = enabled
+            cfg["general"]["onboarding_completed"] = True
+            self._store.replace(cfg)
+            self.cfg = cfg
+            try:
+                autostart.apply_intent(enabled=enabled, sync_task=True)
+            except Exception as e:
+                InfoBar.error(
+                    "開機自啟動設定唔到",
+                    "設定已儲存，但登入自動開機未能套用：%s" % e,
+                    parent=self, position=InfoBarPosition.TOP)
+            if self._on_complete is not None:
+                self._on_complete()
+            self.close()
+
+        def closeEvent(self, event):
+            if not self._finished:
+                self._mark_onboarding_completed()
+                self._finished = True
+            event.accept()
 
     class LogViewerWindow(QtWidgets.QWidget):
         """Read-only live tail of the debug log (app.log).

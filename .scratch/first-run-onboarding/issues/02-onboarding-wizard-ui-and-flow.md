@@ -1,6 +1,6 @@
 # 02 — 實作 4 步 `OnboardingWizard` UI 與互動流程
 
-Status: open
+Status: done
 Blocked by: 01
 
 ## 目標
