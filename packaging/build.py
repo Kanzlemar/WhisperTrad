@@ -4,6 +4,7 @@ Usage (from repo root):
     py -3.10 packaging/build.py
     py -3.10 packaging/build.py --distpath C:\\build\\WhisperTrad
     py -3.10 packaging/build.py --distpath C:\\build\\WhisperTrad --preserve-user-data
+    py -3.10 packaging/build.py --distpath C:\\build\\WhisperTrad --zip C:\\build\\WhisperTrad.zip
 
 Produces dist/WhisperTrad/ = WhisperTrad.exe + _internal/ (runtime only)
 + settings.json. The nvidia CUDA DLLs and funasr/torch importables are
@@ -19,15 +20,23 @@ Windows UIPI blocks (caught by packaging/verify_bundle.py).
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Writable user data beside the exe that --preserve-user-data carries across
 # a rebuild. Only these entries are touched; distpath itself is never deleted.
 USER_DATA_ENTRIES = ("models", "settings.json", "app.log")
+_TMP_ICON_RE = re.compile(r"^tmp.*\.ico$", re.IGNORECASE)
+_REQUIRED_ZIP_ENTRIES = (
+    "WhisperTrad/WhisperTrad.exe",
+    "WhisperTrad/settings.json",
+    "WhisperTrad/build.json",
+)
 
 # the build stamp writer lives at the repo root
 sys.path.insert(0, REPO)
@@ -46,6 +55,45 @@ SETTINGS = {
 }
 
 
+def zip_bundle(bundle_dir, zip_path):
+    """Write a clean distributable ZIP of ``bundle_dir`` and verify it."""
+    zip_path = os.path.abspath(zip_path)
+    os.makedirs(os.path.dirname(zip_path), exist_ok=True)
+    for forbidden in ("models", "app.log"):
+        if os.path.exists(os.path.join(bundle_dir, forbidden)):
+            raise SystemExit(
+                "refusing to zip %s: user data entry %r exists in bundle "
+                "(build a clean release folder)" % (bundle_dir, forbidden))
+
+    file_count = 0
+    with zipfile.ZipFile(
+            zip_path, "w", compression=zipfile.ZIP_DEFLATED,
+            allowZip64=True, compresslevel=1) as zf:
+        for root, dirs, files in os.walk(bundle_dir):
+            dirs.sort()
+            for filename in sorted(files):
+                if _TMP_ICON_RE.match(filename):
+                    continue
+                full_path = os.path.join(root, filename)
+                relpath = os.path.relpath(full_path, bundle_dir)
+                arcname = "WhisperTrad/" + relpath.replace(os.sep, "/")
+                zf.write(full_path, arcname)
+                file_count += 1
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+    missing = [name for name in _REQUIRED_ZIP_ENTRIES if name not in names]
+    if missing:
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+        raise SystemExit(
+            "zip verification failed: missing required entries: %s"
+            % ", ".join(missing))
+    return file_count, os.path.getsize(zip_path)
+
+
 def main(argv=None, runner=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -59,7 +107,15 @@ def main(argv=None, runner=None):
         "--preserve-user-data", action="store_true",
         help="keep models/, settings.json and app.log from an existing "
              "<distpath>/WhisperTrad across the rebuild")
+    parser.add_argument(
+        "--zip", default=None, metavar="PATH",
+        help="also write a distributable ZIP archive of the verified bundle")
     args = parser.parse_args(argv)
+
+    if args.zip and args.preserve_user_data:
+        parser.error(
+            "--zip cannot be combined with --preserve-user-data "
+            "(build a clean release folder)")
 
     distpath = os.path.abspath(args.distpath)
     workpath = os.path.abspath(args.workpath) if args.workpath else None
@@ -109,6 +165,12 @@ def main(argv=None, runner=None):
         verify = os.path.join(REPO, "packaging", "verify_bundle.py")
         runner([sys.executable, verify, "--dist-dir", out], cwd=REPO)
         print("verify_bundle: bundle assets OK")
+
+        if args.zip:
+            file_count, size_bytes = zip_bundle(out, args.zip)
+            print("zip: %d files, %.1f MB -> %s" % (
+                file_count, size_bytes / (1024.0 * 1024.0),
+                os.path.abspath(args.zip)))
 
         print("DONE ->", out)
         print("No models ship in the bundle: first run, open Settings → 模型管理")

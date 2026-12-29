@@ -35,6 +35,9 @@ folder next to the exe and are registered in `settings.json`
    ```
    No model inputs are needed — the build does not read `.models/` or any
    snapshot directory.
+   Add `--zip <path>` to also write a distributable archive after
+   verification, e.g.
+   `py -3.10 packaging/build.py --distpath D:\build\WhisperTrad --zip D:\build\WhisperTrad.zip`.
 4. The build self-verifies via `packaging/verify_bundle.py`, which asserts
    the runtime assets (silero VAD onnx, pystray/PIL modules) **and** that
    `_internal/model` contains no checkpoints (regression guard for the
@@ -68,6 +71,11 @@ py -3.10 packaging/build.py --distpath D:\build\WhisperTrad
   before the old bundle is removed, then restore them after the build —
   even when the build fails. A restored `settings.json` is not overwritten
   with the factory defaults.
+- `--zip <path>`: after `verify_bundle.py` succeeds, write a ZIP64 archive
+  (`ZIP_DEFLATED`, entries under `WhisperTrad/`) to `<path>`. It refuses
+  to run if `models/` or `app.log` exists in the bundle, skips stray
+  `tmp*.ico` files, and cannot be combined with `--preserve-user-data`
+  (build a clean release folder).
 
 ## What the spec script does
 
