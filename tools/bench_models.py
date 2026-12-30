@@ -113,9 +113,39 @@ class _BenchVRAMSampler(threading.Thread):
     def stop(self):
         self._halt.set()
         self.join(timeout=5)
+    except Exception:
+        return None
 
 
+class _BenchVRAMSampler(threading.Thread):
+    def __init__(self, interval=0.1):
+        super().__init__(daemon=True)
+        self.interval = interval
+        self.samples = []
+        self._halt = threading.Event()
 
+    def run(self):
+        while not self._halt.is_set():
+            val = _nvidia_smi_memory_used()
+            if val is not None:
+            sampler = _BenchVRAMSampler()
+            sampler.start()
+            time.sleep(0.3)
+            baseline = min(sampler.samples) if sampler.samples else (_nvidia_smi_memory_used() or 0)
+
+            transcriber = Transcriber(model_resolution, log=lambda msg: print("    " + msg))
+            t0 = time.time()
+            transcript = transcriber.transcribe(audio, _preset_cfg(preset))
+            rtf = (time.time() - t0) / seconds if seconds else 0.0
+            time.sleep(0.2)
+            sampler.stop()
+
+            peak = max(sampler.samples) if sampler.samples else baseline
+            vram_diff = max(0, peak - baseline)
+            vram_str = "%dMB" % vram_diff if sampler.samples or baseline > 0 else "N/A"
+
+            row = "  %-32s rtf=%.3f vram=%s  %s" % \
+                  (label, rtf, vram_str, (transcript.text or "<empty>")[:120])
 def main():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description=__doc__)
