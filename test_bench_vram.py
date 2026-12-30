@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tools import bench_models
 
 
-class BenchVRAMTest(unittest.TestCase):
+class TestBenchVRAM(unittest.TestCase):
     @mock.patch("tools.bench_models._nvidia_smi_memory_used")
     def test_sampler_and_vram_calculation(self, mock_smi):
         mock_smi.side_effect = [100, 100, 500, 500, 200]
