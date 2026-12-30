@@ -76,20 +76,44 @@ def _normalize_audio(src):
     return cached
 
 
-def _reset_peak_vram():
-    try:
-        import torch
-        torch.cuda.reset_peak_memory_stats()
-    except Exception:
-        pass
+import subprocess
+import threading
 
 
-def _vram_mb():
+def _nvidia_smi_memory_used():
     try:
-        import torch
-        return round(torch.cuda.max_memory_allocated() / 1048576)
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        if out.returncode != 0:
+            return None
+        lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+        if not lines:
+            return None
+        return int(lines[0])
     except Exception:
-        return 0
+        return None
+
+
+class _BenchVRAMSampler(threading.Thread):
+    def __init__(self, interval=0.1):
+        super().__init__(daemon=True)
+        self.interval = interval
+        self.samples = []
+        self._halt = threading.Event()
+
+    def run(self):
+        while not self._halt.is_set():
+            val = _nvidia_smi_memory_used()
+            if val is not None:
+                self.samples.append(val)
+            self._halt.wait(self.interval)
+
+    def stop(self):
+        self._halt.set()
+        self.join(timeout=5)
+
 
 
 def main():
@@ -128,13 +152,24 @@ def main():
             if preset.startswith("whisper") and isinstance(source, str) \
                     and os.path.isabs(source):
                 label += " [local %s]" % os.path.basename(source)
-            _reset_peak_vram()
+            sampler = _BenchVRAMSampler()
+            sampler.start()
+            time.sleep(0.3)
+            baseline = min(sampler.samples) if sampler.samples else (_nvidia_smi_memory_used() or 0)
+
             transcriber = Transcriber(model_resolution, log=lambda msg: print("    " + msg))
             t0 = time.time()
             transcript = transcriber.transcribe(audio, _preset_cfg(preset))
             rtf = (time.time() - t0) / seconds if seconds else 0.0
-            row = "  %-32s rtf=%.3f vram=%dMB  %s" % \
-                  (label, rtf, _vram_mb(), (transcript.text or "<empty>")[:120])
+            time.sleep(0.2)
+            sampler.stop()
+
+            peak = max(sampler.samples) if sampler.samples else baseline
+            vram_diff = max(0, peak - baseline)
+            vram_str = "%dMB" % vram_diff if sampler.samples or baseline > 0 else "N/A"
+
+            row = "  %-32s rtf=%.3f vram=%s  %s" % \
+                  (label, rtf, vram_str, (transcript.text or "<empty>")[:120])
             print(row)
             out_lines.append(row)
     if args.out:
