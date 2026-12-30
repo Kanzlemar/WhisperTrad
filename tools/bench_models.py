@@ -79,24 +79,7 @@ def _normalize_audio(src):
 import subprocess
 import threading
 
-
-def _nvidia_smi_memory_used():
-    try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        )
-        if out.returncode != 0:
-            return None
-        lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
-        if not lines:
-            return None
-        return int(lines[0])
-    except Exception:
-        return None
-
-
-class _BenchVRAMSampler(threading.Thread):
+class _Sampler(threading.Thread):
     def __init__(self, interval=0.1):
         super().__init__(daemon=True)
         self.interval = interval
@@ -105,77 +88,82 @@ class _BenchVRAMSampler(threading.Thread):
 
     def run(self):
         while not self._halt.is_set():
-            val = _nvidia_smi_memory_used()
-            if val is not None:
-                self.samples.append(val)
+            try:
+                out = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=2)
+                if out.returncode == 0:
+                    lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+                    if lines:
+                        self.samples.append(int(lines[0]))
+            except Exception:
+                pass
             self._halt.wait(self.interval)
 
     def stop(self):
         self._halt.set()
         self.join(timeout=5)
+
+
+_current_sampler = None
+_baseline_mib = 0
+
+
+def _reset_peak_vram():
+    global _current_sampler, _baseline_mib
+    try:
+        if _current_sampler is not None:
+            _current_sampler.stop()
     except Exception:
-        return None
+        pass
+    _current_sampler = None
+    _baseline_mib = 0
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3)
+        if out.returncode == 0:
+            lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+            if lines:
+                _baseline_mib = int(lines[0])
+    except Exception:
+        pass
+    _current_sampler = _Sampler()
+    _current_sampler.start()
 
 
-class _BenchVRAMSampler(threading.Thread):
-    def __init__(self, interval=0.1):
-        super().__init__(daemon=True)
-        self.interval = interval
-        self.samples = []
-        self._halt = threading.Event()
+def _vram_mb():
+    global _current_sampler, _baseline_mib
+    peak = 0
+    if _current_sampler is not None:
+        try:
+            _current_sampler.stop()
+            if _current_sampler.samples:
+                peak = max(_current_sampler.samples)
+        except Exception:
+            pass
+        _current_sampler = None
+    if peak == 0:
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=3)
+            if out.returncode == 0:
+                lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+                if lines:
+                    peak = int(lines[0])
+        except Exception:
+            pass
+    if peak == 0:
+        try:
+            import torch
+            return round(torch.cuda.max_memory_allocated() / 1048576)
+        except Exception:
+            return 0
+    diff = peak - _baseline_mib
+    return max(0, diff)
 
-    def run(self):
-        while not self._halt.is_set():
-            val = _nvidia_smi_memory_used()
-            if val is not None:
-            sampler = _BenchVRAMSampler()
-            sampler.start()
-            time.sleep(0.3)
-            baseline = min(sampler.samples) if sampler.samples else (_nvidia_smi_memory_used() or 0)
 
-            transcriber = Transcriber(model_resolution, log=lambda msg: print("    " + msg))
-            t0 = time.time()
-            transcript = transcriber.transcribe(audio, _preset_cfg(preset))
-            rtf = (time.time() - t0) / seconds if seconds else 0.0
-            time.sleep(0.2)
-            sampler.stop()
-
-            peak = max(sampler.samples) if sampler.samples else baseline
-            vram_diff = max(0, peak - baseline)
-            vram_str = "%dMB" % vram_diff if sampler.samples or baseline > 0 else "N/A"
-
-            row = "  %-32s rtf=%.3f vram=%s  %s" % \
-                  (label, rtf, vram_str, (transcript.text or "<empty>")[:120])
-
-class _BenchVRAMSampler(threading.Thread):
-    def __init__(self, interval=0.1):
-        super().__init__(daemon=True)
-        self.interval = interval
-        self.samples = []
-        self._halt = threading.Event()
-
-    def run(self):
-        while not self._halt.is_set():
-            val = _nvidia_smi_memory_used()
-            if val is not None:
-            sampler = _BenchVRAMSampler()
-            sampler.start()
-            time.sleep(0.3)
-            baseline = min(sampler.samples) if sampler.samples else (_nvidia_smi_memory_used() or 0)
-
-            transcriber = Transcriber(model_resolution, log=lambda msg: print("    " + msg))
-            t0 = time.time()
-            transcript = transcriber.transcribe(audio, _preset_cfg(preset))
-            rtf = (time.time() - t0) / seconds if seconds else 0.0
-            time.sleep(0.2)
-            sampler.stop()
-
-            peak = max(sampler.samples) if sampler.samples else baseline
-            vram_diff = max(0, peak - baseline)
-            vram_str = "%dMB" % vram_diff if sampler.samples or baseline > 0 else "N/A"
-
-            row = "  %-32s rtf=%.3f vram=%s  %s" % \
-                  (label, rtf, vram_str, (transcript.text or "<empty>")[:120])
 def main():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description=__doc__)
@@ -212,24 +200,13 @@ def main():
             if preset.startswith("whisper") and isinstance(source, str) \
                     and os.path.isabs(source):
                 label += " [local %s]" % os.path.basename(source)
-            sampler = _BenchVRAMSampler()
-            sampler.start()
-            time.sleep(0.3)
-            baseline = min(sampler.samples) if sampler.samples else (_nvidia_smi_memory_used() or 0)
-
+            _reset_peak_vram()
             transcriber = Transcriber(model_resolution, log=lambda msg: print("    " + msg))
             t0 = time.time()
             transcript = transcriber.transcribe(audio, _preset_cfg(preset))
             rtf = (time.time() - t0) / seconds if seconds else 0.0
-            time.sleep(0.2)
-            sampler.stop()
-
-            peak = max(sampler.samples) if sampler.samples else baseline
-            vram_diff = max(0, peak - baseline)
-            vram_str = "%dMB" % vram_diff if sampler.samples or baseline > 0 else "N/A"
-
-            row = "  %-32s rtf=%.3f vram=%s  %s" % \
-                  (label, rtf, vram_str, (transcript.text or "<empty>")[:120])
+            row = "  %-32s rtf=%.3f vram=%dMB  %s" % \
+                  (label, rtf, _vram_mb(), (transcript.text or "<empty>")[:120])
             print(row)
             out_lines.append(row)
     if args.out:
