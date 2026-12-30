@@ -5,7 +5,6 @@ import tools.bench_models as bm
 class BenchModelsVramTest(unittest.TestCase):
     @mock.patch("tools.bench_models.subprocess.run")
     def test_vram_mb_calculation(self, mock_run):
-        # Mock nvidia-smi returning memory values
         mock_proc = mock.Mock()
         mock_proc.returncode = 0
         mock_proc.stdout = "1500\n"
