@@ -233,6 +233,77 @@ def _vram_mb():
             return 0
     diff = peak - _baseline_mib
     return max(0, diff)
+                    capture_output=True, text=True, timeout=2)
+                if out.returncode == 0:
+                    lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+                    if lines:
+                        self.samples.append(int(lines[0]))
+            except Exception:
+                pass
+            self._halt.wait(self.interval)
+
+    def stop(self):
+        self._halt.set()
+        self.join(timeout=5)
+
+
+_current_sampler = None
+_baseline_mib = 0
+
+
+def _reset_peak_vram():
+    global _current_sampler, _baseline_mib
+    try:
+        if _current_sampler is not None:
+            _current_sampler.stop()
+    except Exception:
+        pass
+    _current_sampler = None
+    _baseline_mib = 0
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3)
+        if out.returncode == 0:
+            lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+            if lines:
+                _baseline_mib = int(lines[0])
+    except Exception:
+        pass
+    _current_sampler = _Sampler()
+    _current_sampler.start()
+
+
+def _vram_mb():
+    global _current_sampler, _baseline_mib
+    peak = 0
+    if _current_sampler is not None:
+        try:
+            _current_sampler.stop()
+            if _current_sampler.samples:
+                peak = max(_current_sampler.samples)
+        except Exception:
+            pass
+        _current_sampler = None
+    if peak == 0:
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=3)
+            if out.returncode == 0:
+                lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+                if lines:
+                    peak = int(lines[0])
+        except Exception:
+            pass
+    if peak == 0:
+        try:
+            import torch
+            return round(torch.cuda.max_memory_allocated() / 1048576)
+        except Exception:
+            return 0
+    diff = peak - _baseline_mib
+    return max(0, diff)
 
 
 def main():
