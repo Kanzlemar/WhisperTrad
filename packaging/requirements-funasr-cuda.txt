@@ -81,7 +81,7 @@ tensorboardx==2.6.5
 threadpoolctl==3.8.0
 tiktoken==0.14.0
 tokenizers==0.23.3
-torch==2.5.1+cu121
+torch==2.13.0
 torch-complex==0.4.4
 torchaudio==2.5.1+cu121
 tqdm==4.70.0
