@@ -85,7 +85,7 @@ torch==2.5.1+cu121
 torch-complex==0.4.4
 torchaudio==2.5.1+cu121
 tqdm==4.70.0
-transformers==5.17.0
+transformers==5.25.0
 typer==0.29.1
 typing-extensions==4.16.0
 typing-inspection==0.4.5
